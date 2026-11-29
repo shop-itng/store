@@ -3,9 +3,8 @@ import { Order, OrderStatus } from '../types';
 import {
   Check,
   Clock,
-  ShieldCheck,
   Package,
-  MapPin,
+  Truck,
   CheckCircle2,
   AlertTriangle,
   RotateCcw,
@@ -38,7 +37,7 @@ interface OrderProgressTrackerProps {
 }
 
 interface StageDefinition {
-  id: 'placed' | 'escrow_held' | 'pickup_ready' | 'completed';
+  id: 'confirmed' | 'packed' | 'out_for_delivery' | 'delivered';
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   sublabel: string;
@@ -63,70 +62,58 @@ function resolveProgressState(
   viewerRole: 'buyer' | 'seller',
   paymentsEnabled: boolean
 ) {
-  const pickupTarget = order.safeMeetingSpotName || order.pickupPoint || order.deliveryArea || 'Campus Pickup Spot';
+  const deliveryTarget = order.deliveryArea || order.pickupPoint || 'Buyer arranged';
 
   const stages: StageDefinition[] = [
     {
-      id: 'placed',
-      label: 'Placed',
+      id: 'confirmed',
+      label: 'Order confirmed',
       icon: Clock,
-      sublabel: status === 'pending_payment' ? 'Awaiting payment' : 'Order confirmed',
+      sublabel: status === 'pending_payment' ? 'Awaiting Paystack payment' : 'Payment confirmed',
       timestamp: formatShortTime(order.createdAt),
     },
     {
-      id: 'escrow_held',
-      label: paymentsEnabled ? 'Payment Held' : 'Order Preparing',
-      icon: status === 'packed' ? Package : ShieldCheck,
-      sublabel:
-        status === 'packed'
-          ? 'Packed & photo verified'
-          : status === 'paid'
-          ? viewerRole === 'seller'
-            ? 'Pack & upload proof'
-            : 'Seller preparing craft'
-          : paymentsEnabled
-          ? 'Order recorded'
-          : 'Order confirmed',
+      id: 'packed',
+      label: 'Packed',
+      icon: Package,
+      sublabel: order.packedAt
+        ? 'Packed with photo proof'
+        : viewerRole === 'seller'
+        ? 'Pack & upload photo proof'
+        : 'Seller preparing item',
       timestamp: formatShortTime(order.packedAt),
     },
     {
-      id: 'pickup_ready',
-      label: 'Pickup Ready',
-      icon: MapPin,
-      sublabel:
-        status === 'delivered'
-          ? `At ${pickupTarget}`
-          : status === 'shipped'
-          ? `En route to ${pickupTarget}`
-          : 'Campus pickup',
-      timestamp: formatShortTime(order.deliveredAt || order.shippedAt),
+      id: 'out_for_delivery',
+      label: 'Out for delivery',
+      icon: Truck,
+      sublabel: order.shippedAt ? `Sent toward ${deliveryTarget}` : 'Awaiting dispatch',
+      timestamp: formatShortTime(order.shippedAt),
     },
     {
-      id: 'completed',
-      label: 'Completed',
+      id: 'delivered',
+      label: 'Delivered',
       icon: CheckCircle2,
       sublabel:
         status === 'completed'
           ? paymentsEnabled
-            ? 'Payment released'
-            : 'Delivered & closed'
-          : 'Buyer confirmation',
-      timestamp: formatShortTime(order.completedAt),
+            ? 'Delivery confirmed · Payment released'
+            : 'Delivery confirmed'
+          : status === 'delivered'
+          ? 'Ready for buyer confirmation'
+          : 'Awaiting delivery',
+      timestamp: formatShortTime(order.completedAt || order.deliveredAt),
     },
   ];
 
-  // Determine active stage index (0..3), fill percent along the 3 track segments, and summary copy
   switch (status) {
     case 'pending_payment':
       return {
         stages,
         completedThroughIndex: -1,
         activeIndex: 0,
-        progressPercent: 8,
-        headline: 'Order Placed · Awaiting Payment',
-        detail: paymentsEnabled
-          ? 'Complete Flutterwave checkout within 30 minutes to confirm your order.'
-          : 'Order awaiting seller arrangement.',
+        headline: 'Awaiting Paystack Payment',
+        detail: 'Complete Paystack checkout within 30 minutes to confirm this order.',
         isHalted: false as const,
       };
     case 'paid':
@@ -134,29 +121,23 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 0,
         activeIndex: 1,
-        progressPercent: 33,
-        headline: paymentsEnabled ? 'Payment Held · Preparing Order' : 'Order Confirmed · Preparing Order',
+        headline: 'Order confirmed · Preparing',
         detail:
           viewerRole === 'seller'
-            ? paymentsEnabled
-              ? 'Buyer payment is held until delivery confirmation. Upload a packing photo to mark as Packed.'
-              : 'Upload a packing photo to mark this order as Packed.'
-            : paymentsEnabled
-            ? 'Payment confirmed and held while the seller prepares your item.'
-            : 'Seller is preparing your item.',
+            ? 'Upload a packing photo to move this order to Packed.'
+            : 'Your payment is confirmed and held while the seller prepares your item.',
         isHalted: false as const,
       };
     case 'packed':
       return {
         stages,
-        completedThroughIndex: 0,
-        activeIndex: 1,
-        progressPercent: 50,
-        headline: paymentsEnabled ? 'Payment Held · Packed & Photo Verified' : 'Packed & Photo Verified',
+        completedThroughIndex: 1,
+        activeIndex: 2,
+        headline: 'Packed · Ready to dispatch',
         detail:
           viewerRole === 'seller'
-            ? 'Packing proof saved. Dispatch to the campus pickup spot to advance.'
-            : 'The artisan packed and photographed your order and is getting ready to dispatch.',
+            ? 'Packing proof saved. Mark as Out for delivery once dispatched.'
+            : 'The seller packed your item and is preparing dispatch.',
         isHalted: false as const,
       };
     case 'shipped':
@@ -164,22 +145,20 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 1,
         activeIndex: 2,
-        progressPercent: 68,
-        headline: `Pickup Ready · En Route to ${pickupTarget}`,
-        detail: `Item has been dispatched toward ${pickupTarget}. Inspect carefully before sharing your PIN.`,
+        headline: 'Out for delivery',
+        detail: `Dispatched toward ${deliveryTarget}. Inspect your item before confirming delivery.`,
         isHalted: false as const,
       };
     case 'delivered':
       return {
         stages,
-        completedThroughIndex: 1,
-        activeIndex: 2,
-        progressPercent: 86,
-        headline: `Pickup Ready · Arrived at ${pickupTarget}`,
+        completedThroughIndex: 2,
+        activeIndex: 3,
+        headline: 'Delivered · Confirm receipt',
         detail:
           viewerRole === 'seller'
-            ? 'Delivered. Enter the buyer Handshake PIN or wait for confirmation to complete the order.'
-            : 'Your item is ready for inspection. Confirm receipt once satisfied to complete the order.',
+            ? 'Delivered. Waiting for buyer confirmation or Handshake PIN.'
+            : 'Inspect your item and tap confirm receipt once satisfied.',
         isHalted: false as const,
       };
     case 'completed':
@@ -187,11 +166,10 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 3,
         activeIndex: 3,
-        progressPercent: 100,
-        headline: paymentsEnabled ? 'Completed · Payment Released' : 'Order Completed',
+        headline: paymentsEnabled ? 'Delivered · Payment released' : 'Delivered',
         detail: paymentsEnabled
-          ? 'Delivery confirmed and payment moved to the seller available balance.'
-          : 'Delivery confirmed and order marked completed.',
+          ? 'Delivery confirmed and payment released to the seller.'
+          : 'Order delivered and marked complete.',
         isHalted: false as const,
       };
     case 'disputed': {
@@ -200,13 +178,8 @@ function resolveProgressState(
         stages,
         completedThroughIndex: Math.max(0, reachedStage - 1),
         activeIndex: reachedStage,
-        progressPercent: reachedStage === 2 ? 67 : reachedStage === 1 ? 33 : 10,
-        headline: paymentsEnabled ? 'Dispute Open · Payout Paused' : 'Dispute Open · Under Review',
-        detail:
-          order.disputeReason ||
-          (paymentsEnabled
-            ? 'Order is paused under moderation review. Held payment does not release while a dispute is open.'
-            : 'Order is paused under moderation review.'),
+        headline: 'Dispute Open · Under Review',
+        detail: order.disputeReason || 'Order is paused while moderation reviews both sides.',
         isHalted: 'disputed' as const,
       };
     }
@@ -215,9 +188,8 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 0,
         activeIndex: -1,
-        progressPercent: 0,
         headline: 'Order Refunded',
-        detail: order.disputeReason || 'Order payment has been returned to the buyer.',
+        detail: order.disputeReason || 'Payment has been returned to the buyer.',
         isHalted: 'refunded' as const,
       };
     case 'cancelled':
@@ -226,9 +198,8 @@ function resolveProgressState(
         stages,
         completedThroughIndex: -1,
         activeIndex: -1,
-        progressPercent: 0,
         headline: 'Order Cancelled',
-        detail: order.disputeReason || 'This order was cancelled and any held payment was refunded.',
+        detail: order.disputeReason || 'This order was cancelled.',
         isHalted: 'cancelled' as const,
       };
   }
@@ -246,19 +217,13 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
 }) => {
   if (isLoading && !order) {
     return (
-      <section
-        aria-label="Loading order progress"
-        className={`py-3 border-y border-slate-100 dark:border-[#27272A] space-y-3 animate-pulse ${className}`}
-      >
-        <div className="flex items-center justify-between">
-          <div className="h-3.5 w-44 rounded bg-slate-200 dark:bg-[#27272A]" />
-          <div className="h-3 w-16 rounded bg-slate-200 dark:bg-[#27272A]" />
-        </div>
-        <div className="grid grid-cols-4 gap-2 pt-1">
+      <section aria-label="Loading order progress" className={`py-3 space-y-3 animate-pulse ${className}`}>
+        <div className="h-3.5 w-44 rounded bg-neutral-200 dark:bg-[#27272A]" />
+        <div className="space-y-3">
           {[0, 1, 2, 3].map(idx => (
-            <div key={idx} className="flex flex-col items-center gap-2">
-              <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-[#27272A]" />
-              <div className="h-2.5 w-14 rounded bg-slate-200 dark:bg-[#27272A]" />
+            <div key={idx} className="flex items-center gap-3">
+              <div className="w-7 h-7 rounded-full bg-neutral-200 dark:bg-[#27272A]" />
+              <div className="h-3 w-36 rounded bg-neutral-200 dark:bg-[#27272A]" />
             </div>
           ))}
         </div>
@@ -270,7 +235,7 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
     return (
       <section
         aria-label="Order progress error"
-        className={`py-3 px-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/20 flex items-center justify-between gap-3 text-xs ${className}`}
+        className={`py-3 px-3 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/20 flex items-center justify-between gap-3 text-xs ${className}`}
       >
         <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300">
           <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -280,7 +245,7 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
           <button
             type="button"
             onClick={onRetry}
-            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#15161C] border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-300 font-bold hover:bg-rose-100 shrink-0"
+            className="px-3 py-1 rounded-full bg-white dark:bg-[#15161C] border border-rose-300 text-rose-800 font-bold shrink-0"
           >
             Retry
           </button>
@@ -291,160 +256,111 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
 
   if (!order || !order.status) {
     return (
-      <section
-        aria-label="Order progress unavailable"
-        className={`py-3 border-y border-slate-100 dark:border-[#27272A] text-xs text-slate-500 dark:text-[#A1A1AA] ${className}`}
-      >
-        No order status available from the server yet.
+      <section className={`py-3 text-xs text-[#71717A] dark:text-[#A1A1AA] ${className}`}>
+        No order status available yet.
       </section>
     );
   }
 
   const state = resolveProgressState(order.status, order, viewerRole, paymentsEnabled);
-  const { stages, completedThroughIndex, activeIndex, progressPercent, headline, detail, isHalted } =
-    state;
-
+  const { stages, completedThroughIndex, activeIndex, headline, detail, isHalted } = state;
   const isTerminalNegative = isHalted === 'cancelled' || isHalted === 'refunded';
-  const currentStepNumber =
-    order.status === 'completed'
-      ? stages.length
-      : activeIndex >= 0
-      ? activeIndex + 1
-      : 0;
 
   return (
     <section
       aria-label={`Order progress for ${order.id}`}
-      className={`py-3 border-y border-slate-100 dark:border-[#27272A] space-y-3 ${className}`}
+      className={`py-3 border-y border-neutral-100 dark:border-[#27272A] space-y-3 ${className}`}
     >
-      {/* Top summary line — unboxed editorial metadata with typographic separator */}
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           {isHalted === 'disputed' ? (
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           ) : isHalted === 'refunded' ? (
-            <RotateCcw className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <RotateCcw className="w-4 h-4 text-rose-600 shrink-0" />
           ) : isHalted === 'cancelled' ? (
-            <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          ) : order.status === 'completed' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-[#9FE870] shrink-0" />
+            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           ) : (
-            <ShieldCheck className="w-4 h-4 text-[#FF6B00] shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-[#FF6B00] shrink-0" />
           )}
-          <span
-            className={`text-xs font-bold tracking-tight truncate ${
-              isHalted === 'cancelled' || isHalted === 'refunded'
-                ? 'text-rose-700 dark:text-rose-400'
-                : isHalted === 'disputed'
-                ? 'text-amber-800 dark:text-amber-300'
-                : 'text-[#111111] dark:text-[#F4F4F5]'
-            }`}
-          >
+          <span className="text-xs font-extrabold text-[#111111] dark:text-white truncate">
             {headline}
           </span>
         </div>
-
-        {!isTerminalNegative && (
-          <span className="text-[11px] font-medium text-slate-500 dark:text-[#A1A1AA] tabular-nums whitespace-nowrap shrink-0">
-            Stage {currentStepNumber} of {stages.length}
-          </span>
-        )}
       </div>
 
       {!compact && (
-        <p className="text-xs text-slate-600 dark:text-[#A1A1AA] leading-relaxed">
+        <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
           {detail}
         </p>
       )}
 
-      {/* Horizontal visual step bar (cleanly spaced for mobile and desktop) */}
+      {/* Vertical Progress Timeline (4 Milestones, No Map, No Rider Card) */}
       {!isTerminalNegative && (
-        <div
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={progressPercent}
-          aria-valuetext={headline}
-          className="relative pt-1"
-        >
-          {/* Background connecting rail across stage centers */}
-          <div
-            aria-hidden="true"
-            className="absolute top-[19px] left-[12.5%] right-[12.5%] h-[3px] rounded-full bg-slate-200 dark:bg-[#27272A] overflow-hidden"
-          >
-            <div
-              className={`h-full rounded-full transition-[width] duration-300 ease-out ${
-                isHalted === 'disputed'
-                  ? 'bg-amber-500'
-                  : order.status === 'completed'
-                  ? 'bg-emerald-600 dark:bg-[#9FE870]'
-                  : 'bg-[#FF6B00]'
-              }`}
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+        <ol className="space-y-0 pt-1">
+          {stages.map((stage, idx) => {
+            const Icon = stage.icon;
+            const isCompleted = order.status === 'completed' ? true : idx <= completedThroughIndex;
+            const isCurrent = order.status !== 'completed' && idx === activeIndex;
+            const isLast = idx === stages.length - 1;
 
-          <ol className="relative z-10 grid grid-cols-4 gap-1.5 sm:gap-3">
-            {stages.map((stage, idx) => {
-              const Icon = stage.icon;
-              const isCompleted =
-                order.status === 'completed' ? true : idx <= completedThroughIndex;
-              const isCurrent = order.status !== 'completed' && idx === activeIndex;
-              const isDisputedHere = isHalted === 'disputed' && isCurrent;
-
-              return (
-                <li
-                  key={stage.id}
-                  aria-current={isCurrent ? 'step' : undefined}
-                  className="flex flex-col items-center text-center min-w-0"
-                >
-                  {/* Milestone node */}
-                  <div
-                    className={`w-8 h-8 rounded-full flex items-center justify-center border-2 transition-colors duration-200 shrink-0 ${
-                      isCompleted
-                        ? 'bg-[#111111] dark:bg-[#9FE870] border-[#111111] dark:border-[#9FE870] text-[#9FE870] dark:text-[#111111]'
-                        : isDisputedHere
-                        ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-500 text-amber-700 dark:text-amber-300'
-                        : isCurrent
-                        ? 'bg-[#FF6B00] border-[#111111] dark:border-[#FF6B00] text-[#111111] shadow-[0_2px_0_#111111] dark:shadow-none'
-                        : 'bg-white dark:bg-[#15161C] border-slate-300 dark:border-[#27272A] text-slate-400 dark:text-[#71717A]'
+            return (
+              <li
+                key={stage.id}
+                aria-current={isCurrent ? 'step' : undefined}
+                className="relative flex items-start gap-3 pb-4 last:pb-0"
+              >
+                {!isLast && (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute left-[13px] top-7 bottom-0 w-0.5 ${
+                      isCompleted ? 'bg-[#9FE870]' : 'bg-neutral-200 dark:bg-[#27272A]'
                     }`}
-                  >
-                    {isCompleted ? (
-                      <Check className="w-4 h-4 stroke-[2.5]" />
-                    ) : isDisputedHere ? (
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                    ) : (
-                      <Icon className="w-3.5 h-3.5" />
+                  />
+                )}
+
+                <div
+                  className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                    isCompleted
+                      ? 'bg-[#9FE870] text-[#111111]'
+                      : isCurrent
+                      ? 'bg-[#FF6B00] text-white'
+                      : 'bg-neutral-100 dark:bg-[#1E2028] text-neutral-400 dark:text-neutral-500'
+                  }`}
+                >
+                  {isCompleted ? (
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                  ) : (
+                    <Icon className="w-3.5 h-3.5" />
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 pt-0.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span
+                      className={`text-xs font-bold ${
+                        isCompleted || isCurrent
+                          ? 'text-[#111111] dark:text-white'
+                          : 'text-neutral-400 dark:text-neutral-500'
+                      }`}
+                    >
+                      {stage.label}
+                    </span>
+                    {stage.timestamp && (
+                      <span className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] tabular-nums">
+                        {stage.timestamp}
+                      </span>
                     )}
                   </div>
-
-                  {/* Stage label */}
-                  <span
-                    className={`mt-2 text-[11px] sm:text-xs font-bold leading-tight whitespace-nowrap truncate max-w-full ${
-                      isCompleted || isCurrent
-                        ? 'text-[#111111] dark:text-[#F4F4F5]'
-                        : 'text-slate-400 dark:text-[#71717A] font-medium'
-                    }`}
-                  >
-                    {stage.label}
-                  </span>
-
-                  {/* Dynamic status detail + timestamp */}
                   {!compact && (
-                    <span className="mt-0.5 text-[10px] text-slate-500 dark:text-[#A1A1AA] leading-tight line-clamp-2 hidden sm:block">
-                      {stage.timestamp ? (
-                        <span className="tabular-nums">{stage.timestamp}</span>
-                      ) : (
-                        stage.sublabel
-                      )}
-                    </span>
+                    <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                      {stage.sublabel}
+                    </p>
                   )}
-                </li>
-              );
-            })}
-          </ol>
-        </div>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
       )}
     </section>
   );

@@ -115,18 +115,17 @@ export const TypoSearchBar: React.FC = () => {
     sortBy !== 'newest';
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-3.5 min-w-0 w-full">
       {/* Search Input & Location Filter Row */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-3">
         {/* Search input with Recent Searches Dropdown */}
-        <div className="relative sm:col-span-7">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#A1A1AA] pointer-events-none" />
+        <div className="relative sm:col-span-7 min-w-0">
+          <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-[#A1A1AA] pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onFocus={() => setIsSearchFocused(true)}
             onBlur={() => {
-              // Delay blur slightly so clicks on recent search items register
               setTimeout(() => setIsSearchFocused(false), 200);
               if (searchQuery.trim().length >= 2) {
                 addRecentSearch(searchQuery);
@@ -142,12 +141,14 @@ export const TypoSearchBar: React.FC = () => {
               }
             }}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search waist beads, perfume oils, crochet tote bags, fashion in your area..."
-            className="w-full h-11 pl-10 pr-9 rounded-xl bg-white dark:bg-[#15161C] border border-[#E4E4E7] dark:border-[#27272A] text-xs sm:text-sm text-[#111111] dark:text-white placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-all font-medium"
+            placeholder="Search beads, perfume oils, crochet bags, fashion..."
+            className="w-full h-11 pl-10 pr-9 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] text-xs sm:text-sm text-[#111111] dark:text-white placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#FF6B00] focus:ring-2 focus:ring-[#FF6B00]/15 transition-all font-medium shadow-2xs"
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
               className="absolute right-3 top-1/2 -translate-y-1/2 text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white p-1"
             >
               <X className="w-4 h-4" />
@@ -156,9 +157,9 @@ export const TypoSearchBar: React.FC = () => {
 
           {/* Recent Searches Floating Dropdown (Last 5 searches) */}
           {isSearchFocused && recentSearches.length > 0 && (
-            <div className="absolute top-full left-0 right-0 mt-1.5 z-40 bg-white dark:bg-[#15161C] border-2 border-[#111111] dark:border-[#27272A] rounded-2xl shadow-xl p-3 space-y-2.5 animate-modal-enter">
-              <div className="flex items-center justify-between text-xs pb-1.5 border-b border-[#E4E4E7] dark:border-[#27272A]">
-                <div className="flex items-center gap-1.5 font-black text-[#111111] dark:text-white">
+            <div className="absolute top-full left-0 right-0 mt-1.5 z-40 bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] rounded-2xl shadow-xl p-3 space-y-2.5 animate-modal-enter">
+              <div className="flex items-center justify-between text-xs pb-1.5 border-b border-neutral-100 dark:border-[#27272A]">
+                <div className="flex items-center gap-1.5 font-bold text-[#111111] dark:text-white">
                   <Clock className="w-3.5 h-3.5 text-[#FF6B00]" />
                   <span>Recent Searches</span>
                 </div>
@@ -168,7 +169,7 @@ export const TypoSearchBar: React.FC = () => {
                     e.preventDefault();
                     clearAllRecentSearches();
                   }}
-                  className="text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] hover:text-[#FF6B00] transition-colors"
+                  className="text-[11px] font-semibold text-[#71717A] dark:text-[#A1A1AA] hover:text-[#FF6B00] transition-colors"
                 >
                   Clear all
                 </button>
@@ -182,7 +183,7 @@ export const TypoSearchBar: React.FC = () => {
                       e.preventDefault();
                       handleSelectRecent(term);
                     }}
-                    className="group inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#F4F4F5] dark:bg-[#1E2028] hover:bg-[#111111] dark:hover:bg-[#27272A] hover:text-[#9FE870] rounded-xl text-xs font-bold text-[#111111] dark:text-white transition-all cursor-pointer border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#111111]"
+                    className="group inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#F4F4F5] dark:bg-[#1E2028] hover:bg-[#111111] hover:text-[#9FE870] rounded-full text-xs font-semibold text-[#111111] dark:text-white transition-all cursor-pointer"
                   >
                     <Clock className="w-3 h-3 text-[#71717A] dark:text-[#A1A1AA] group-hover:text-[#9FE870]" />
                     <span>{term}</span>
@@ -193,7 +194,7 @@ export const TypoSearchBar: React.FC = () => {
                         e.stopPropagation();
                         removeRecentSearch(term);
                       }}
-                      className="text-[#A1A1AA] hover:text-red-500 ml-1 p-0.5 rounded-full hover:bg-black/10 group-hover:hover:bg-white/20"
+                      className="text-[#A1A1AA] hover:text-red-500 ml-0.5 p-0.5 rounded-full"
                       title="Remove"
                     >
                       <X className="w-3 h-3" />
@@ -205,55 +206,57 @@ export const TypoSearchBar: React.FC = () => {
           )}
         </div>
 
-        {/* State Dropdown */}
-        <div className="sm:col-span-3">
-          <div className="relative">
-            <MapPin className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#FF6B00] pointer-events-none" />
-            <select
-              value={selectedState}
-              onChange={e => handleStateChange(e.target.value)}
-              className="w-full h-11 pl-9 pr-6 rounded-xl bg-white dark:bg-[#15161C] border border-[#E4E4E7] dark:border-[#27272A] text-xs sm:text-sm font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00] cursor-pointer"
-            >
-              <option value="all" className="dark:bg-[#15161C] dark:text-white">All States (Nigeria)</option>
-              {NIGERIAN_STATES.map(s => (
-                <option key={s.state} value={s.state} className="dark:bg-[#15161C] dark:text-white">
-                  {s.state} State
-                </option>
-              ))}
-            </select>
+        {/* State + Filters Row on mobile */}
+        <div className="grid grid-cols-2 sm:contents gap-2">
+          <div className="sm:col-span-3 min-w-0">
+            <div className="relative">
+              <MapPin className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#FF6B00] pointer-events-none" />
+              <select
+                value={selectedState}
+                onChange={e => handleStateChange(e.target.value)}
+                aria-label="Filter by state"
+                className="w-full h-11 pl-9 pr-5 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] text-xs sm:text-sm font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00] cursor-pointer truncate"
+              >
+                <option value="all" className="dark:bg-[#15161C] dark:text-white">All States</option>
+                {NIGERIAN_STATES.map(s => (
+                  <option key={s.state} value={s.state} className="dark:bg-[#15161C] dark:text-white">
+                    {s.state}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </div>
 
-        {/* Filter Toggle */}
-        <div className="sm:col-span-2">
-          <button
-            onClick={() => setShowFilters(!showFilters)}
-            className={`w-full h-11 px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-bold transition-all shadow-xs ${
-              showFilters || selectedCity !== 'all' || selectedArea !== 'all' || priceFilter !== 'all' || sortBy !== 'newest'
-                ? 'bg-[#111111] dark:bg-stone-800 text-white border-[#111111] dark:border-stone-700'
-                : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-[#E4E4E7] dark:border-[#27272A] hover:border-[#111111] dark:hover:border-stone-600'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4 text-[#FF6B00]" />
-            <span>Filters</span>
-          </button>
+          <div className="sm:col-span-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowFilters(!showFilters)}
+              className={`w-full h-11 px-3.5 rounded-full border flex items-center justify-center gap-1.5 text-xs font-bold transition-all shadow-2xs ${
+                showFilters || selectedCity !== 'all' || selectedArea !== 'all' || priceFilter !== 'all' || sortBy !== 'newest'
+                  ? 'bg-[#111111] dark:bg-stone-800 text-[#9FE870] border-[#111111] dark:border-stone-700'
+                  : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-neutral-200 dark:border-[#27272A] hover:border-[#FF6B00]'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 text-[#FF6B00]" />
+              <span>Filters</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Expanded City > Area & Price/Sort Filter Drawer */}
       {showFilters && (
-        <div className="p-4 bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] space-y-4 shadow-xs animate-modal-enter">
+        <div className="p-4 bg-white dark:bg-[#15161C] rounded-3xl border border-neutral-200 dark:border-[#27272A] space-y-4 shadow-sm animate-modal-enter">
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-            {/* City Dropdown */}
             <div>
-              <label className="block text-[11px] font-bold text-[#111111] dark:text-white uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
                 City / District
               </label>
               <select
                 disabled={selectedState === 'all'}
                 value={selectedCity}
                 onChange={e => handleCityChange(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00] disabled:bg-[#F4F4F5] dark:disabled:bg-[#15161C] disabled:text-[#A1A1AA]"
+                className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00] disabled:bg-[#F4F4F5] dark:disabled:bg-[#15161C] disabled:text-[#A1A1AA]"
               >
                 <option value="all">
                   {selectedState === 'all' ? 'Select State first' : 'All Cities'}
@@ -266,16 +269,15 @@ export const TypoSearchBar: React.FC = () => {
               </select>
             </div>
 
-            {/* Area Dropdown (Public Area Filter) */}
             <div>
-              <label className="block text-[11px] font-bold text-[#111111] dark:text-white uppercase tracking-wider mb-1">
-                Area (Local Delivery)
+              <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
+                Area
               </label>
               <select
                 disabled={selectedCity === 'all'}
                 value={selectedArea}
                 onChange={e => setSelectedArea(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-bold text-[#FF6B00] focus:outline-none focus:border-[#FF6B00] disabled:bg-[#F4F4F5] dark:disabled:bg-[#15161C] disabled:text-[#A1A1AA]"
+                className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-bold text-[#FF6B00] focus:outline-none focus:border-[#FF6B00] disabled:bg-[#F4F4F5] dark:disabled:bg-[#15161C] disabled:text-[#A1A1AA]"
               >
                 <option value="all">
                   {selectedCity === 'all' ? 'Select City first' : 'All Areas'}
@@ -288,15 +290,14 @@ export const TypoSearchBar: React.FC = () => {
               </select>
             </div>
 
-            {/* Price Filter */}
             <div>
-              <label className="block text-[11px] font-bold text-[#111111] dark:text-white uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
                 Price Range
               </label>
               <select
                 value={priceFilter}
                 onChange={e => setPriceFilter(e.target.value as any)}
-                className="w-full h-10 px-3 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
+                className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
               >
                 <option value="all">All Prices</option>
                 <option value="under2k">Under ₦2,000</option>
@@ -306,15 +307,14 @@ export const TypoSearchBar: React.FC = () => {
               </select>
             </div>
 
-            {/* Sort By */}
             <div>
-              <label className="block text-[11px] font-bold text-[#111111] dark:text-white uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
                 Sort By
               </label>
               <select
                 value={sortBy}
                 onChange={e => setSortBy(e.target.value as any)}
-                className="w-full h-10 px-3 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
+                className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
               >
                 <option value="newest">Newest First</option>
                 <option value="price_asc">Price: Low to High</option>
@@ -326,7 +326,7 @@ export const TypoSearchBar: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Recent Searches Chips Row (Last 5 searches in localStorage) */}
+      {/* Quick Recent Searches Chips Row */}
       {recentSearches.length > 0 && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none text-xs">
           <span className="text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] flex items-center gap-1 shrink-0 mr-1">
@@ -337,7 +337,7 @@ export const TypoSearchBar: React.FC = () => {
             <div
               key={term}
               onClick={() => handleSelectRecent(term)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-[#15161C] hover:bg-[#111111] dark:hover:bg-[#27272A] hover:text-[#9FE870] border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#111111] rounded-lg text-[11px] font-bold text-[#3F3F46] dark:text-[#F4F4F5] transition-all cursor-pointer shrink-0 shadow-2xs group"
+              className="inline-flex items-center gap-1 px-3 py-1 bg-white dark:bg-[#15161C] hover:bg-[#111111] hover:text-[#9FE870] border border-neutral-200 dark:border-[#27272A] rounded-full text-[11px] font-semibold text-[#3F3F46] dark:text-[#F4F4F5] transition-all cursor-pointer shrink-0 group"
             >
               <span>{term}</span>
               <button
@@ -346,7 +346,7 @@ export const TypoSearchBar: React.FC = () => {
                   e.stopPropagation();
                   removeRecentSearch(term);
                 }}
-                className="text-[#A1A1AA] hover:text-red-500 ml-1 p-0.5 rounded-full"
+                className="text-[#A1A1AA] hover:text-red-500 ml-0.5 p-0.5 rounded-full"
                 title="Remove"
               >
                 <X className="w-2.5 h-2.5" />
@@ -354,6 +354,7 @@ export const TypoSearchBar: React.FC = () => {
             </div>
           ))}
           <button
+            type="button"
             onClick={clearAllRecentSearches}
             className="text-[10px] text-[#A1A1AA] hover:text-[#FF6B00] font-bold shrink-0 ml-1 underline cursor-pointer"
           >
@@ -362,18 +363,19 @@ export const TypoSearchBar: React.FC = () => {
         </div>
       )}
 
-      {/* Category Pills with Mixture of Green, Orange, and Black */}
+      {/* Soft Category Pills (wrap safely without horizontal overflow) */}
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs w-full">
         {CATEGORIES.map(cat => {
           const isActive = selectedCategory === cat.id;
           return (
             <button
               key={cat.id}
+              type="button"
               onClick={() => setSelectedCategory(cat.id)}
-              className={`h-9 px-3.5 rounded-xl whitespace-nowrap shrink-0 font-black transition-all flex items-center gap-1.5 ${
+              className={`h-9 px-3.5 rounded-full font-bold transition-all flex items-center gap-1.5 text-xs ${
                 isActive
-                  ? 'bg-[#111111] text-[#9FE870] border-2 border-[#FF6B00] shadow-[0_2px_0_#111111] dark:shadow-none'
-                  : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-2 border-[#E4E4E7] dark:border-[#27272A] hover:border-[#111111] dark:hover:border-stone-600'
+                  ? 'bg-[#111111] text-[#9FE870] shadow-xs'
+                  : 'bg-white dark:bg-[#15161C] text-[#3F3F46] dark:text-white border border-neutral-200/80 dark:border-[#27272A] hover:border-[#FF6B00]'
               }`}
             >
               {isActive && <span className="w-1.5 h-1.5 rounded-full bg-[#FF6B00]" />}
@@ -385,7 +387,7 @@ export const TypoSearchBar: React.FC = () => {
 
       {/* Active filters summary */}
       {hasActiveFilters && (
-        <div className="flex items-center justify-between text-xs text-[#71717A] dark:text-[#A1A1AA] pt-1 px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA] pt-1 px-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold">Filtering:</span>
             {selectedState !== 'all' && (
@@ -395,7 +397,7 @@ export const TypoSearchBar: React.FC = () => {
               <span className="font-bold text-[#111111] dark:text-white">· City: {selectedCity}</span>
             )}
             {selectedArea !== 'all' && (
-              <span className="font-black text-[#FF6B00]">· Area: 📍 {selectedArea}</span>
+              <span className="font-bold text-[#FF6B00]">· Area: {selectedArea}</span>
             )}
             {selectedCategory !== 'all' && (
               <span className="font-bold text-[#111111] dark:text-white">
@@ -404,6 +406,7 @@ export const TypoSearchBar: React.FC = () => {
             )}
           </div>
           <button
+            type="button"
             onClick={resetFilters}
             className="text-xs text-[#FF6B00] hover:underline font-bold"
           >

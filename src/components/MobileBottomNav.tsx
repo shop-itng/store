@@ -1,120 +1,147 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
-import { Compass, ShoppingBag, ShieldCheck, MessageSquare, PlusCircle, User, Search } from 'lucide-react';
+import { Home, Grid2X2, Heart, ShoppingBag, User } from 'lucide-react';
 
 export const MobileBottomNav: React.FC = () => {
   const {
     activeView,
     setActiveView,
     cartCount,
-    buyerActiveOrdersCount,
-    conversations,
+    wishlist,
     currentUser,
     activeProfileSlug,
-    openQuickListModal,
     openAuthModal,
     openProfile,
   } = useApp();
-
-  const totalUnreadMessages = conversations.reduce(
-    (sum, c) => sum + (c.buyerId === currentUser?.id ? c.unreadBuyer : c.unreadSeller),
-    0
-  );
 
   const isOwnProfileActive =
     (activeView === 'profile' || activeView === 'seller_shop') &&
     Boolean(currentUser && (activeProfileSlug === currentUser.profileSlug || activeProfileSlug === currentUser.id));
 
+  if (activeView === 'product_detail') {
+    return null;
+  }
+
   return (
-    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-t border-[#E4E4E7] dark:border-[#27272A] shadow-xl transition-all duration-200">
-      <div className="grid grid-cols-5 items-center h-16 max-w-lg mx-auto px-2">
-        
-        {/* Tab 1: Marketplace */}
-        <button
-          onClick={() => setActiveView('catalog')}
-          className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-            activeView === 'catalog' ? 'text-[#FF6B00] font-black' : 'text-[#71717A] dark:text-[#A1A1AA]'
-          }`}
-        >
-          <Compass className="w-5 h-5" />
-          <span className="text-[10px] mt-0.5">Market</span>
-        </button>
+    <div className="md:hidden fixed bottom-3 left-3 right-3 z-40 pointer-events-none">
+      <nav
+        aria-label="Primary mobile navigation"
+        className="pointer-events-auto mx-auto max-w-md rounded-full bg-white/95 dark:bg-[#15161C]/95 backdrop-blur-xl border border-neutral-200/80 dark:border-[#27272A] shadow-[0_14px_34px_-10px_rgba(17,17,17,0.22)] px-2 h-[60px]"
+      >
+        <div className="grid grid-cols-5 items-center h-full">
+          {/* 1. Home */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('catalog');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-full transition-colors ${
+              activeView === 'catalog'
+                ? 'text-[#FF6B00] font-bold'
+                : 'text-[#71717A] dark:text-[#A1A1AA]'
+            }`}
+          >
+            <Home className="w-[19px] h-[19px]" />
+            <span className="text-[10px] mt-0.5 leading-none">Home</span>
+          </button>
 
-        {/* Tab 2: Sell Quick */}
-        <button
-          onClick={() => {
-            if (!currentUser) {
-              openAuthModal('seller_register');
-            } else {
-              openQuickListModal();
-            }
-          }}
-          className="flex flex-col items-center justify-center min-h-[44px] group"
-        >
-          <div className="w-8 h-8 rounded-full bg-[#FF6B00] border-2 border-[#111111] text-[#111111] flex items-center justify-center shadow-[0_2px_0_#111111] active:translate-y-0.5 transition-transform relative">
-            <PlusCircle className="w-4 h-4 text-[#111111]" />
-          </div>
-          <span className="text-[10px] mt-0.5 font-black text-[#111111] dark:text-white">Sell</span>
-        </button>
+          {/* 2. Categories */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('categories');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-full transition-colors ${
+              activeView === 'categories'
+                ? 'text-[#FF6B00] font-bold'
+                : 'text-[#71717A] dark:text-[#A1A1AA]'
+            }`}
+          >
+            <Grid2X2 className="w-[19px] h-[19px]" />
+            <span className="text-[10px] mt-0.5 leading-none">Categories</span>
+          </button>
 
-        {/* Tab 3: Chat */}
-        <button
-          onClick={() => setActiveView('chat')}
-          className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-            activeView === 'chat' ? 'text-[#FF6B00] font-black' : 'text-[#71717A] dark:text-[#A1A1AA]'
-          }`}
-        >
-          <MessageSquare className="w-5 h-5" />
-          {totalUnreadMessages > 0 && (
-            <span className="absolute top-1 right-3 w-4 h-4 rounded-full bg-[#FF6B00] text-white text-[10px] font-black flex items-center justify-center">
-              {totalUnreadMessages}
-            </span>
-          )}
-          <span className="text-[10px] mt-0.5">Chat</span>
-        </button>
+          {/* 3. Wishlist */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('wishlist');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`relative flex flex-col items-center justify-center min-h-[44px] rounded-full transition-colors ${
+              activeView === 'wishlist'
+                ? 'text-[#FF6B00] font-bold'
+                : 'text-[#71717A] dark:text-[#A1A1AA]'
+            }`}
+          >
+            <div className="relative">
+              <Heart className={`w-[19px] h-[19px] ${activeView === 'wishlist' ? 'fill-[#FF6B00]' : ''}`} />
+              {wishlist.length > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#FF6B00] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {wishlist.length > 9 ? '9+' : wishlist.length}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] mt-0.5 leading-none">Wishlist</span>
+          </button>
 
-        {/* Tab 4: Cart */}
-        <button
-          onClick={() => setActiveView('cart')}
-          className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-            activeView === 'cart' ? 'text-[#FF6B00] font-black' : 'text-[#71717A] dark:text-[#A1A1AA]'
-          }`}
-        >
-          <ShoppingBag className="w-5 h-5" />
-          {cartCount > 0 && (
-            <span className="absolute top-1 right-3 w-4 h-4 rounded-full bg-[#FF6B00] text-[#111111] text-[10px] font-black flex items-center justify-center">
-              {cartCount}
-            </span>
-          )}
-          <span className="text-[10px] mt-0.5">Cart</span>
-        </button>
+          {/* 4. Cart */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('cart');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`relative flex flex-col items-center justify-center min-h-[44px] rounded-full transition-colors ${
+              activeView === 'cart'
+                ? 'text-[#FF6B00] font-bold'
+                : 'text-[#71717A] dark:text-[#A1A1AA]'
+            }`}
+          >
+            <div className="relative">
+              <ShoppingBag className="w-[19px] h-[19px]" />
+              {cartCount > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#111111] dark:bg-[#9FE870] text-[#9FE870] dark:text-[#111111] text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {cartCount > 9 ? '9+' : cartCount}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] mt-0.5 leading-none">Cart</span>
+          </button>
 
-        {/* Tab 5: Profile / Me */}
-        <button
-          onClick={() => {
-            if (currentUser) {
-              openProfile(currentUser.profileSlug || currentUser.id);
-            } else {
-              openAuthModal('login');
-            }
-          }}
-          className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-            isOwnProfileActive ? 'text-[#FF6B00] font-black' : 'text-[#71717A] dark:text-[#A1A1AA]'
-          }`}
-        >
-          {currentUser?.avatarUrl ? (
-            <img
-              src={currentUser.avatarUrl}
-              alt={currentUser.name || 'Profile'}
-              className="w-5 h-5 rounded-full object-cover border border-[#FF6B00]"
-            />
-          ) : (
-            <User className="w-5 h-5" />
-          )}
-          <span className="text-[10px] mt-0.5">{currentUser ? 'Me' : 'Sign In'}</span>
-        </button>
-
-      </div>
-    </nav>
+          {/* 5. Profile */}
+          <button
+            type="button"
+            onClick={() => {
+              if (currentUser) {
+                openProfile(currentUser.profileSlug || currentUser.id);
+              } else {
+                openAuthModal('login');
+              }
+            }}
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-full transition-colors ${
+              isOwnProfileActive || activeView === 'account_settings'
+                ? 'text-[#FF6B00] font-bold'
+                : 'text-[#71717A] dark:text-[#A1A1AA]'
+            }`}
+          >
+            {currentUser?.avatarUrl ? (
+              <img
+                src={currentUser.avatarUrl}
+                alt={currentUser.name || 'Profile'}
+                className={`w-5 h-5 rounded-full object-cover border ${
+                  isOwnProfileActive ? 'border-[#FF6B00]' : 'border-neutral-300 dark:border-neutral-600'
+                }`}
+              />
+            ) : (
+              <User className="w-[19px] h-[19px]" />
+            )}
+            <span className="text-[10px] mt-0.5 leading-none">Profile</span>
+          </button>
+        </div>
+      </nav>
+    </div>
   );
 };

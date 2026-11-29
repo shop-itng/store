@@ -1056,6 +1056,7 @@ async function runMigration() {
       languages JSONB DEFAULT '[]',
       notification_prefs JSONB DEFAULT '{"emailOrders":true,"emailMessages":true,"emailFollowers":true,"emailRestock":true}',
       privacy_settings JSONB DEFAULT '{"profileVisibility":"public","whoCanFollow":"everyone","whoCanMessage":"everyone","showFollowersList":true,"showFollowingList":true,"showLastSeen":true}',
+      saved_addresses JSONB DEFAULT '[]',
       last_seen_at TIMESTAMPTZ DEFAULT NOW(),
       deleted_at TIMESTAMPTZ,
       last_login_at TIMESTAMPTZ,
@@ -1148,8 +1149,10 @@ async function runMigration() {
       seller_price_kobo BIGINT NOT NULL DEFAULT 0,
       service_fee_kobo BIGINT NOT NULL DEFAULT 0,
       display_price_kobo BIGINT NOT NULL DEFAULT 0,
+      compare_at_price_kobo BIGINT DEFAULT 0,
       stock INTEGER NOT NULL DEFAULT 1,
       images JSONB DEFAULT '[]',
+      customization JSONB DEFAULT '{}',
       delivery_pickup_fee_kobo BIGINT NOT NULL DEFAULT 0,
       delivery_local_fee_kobo BIGINT NOT NULL DEFAULT 0,
       delivery_buyer_arranges BOOLEAN DEFAULT false,
@@ -1639,6 +1642,7 @@ async function runMigration() {
       "ALTER TABLE shopit_users ADD COLUMN IF NOT EXISTS languages JSONB DEFAULT '[]'::jsonb;",
       "ALTER TABLE shopit_users ADD COLUMN IF NOT EXISTS notification_prefs JSONB;",
       "ALTER TABLE shopit_users ADD COLUMN IF NOT EXISTS privacy_settings JSONB;",
+      "ALTER TABLE shopit_users ADD COLUMN IF NOT EXISTS saved_addresses JSONB DEFAULT '[]'::jsonb;",
       "ALTER TABLE shopit_users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ DEFAULT NOW();",
       "ALTER TABLE shopit_users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_users_profile_slug_heal ON shopit_users (profile_slug);",
@@ -1713,8 +1717,10 @@ async function runMigration() {
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS seller_price_kobo BIGINT DEFAULT 0;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS service_fee_kobo BIGINT DEFAULT 0;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS display_price_kobo BIGINT DEFAULT 0;",
+      "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS compare_at_price_kobo BIGINT DEFAULT 0;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS stock INTEGER DEFAULT 1;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS images JSONB DEFAULT '[]'::jsonb;",
+      "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS customization JSONB DEFAULT '{}'::jsonb;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS delivery_pickup_fee_kobo BIGINT DEFAULT 0;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS delivery_local_fee_kobo BIGINT DEFAULT 0;",
       "ALTER TABLE shopit_products ADD COLUMN IF NOT EXISTS delivery_buyer_arranges BOOLEAN DEFAULT false;",
@@ -2522,7 +2528,7 @@ var OPERATOR_INFO = {
   registrationDisclosure: "TEEDS is an independent student venture and is not registered with the Corporate Affairs Commission (CAC).",
   lawyerStatusComment: "Pending lawyer approval (TEEDS is not CAC-registered)."
 };
-var PAYMENT_HOLD_STATEMENT = "Payments are processed by Flutterwave. Shop It holds your payment until you confirm delivery.";
+var PAYMENT_HOLD_STATEMENT = "Payments are processed by Paystack. Shop It holds your payment until you confirm delivery.";
 var PAYMENTS_DISABLED_STATEMENT = "Arrange directly with the seller";
 var PAYMENTS_DISABLED_NOTICE = "Online payments are currently turned off. Arrange directly with the seller.";
 var TRUST_COPY_BY_MODE = {
@@ -2532,7 +2538,7 @@ var TRUST_COPY_BY_MODE = {
     topBarBadgeShort: "Order Protection",
     footerSummary: "Nigerian teen and youth marketplace where students and young makers sell handmade crafts.",
     footerTagline: "Nigerian Student & Youth Marketplace",
-    footerStatusPill: "Flutterwave Checkout",
+    footerStatusPill: "Paystack Checkout",
     footerOrdersLinkLabel: "Track Orders",
     footerProtectionLinkLabel: "Buyer Protection Policy",
     footerPrivacyLinkLabel: "Privacy Policy",
@@ -2540,19 +2546,19 @@ var TRUST_COPY_BY_MODE = {
     homeWelcomeBadge: "Nigerian Youth Marketplace",
     homeWelcomeSubtitle: "Marketplace for Nigerian teens and youth to buy and sell handmade beads, scent oils, crochet wear, fashion, and crafts.",
     homeTrustPrimary: PAYMENT_HOLD_STATEMENT,
-    homeTrustSecondary: "Campus pickup or local delivery",
+    homeTrustSecondary: "Delivery arranged by buyer",
     pickupDirectoryTitle: "Campus Pickup Spots",
     pickupDirectorySubtitle: "Public, well-lit campus hubs for inspecting crafts before confirming delivery with your 4-digit Handshake PIN.",
-    checkoutTitle: "Flutterwave Checkout",
-    checkoutStatusBadge: "FLUTTERWAVE",
-    checkoutSubtitle: "Card details handled by Flutterwave \xB7 Payment held until delivery confirmation",
+    checkoutTitle: "Paystack Checkout",
+    checkoutStatusBadge: "PAYSTACK",
+    checkoutSubtitle: "Card, Bank Transfer & USSD handled securely by Paystack \xB7 Payment held until delivery confirmation",
     checkoutBoxTitle: "How Payment Hold Works",
     checkoutBoxPill: "5-Day Window",
     checkoutBoxBody: PAYMENT_HOLD_STATEMENT,
-    checkoutChannelLabel: "Processed by Flutterwave",
-    checkoutChannelFootnote: "Payments are processed by Flutterwave. Card details are not stored on Shop It servers.",
+    checkoutChannelLabel: "Processed by Paystack",
+    checkoutChannelFootnote: "Payments are processed by Paystack. Card details are not stored on Shop It servers.",
     checkoutFeeLabel: "Shop It Service Fee",
-    checkoutTotalSubnote: "Includes Shop It service fee and delivery",
+    checkoutTotalSubnote: "Includes Shop It service fee \xB7 Delivery arranged by buyer",
     checkoutFooterNote: PAYMENT_HOLD_STATEMENT,
     productInfoTitle: "How Payment Works",
     productInfoBody: `${PAYMENT_HOLD_STATEMENT} If an item does not match the listing or does not arrive, report a problem from your Orders page within 3 days for moderation review.`,
@@ -2577,7 +2583,7 @@ var TRUST_COPY_BY_MODE = {
       "Shop It adds a tiered service fee at checkout, shown clearly before payment.",
       "Packing photo upload protects makers if a buyer opens an order dispute."
     ],
-    ordersHeaderTitle: "My Orders & Delivery Tracking",
+    ordersHeaderTitle: "My Orders & Tracking",
     ordersHeaderSubtitle: "Track handmade orders, view packing photos, confirm delivery, or report an issue.",
     receiptTitle: "Shop It Order Pass",
     receiptStatusSettled: "Order Payment Released",
@@ -2585,7 +2591,7 @@ var TRUST_COPY_BY_MODE = {
     receiptSubSettled: "Order payment has been moved to the seller available balance.",
     receiptSubActive: PAYMENT_HOLD_STATEMENT,
     receiptTotalLabel: "Total Paid",
-    receiptWatermark: "Shop It Order Record \xB7 Processed by Flutterwave",
+    receiptWatermark: "Shop It Order Record \xB7 Processed by Paystack",
     reportHeaderTitle: "Report an Order Problem",
     reportBannerText: "Opening a dispute pauses automatic release of the held payment until Admin Support reviews evidence from both sides.",
     reportRefundOptionLabel: "Request Refund",
@@ -2662,7 +2668,7 @@ var EMAIL_TRUST_COPY = {
   signatureSubline: `${OPERATOR_INFO.operatedByLine} \xB7 Nigerian Youth & Student Artisanal Marketplace`,
   signatureHelpPrefix: `Support: ${OPERATOR_INFO.supportEmail} (${OPERATOR_INFO.supportSlaLine})`,
   signatureSecurityWarning: "Never share your codes. Shop It will never ask for your password or code.",
-  orderPlacedBodyPrefix: "Payment of \u20A6{total} has been received. Payments are processed by Flutterwave. Shop It holds your payment until you confirm delivery.",
+  orderPlacedBodyPrefix: "Payment of \u20A6{total} has been received. Payments are processed by Paystack. Shop It holds your payment until you confirm delivery.",
   welcomeBody: "Your Shop It account is ready."
 };
 
@@ -2789,7 +2795,7 @@ If you didn't ask to reset your password, you can safely ignore this email. Your
       bodyText = `${orderPlacedMsg} Track your order: ${appUrl}/orders?track=${orderId}`;
       bodyHtmlContent = `
         <p style="margin: 0 0 16px; font-size: 15px; color: #0f172a; line-height: 1.6;">
-          Payment of <strong>\u20A6${total}</strong> received. Payments are processed by Flutterwave. Shop It holds your payment until you confirm delivery.
+          Payment of <strong>\u20A6${total}</strong> received. Payments are processed by Paystack. Shop It holds your payment until you confirm delivery.
         </p>
         <p style="margin: 16px 0;">
           <a href="${appUrl}/orders?track=${orderId}" style="display: inline-block; background: #111111; color: #9FE870; font-weight: 700; font-size: 13px; text-decoration: none; padding: 10px 18px; border-radius: 8px; border: 1px solid #FF6B00;">
@@ -5255,6 +5261,44 @@ function sanitizeImageUrls(input, allowFallback = false) {
   return { valid: true, urls: cleaned };
 }
 __name(sanitizeImageUrls, "sanitizeImageUrls");
+function sanitizeProductCustomization(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const src = input;
+  const cleanTags = /* @__PURE__ */ __name((arr) => {
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (const raw of arr.slice(0, 12)) {
+      const s = String(raw || "").trim().slice(0, 32);
+      if (s && !out.includes(s)) out.push(s);
+    }
+    return out;
+  }, "cleanTags");
+  const availableColors = cleanTags(src.availableColors);
+  const availableSizes = cleanTags(src.availableSizes);
+  const availableLengths = cleanTags(src.availableLengths);
+  const allowsCustomName = Boolean(src.allowsCustomName);
+  const notesPrompt = src.notesPrompt ? String(src.notesPrompt).trim().slice(0, 120) : "";
+  const result = {};
+  if (availableColors.length > 0) result.availableColors = availableColors;
+  if (availableSizes.length > 0) result.availableSizes = availableSizes;
+  if (availableLengths.length > 0) result.availableLengths = availableLengths;
+  if (allowsCustomName) result.allowsCustomName = true;
+  if (notesPrompt) result.notesPrompt = notesPrompt;
+  return result;
+}
+__name(sanitizeProductCustomization, "sanitizeProductCustomization");
+function parseJsonCol(val, fallback) {
+  if (val === null || val === void 0) return fallback;
+  if (typeof val === "string") {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
+  }
+  return val;
+}
+__name(parseJsonCol, "parseJsonCol");
 router.get("/products", async (req, res) => {
   try {
     const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
@@ -5351,7 +5395,9 @@ router.get("/products", async (req, res) => {
       sellerPrice: koboToNaira(row.seller_price_kobo || 0),
       serviceFee: koboToNaira(row.service_fee_kobo || 0),
       displayPrice: koboToNaira(row.display_price_kobo || 0),
-      images: Array.isArray(row.images) ? row.images : [],
+      ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
+      images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+      customization: parseJsonCol(row.customization, {}),
       stock: parseInt(row.stock, 10) || 0,
       rating: parseFloat(row.rating || 5),
       reviewCount: parseInt(row.review_count, 10) || 0,
@@ -5420,7 +5466,9 @@ router.get("/products/mine", requireAuth, async (req, res) => {
       sellerPrice: koboToNaira(row.seller_price_kobo || 0),
       serviceFee: koboToNaira(row.service_fee_kobo || 0),
       displayPrice: koboToNaira(row.display_price_kobo || 0),
-      images: Array.isArray(row.images) ? row.images : [],
+      ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
+      images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+      customization: parseJsonCol(row.customization, {}),
       stock: parseInt(row.stock, 10) || 0,
       rating: parseFloat(row.rating || 5),
       reviewCount: parseInt(row.review_count, 10) || 0,
@@ -5487,7 +5535,9 @@ router.get("/products/:id", async (req, res) => {
         sellerPrice: koboToNaira(row.seller_price_kobo || 0),
         serviceFee: koboToNaira(row.service_fee_kobo || 0),
         displayPrice: koboToNaira(row.display_price_kobo || 0),
-        images: Array.isArray(row.images) ? row.images : [],
+        ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
+        images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+        customization: parseJsonCol(row.customization, {}),
         stock: parseInt(row.stock, 10),
         rating: parseFloat(row.rating || 5),
         reviewCount: parseInt(row.review_count, 10) || 0,
@@ -5604,19 +5654,22 @@ router.post("/products", requireAuth, async (req, res) => {
     const localDeliveryFeeKobo = nairaToKobo(Math.max(0, Math.min(1e6, parseFloat(delivery?.localDeliveryFee ?? "500") || 500)));
     const isDraft = Boolean(req.body.isDraft);
     const isPaused = Boolean(req.body.isPaused);
+    const rawCompareAt = req.body.compareAtPrice !== void 0 ? parseFloat(String(req.body.compareAtPrice)) : 0;
+    const compareAtPriceKobo = Number.isFinite(rawCompareAt) && nairaToKobo(rawCompareAt) > pricing.displayPriceKobo ? nairaToKobo(rawCompareAt) : 0;
+    const customizationObj = sanitizeProductCustomization(req.body.customization);
     await query(
       `INSERT INTO shopit_products (
         id, seller_id, seller_shop_name, seller_campus, title, description, category,
-        seller_price_kobo, service_fee_kobo, display_price_kobo, stock, images,
+        seller_price_kobo, service_fee_kobo, display_price_kobo, compare_at_price_kobo, stock, images, customization,
         delivery_pickup_fee_kobo, delivery_local_fee_kobo, delivery_buyer_arranges,
         location_state, location_city, location_area, seller_badges,
         rating, review_count, is_sold_out, is_new_arrival, is_paused, is_draft, created_at, updated_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12,
-        $13, $14, false,
-        $15, $16, $17, $18,
-        5.0, 0, $19, true, $20, $21, NOW(), NOW()
+        $8, $9, $10, $11, $12, $13, $14,
+        $15, $16, true,
+        $17, $18, $19, $20,
+        5.0, 0, $21, true, $22, $23, NOW(), NOW()
       )`,
       [
         productId,
@@ -5629,8 +5682,10 @@ router.post("/products", requireAuth, async (req, res) => {
         pricing.sellerPriceKobo,
         pricing.serviceFeeKobo,
         pricing.displayPriceKobo,
+        compareAtPriceKobo,
         parsedStock,
         JSON.stringify(imagesArray),
+        JSON.stringify(customizationObj),
         pickupFeeKobo,
         localDeliveryFeeKobo,
         location?.state || "Lagos",
@@ -5730,12 +5785,15 @@ router.put("/products/:id", requireAuth, async (req, res) => {
       images = JSON.stringify(imgUpdate.urls);
     }
     const wasOutOfStock = Boolean(row.is_sold_out) || parseInt(String(row.stock || "0"), 10) <= 0;
+    const rawCompareAtUpdate = updates.compareAtPrice !== void 0 ? parseFloat(String(updates.compareAtPrice)) : void 0;
+    const compareAtPriceKobo = rawCompareAtUpdate !== void 0 ? Number.isFinite(rawCompareAtUpdate) && nairaToKobo(rawCompareAtUpdate) > displayPriceKobo ? nairaToKobo(rawCompareAtUpdate) : 0 : Number(row.compare_at_price_kobo || 0);
+    const customizationJson = updates.customization !== void 0 ? JSON.stringify(sanitizeProductCustomization(updates.customization)) : JSON.stringify(parseJsonCol(row.customization, {}));
     await query(
       `UPDATE shopit_products
        SET title = $1, description = $2, category = $3, seller_price_kobo = $4, service_fee_kobo = $5, display_price_kobo = $6,
-           stock = $7, is_sold_out = $8, images = $9, is_paused = $10, is_draft = $11,
-           delivery_pickup_fee_kobo = $12, delivery_local_fee_kobo = $13, updated_at = NOW()
-       WHERE id = $14`,
+           compare_at_price_kobo = $7, stock = $8, is_sold_out = $9, images = $10, customization = $11, is_paused = $12, is_draft = $13,
+           delivery_pickup_fee_kobo = $14, delivery_local_fee_kobo = $15, updated_at = NOW()
+       WHERE id = $16`,
       [
         title,
         description,
@@ -5743,9 +5801,11 @@ router.put("/products/:id", requireAuth, async (req, res) => {
         sellerPriceKobo,
         serviceFeeKobo,
         displayPriceKobo,
+        compareAtPriceKobo,
         stock,
         isSoldOut,
         images,
+        customizationJson,
         isPaused,
         isDraft,
         deliveryPickupFeeKobo,
@@ -6320,30 +6380,31 @@ router.get("/orders", requireAuth, async (req, res) => {
     const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || "50"), 10) || 50));
     const offset = (page - 1) * limit;
-    let querySql = "";
-    let countSql = "";
+    let total = 0;
+    let rowsRes = { rows: [] };
     let params = [];
     let countParams = [];
     if (user.role === "admin") {
-      countSql = "SELECT COUNT(*) as count FROM shopit_orders";
-      querySql = "SELECT * FROM shopit_orders ORDER BY created_at DESC LIMIT $1 OFFSET $2";
-      params = [limit, offset];
-      countParams = [];
+      const countRes = await query("SELECT COUNT(*) as count FROM shopit_orders");
+      total = parseInt(countRes.rows[0].count, 10);
+      const qRes = await query("SELECT * FROM shopit_orders ORDER BY created_at DESC LIMIT $1 OFFSET $2", [limit, offset]);
+      rowsRes = qRes;
     } else if (user.role === "seller") {
       const sellerLookupId = user.sellerId || user.userId;
-      countSql = `SELECT COUNT(*) as count FROM shopit_orders WHERE buyer_id = $1 OR items::text LIKE $2 OR items::text LIKE $3`;
-      querySql = `SELECT * FROM shopit_orders WHERE buyer_id = $1 OR items::text LIKE $2 OR items::text LIKE $3 ORDER BY created_at DESC LIMIT $4 OFFSET $5`;
-      countParams = [user.userId, `%"sellerId":"${user.userId}"%`, `%"sellerId":"${sellerLookupId}"%`];
-      params = [...countParams, limit, offset];
+      const allRes = await query("SELECT * FROM shopit_orders ORDER BY created_at DESC");
+      const filtered = allRes.rows.filter((o) => {
+        if (o.buyer_id === user.userId) return true;
+        const itemsList = Array.isArray(o.items) ? o.items : typeof o.items === "string" ? JSON.parse(o.items) : [];
+        return itemsList.some((it) => it.sellerId === user.userId || it.sellerId === sellerLookupId);
+      });
+      total = filtered.length;
+      rowsRes = { rows: filtered.slice(offset, offset + limit) };
     } else {
-      countSql = "SELECT COUNT(*) as count FROM shopit_orders WHERE buyer_id = $1";
-      querySql = "SELECT * FROM shopit_orders WHERE buyer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3";
-      countParams = [user.userId];
-      params = [user.userId, limit, offset];
+      const countRes = await query("SELECT COUNT(*) as count FROM shopit_orders WHERE buyer_id = $1", [user.userId]);
+      total = parseInt(countRes.rows[0].count, 10);
+      const qRes = await query("SELECT * FROM shopit_orders WHERE buyer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", [user.userId, limit, offset]);
+      rowsRes = qRes;
     }
-    const countRes = await query(countSql, countParams);
-    const total = parseInt(countRes.rows[0].count, 10);
-    const rowsRes = await query(querySql, params);
     const participantIds = [];
     for (const r of rowsRes.rows) {
       if (r.buyer_id) participantIds.push(r.buyer_id);
@@ -7435,13 +7496,22 @@ router.post("/chat/conversations", requireAuth, async (req, res) => {
       }
       verifiedOrderId = oRow.id;
     }
-    const existingOrderRes = verifiedOrderId ? null : await query(
-      `SELECT id FROM shopit_orders
-           WHERE buyer_id = $1 AND (items::text LIKE $2 OR items::text LIKE $3)
-           ORDER BY created_at DESC LIMIT 1`,
-      [user.userId, `%"sellerId":"${canonicalSellerId}"%`, `%"sellerId":"${sellerUserId}"%`]
+    const existingOrdersRes = verifiedOrderId ? null : await query(
+      `SELECT id, items FROM shopit_orders WHERE buyer_id = $1 ORDER BY created_at DESC`,
+      [user.userId]
     );
-    const hasExistingOrder = Boolean(verifiedOrderId || existingOrderRes?.rows?.length);
+    const hasExistingOrder = Boolean(
+      verifiedOrderId || existingOrdersRes?.rows?.some((o) => {
+        const list = Array.isArray(o.items) ? o.items : (() => {
+          try {
+            return JSON.parse(o.items);
+          } catch {
+            return [];
+          }
+        })();
+        return list.some((it) => it?.sellerId === canonicalSellerId || it?.sellerId === sellerUserId);
+      })
+    );
     const buyerAgeRes = await query("SELECT age FROM shopit_users WHERE id = $1 LIMIT 1", [user.userId]);
     const buyerIsUnder18 = isMinorAccount({ age: buyerAgeRes.rows[0]?.age });
     const sellerIsUnder18 = isMinorAccount({ age: targetUserRow.age, sellerUnder18: targetUserRow.s_under_18 });
@@ -7496,7 +7566,7 @@ router.post("/chat/conversations", requireAuth, async (req, res) => {
     }
     const userMap = await batchLoadUserMeta([user.userId, canonicalSellerId, sellerUserId]);
     const buyerDisplayName = userMap.get(user.userId)?.displayName || extractFirstName(user.name || "Member");
-    const effectiveOrderId = verifiedOrderId || existingOrderRes?.rows?.[0]?.id || null;
+    const effectiveOrderId = verifiedOrderId || existingOrdersRes?.rows?.[0]?.id || null;
     const existing = await query(
       `SELECT * FROM shopit_chat_conversations
        WHERE buyer_id = $1 AND (seller_id = $2 OR seller_id = $3)
@@ -8368,7 +8438,54 @@ function buildInClause2(values, startIndex = 1) {
   };
 }
 __name(buildInClause2, "buildInClause");
+function sanitizeSavedAddresses(input) {
+  if (!Array.isArray(input)) {
+    return { valid: false, message: "Saved addresses must be an array." };
+  }
+  const cleanList = [];
+  let hasDefault = false;
+  for (const raw of input.slice(0, 10)) {
+    if (!raw || typeof raw !== "object") continue;
+    const obj = raw;
+    const id = String(obj.id || `addr_${Date.now()}_${cleanList.length}`).trim().slice(0, 64);
+    const label = String(obj.label || "Delivery Address").trim().slice(0, 40);
+    const recipientName = String(obj.recipientName || "").trim().slice(0, 80);
+    const street = String(obj.street || "").trim().slice(0, 180);
+    const area = String(obj.area || "").trim().slice(0, 80);
+    const state = String(obj.state || "").trim().slice(0, 60);
+    const campus = obj.campus ? String(obj.campus).trim().slice(0, 120) : "";
+    const landmark = obj.landmark ? String(obj.landmark).trim().slice(0, 120) : "";
+    if (!street || !area || !state) {
+      return { valid: false, message: "Each delivery address must include street, area, and state." };
+    }
+    const checkStr = `${label} ${recipientName} ${street} ${area} ${state} ${landmark}`;
+    if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(checkStr) || /https?:\/\/|<script/i.test(checkStr)) {
+      return { valid: false, message: "Addresses cannot contain email addresses, links, or HTML." };
+    }
+    const wantDefault = Boolean(obj.isDefault) && !hasDefault;
+    if (wantDefault) hasDefault = true;
+    cleanList.push({
+      id,
+      label: label || "Address",
+      recipientName,
+      street,
+      area,
+      state,
+      ...campus ? { campus } : {},
+      ...landmark ? { landmark } : {},
+      isDefault: wantDefault
+    });
+  }
+  if (cleanList.length > 0 && !hasDefault) {
+    cleanList[0].isDefault = true;
+  }
+  return { valid: true, addresses: cleanList };
+}
+__name(sanitizeSavedAddresses, "sanitizeSavedAddresses");
 function mapProductRow(row, sellerDisplayName, sellerAvatarUrl, sellerProfileSlug) {
+  const displayPrice = Math.round(Number(row.display_price_kobo || 0)) / 100;
+  const compareAtNaira = Math.round(Number(row.compare_at_price_kobo || 0)) / 100;
+  const parsedCustom = parseJsonSafe(row.customization, {});
   return {
     id: row.id,
     sellerId: row.seller_id,
@@ -8389,8 +8506,10 @@ function mapProductRow(row, sellerDisplayName, sellerAvatarUrl, sellerProfileSlu
     category: row.category || "crafts",
     sellerPrice: Math.round(Number(row.seller_price_kobo || 0)) / 100,
     serviceFee: Math.round(Number(row.service_fee_kobo || 0)) / 100,
-    displayPrice: Math.round(Number(row.display_price_kobo || 0)) / 100,
+    displayPrice,
+    ...compareAtNaira > displayPrice ? { compareAtPrice: compareAtNaira } : {},
     images: Array.isArray(row.images) ? row.images : parseJsonSafe(row.images, []),
+    ...parsedCustom && Object.keys(parsedCustom).length > 0 ? { customization: parsedCustom } : {},
     stock: parseInt(String(row.stock ?? 0), 10) || 0,
     rating: parseFloat(row.rating || 5),
     reviewCount: parseInt(String(row.review_count ?? 0), 10) || 0,
@@ -8459,23 +8578,24 @@ async function computeComputedSellerStats(userRow, sellerRow, activeProducts, al
   const [followersRes, followingRes, ordersRes] = await Promise.all([
     query("SELECT COUNT(*) as total FROM shopit_follows WHERE following_id = $1 AND status = 'accepted'", [userRow.id]),
     query("SELECT COUNT(*) as total FROM shopit_follows WHERE follower_id = $1 AND status = 'accepted'", [userRow.id]),
-    sellerRow ? query(
-      `SELECT status, created_at, paid_at, shipped_at, items
-           FROM shopit_orders
-           WHERE items::text LIKE $1 OR items::text LIKE $2`,
-      [`%"sellerId":"${userRow.id}"%`, `%"sellerId":"${sellerRow.id}"%`]
-    ) : query(
+    sellerRow ? query(`SELECT status, created_at, paid_at, shipped_at, items FROM shopit_orders`) : query(
       `SELECT status, created_at, paid_at, shipped_at, items
            FROM shopit_orders
            WHERE buyer_id = $1`,
       [userRow.id]
     )
   ]);
+  const rawOrders = ordersRes.rows;
+  const filteredOrdersRows = sellerRow ? rawOrders.filter((o) => {
+    const itemsList = parseJsonSafe(o.items, []);
+    return itemsList.some((it) => it.sellerId === userRow.id || it.sellerId === sellerRow.id);
+  }) : rawOrders;
+  const ordersRowsToUse = { rows: filteredOrdersRows };
   const followersCount = parseInt(String(followersRes.rows[0]?.total || "0"), 10);
   const followingCount = parseInt(String(followingRes.rows[0]?.total || "0"), 10);
   const completedStatuses = /* @__PURE__ */ new Set(["delivered", "completed"]);
-  const completedOrdersCount = ordersRes.rows.filter((o) => completedStatuses.has(String(o.status))).length;
-  const shippedOrders = ordersRes.rows.filter((o) => Boolean(o.shipped_at));
+  const completedOrdersCount = ordersRowsToUse.rows.filter((o) => completedStatuses.has(String(o.status))).length;
+  const shippedOrders = ordersRowsToUse.rows.filter((o) => Boolean(o.shipped_at));
   let isFastShipper = false;
   if (shippedOrders.length >= 1) {
     const diffs = shippedOrders.map((o) => {
@@ -8684,6 +8804,7 @@ router2.get("/profiles/me", requireAuth, async (req, res) => {
         lastSeenAt: row.last_seen_at || row.last_login_at || row.created_at,
         notificationPrefs,
         privacySettings,
+        savedAddresses: parseJsonSafe(row.saved_addresses, []),
         completeness,
         pendingFollowRequestsCount,
         ...stats,
@@ -8736,7 +8857,8 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
       "vacationMode",
       "logoUrl",
       "bannerUrl",
-      "privacySettings"
+      "privacySettings",
+      "savedAddresses"
     ]);
     if (!check.ok) {
       return res.status(400).json({ status: false, message: check.message });
@@ -8943,6 +9065,12 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
       if (!img.valid) return res.status(400).json({ status: false, message: img.message });
       nextBannerUrl = img.url;
     }
+    let nextSavedAddresses;
+    if ("savedAddresses" in body) {
+      const addrCheck = sanitizeSavedAddresses(body.savedAddresses);
+      if (!addrCheck.valid) return res.status(400).json({ status: false, message: addrCheck.message });
+      nextSavedAddresses = addrCheck.addresses;
+    }
     const updated = await withTransaction(async (client) => {
       const uRes = await client.query("SELECT * FROM shopit_users WHERE id = $1 FOR UPDATE", [userId]);
       if (uRes.rows.length === 0) return null;
@@ -8986,12 +9114,14 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
       const finalArea = nextArea ?? current.location_area ?? "";
       const finalInterests = nextInterests ?? parseJsonSafe(current.interests, []);
       const finalLanguages = nextLanguages ?? parseJsonSafe(current.languages, []);
+      const finalSavedAddresses = nextSavedAddresses ?? parseJsonSafe(current.saved_addresses, []);
       await client.query(
         `UPDATE shopit_users
          SET display_name = $1, profile_slug = $2, tagline = $3, avatar_url = $4, cover_url = $5,
              bio = $6, location_state = $7, campus = $8, location_area = $9,
-             interests = $10::jsonb, languages = $11::jsonb, privacy_settings = $12::jsonb, updated_at = NOW()
-         WHERE id = $13`,
+             interests = $10::jsonb, languages = $11::jsonb, privacy_settings = $12::jsonb,
+             saved_addresses = $13::jsonb, updated_at = NOW()
+         WHERE id = $14`,
         [
           finalDisplayName,
           nextSlug,
@@ -9005,6 +9135,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
           JSON.stringify(finalInterests),
           JSON.stringify(finalLanguages),
           JSON.stringify(finalPrivacy),
+          JSON.stringify(finalSavedAddresses),
           userId
         ]
       );
@@ -9089,6 +9220,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
         interests: finalInterests,
         languages: finalLanguages,
         privacySettings: finalPrivacy,
+        savedAddresses: finalSavedAddresses,
         ...sellerUpdated ? { seller: sellerUpdated } : {}
       };
     });
@@ -12094,7 +12226,7 @@ __name(parseJsonField, "parseJsonField");
 async function loadHydratedUserProfile(userId) {
   const result = await query(
     `SELECT u.id, u.email, u.name, u.display_name, u.profile_slug, u.tagline, u.avatar_url, u.cover_url, u.bio,
-            u.location_state, u.campus, u.location_area, u.interests, u.languages, u.notification_prefs, u.privacy_settings, u.last_seen_at,
+            u.location_state, u.campus, u.location_area, u.interests, u.languages, u.notification_prefs, u.privacy_settings, u.saved_addresses, u.last_seen_at,
             u.role, u.sub_role, u.is_verified_email, u.must_change_password, u.is_banned, u.ban_reason,
             u.age, u.has_guardian_consent, u.guardian_name, u.created_at, u.last_login_at, u.deleted_at,
             s.id as seller_id, s.shop_name, s.bio as s_bio, s.shop_story, s.craft_materials, s.processing_time, s.delivery_options,
@@ -12141,6 +12273,7 @@ async function loadHydratedUserProfile(userId) {
       isMinor ? UNDER_18_PRIVACY_SETTINGS : DEFAULT_PRIVACY_SETTINGS,
       isMinor
     ),
+    savedAddresses: parseJsonField(row.saved_addresses, []),
     lastSeenAt: row.last_seen_at || row.last_login_at || row.created_at,
     role: row.role,
     subRole: row.role === "admin" ? row.sub_role || void 0 : void 0,
@@ -13519,7 +13652,11 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
       for (const reqItem of items) {
         const productId = String(reqItem.productId || "").trim();
         const qty = Math.max(1, Math.min(50, Math.floor(Number(reqItem.quantity) || 1)));
-        const deliveryMethod = reqItem.deliveryMethod === "pickup" ? "pickup" : "delivery";
+        const deliveryMethod = "buyer_arranged";
+        const selectedColor = reqItem.selectedColor ? String(reqItem.selectedColor).trim().slice(0, 40) : void 0;
+        const selectedSize = reqItem.selectedSize ? String(reqItem.selectedSize).trim().slice(0, 40) : void 0;
+        const selectedLength = reqItem.selectedLength ? String(reqItem.selectedLength).trim().slice(0, 40) : void 0;
+        const customNameText = reqItem.customNameText ? String(reqItem.customNameText).trim().slice(0, 60) : void 0;
         if (!productId) {
           throw Object.assign(new Error("Each cart item must include productId."), { statusCode: 400 });
         }
@@ -13554,15 +13691,10 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         const itemServiceFeeKobo = calculateConfiguredServiceFeeKobo(sellerPriceKobo, feePolicy);
         subtotalKobo += sellerPriceKobo * qty;
         serviceFeeKobo += itemServiceFeeKobo * qty;
-        const rawDeliveryKobo = deliveryMethod === "pickup" ? Number(p.delivery_pickup_fee_kobo || 2e4) : Number(p.delivery_local_fee_kobo || 5e4);
-        const itemDeliveryKobo = Math.max(
-          0,
-          Math.round(rawDeliveryKobo > 0 ? rawDeliveryKobo : deliveryMethod === "pickup" ? 2e4 : 5e4)
-        );
+        const itemDeliveryKobo = 0;
         const sKey = String(p.seller_id);
-        const prevGroup = sellerGroups.get(sKey);
-        if (!prevGroup || itemDeliveryKobo > prevGroup.deliveryFeeKobo) {
-          sellerGroups.set(sKey, { deliveryFeeKobo: itemDeliveryKobo });
+        if (!sellerGroups.has(sKey)) {
+          sellerGroups.set(sKey, { deliveryFeeKobo: 0 });
         }
         resolvedItems.push({
           productId: p.id,
@@ -13577,13 +13709,14 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
           serviceFee: koboToNaira(itemServiceFeeKobo),
           displayPrice: koboToNaira(sellerPriceKobo + itemServiceFeeKobo),
           deliveryMethod,
-          deliveryFee: koboToNaira(itemDeliveryKobo)
+          deliveryFee: 0,
+          ...selectedColor ? { selectedColor } : {},
+          ...selectedSize ? { selectedSize } : {},
+          ...selectedLength ? { selectedLength } : {},
+          ...customNameText ? { customNameText } : {}
         });
       }
-      let deliveryTotalKobo = 0;
-      for (const group of sellerGroups.values()) {
-        deliveryTotalKobo += group.deliveryFeeKobo;
-      }
+      const deliveryTotalKobo = 0;
       let discountTotalKobo = 0;
       let appliedCouponCode = null;
       if (couponCode && String(couponCode).trim()) {
@@ -13659,6 +13792,8 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         }
       };
     });
+    const callbackOrigin = (process.env.APP_PUBLIC_URL || req.get("origin") || "https://shopitng.vercel.app").replace(/\/$/, "");
+    const selectedChannels = paymentMethod === "paystack_card" ? ["card"] : paymentMethod === "paystack_transfer" ? ["bank_transfer"] : paymentMethod === "paystack_ussd" ? ["ussd"] : ["card", "bank_transfer", "ussd"];
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12e3);
     let paystackRes = null;
@@ -13675,8 +13810,8 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
           amount: initializedOrder.pricing.amountInKobo,
           currency: "NGN",
           reference: initializedOrder.reference,
-          callback_url: `https://shop-itng-pied.vercel.app/?view=orders&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
-          channels: ["card", "bank", "ussd", "bank_transfer", "qr"],
+          callback_url: `${callbackOrigin}/?view=order_success&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
+          channels: selectedChannels,
           metadata: {
             orderId: initializedOrder.orderId,
             buyerId: user.userId,

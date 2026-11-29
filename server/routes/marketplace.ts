@@ -237,6 +237,44 @@ function sanitizeImageUrls(
   return { valid: true, urls: cleaned };
 }
 
+function sanitizeProductCustomization(input: unknown): Record<string, any> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const src = input as Record<string, any>;
+  const cleanTags = (arr: unknown): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const out: string[] = [];
+    for (const raw of arr.slice(0, 12)) {
+      const s = String(raw || '').trim().slice(0, 32);
+      if (s && !out.includes(s)) out.push(s);
+    }
+    return out;
+  };
+  const availableColors = cleanTags(src.availableColors);
+  const availableSizes = cleanTags(src.availableSizes);
+  const availableLengths = cleanTags(src.availableLengths);
+  const allowsCustomName = Boolean(src.allowsCustomName);
+  const notesPrompt = src.notesPrompt ? String(src.notesPrompt).trim().slice(0, 120) : '';
+  const result: Record<string, any> = {};
+  if (availableColors.length > 0) result.availableColors = availableColors;
+  if (availableSizes.length > 0) result.availableSizes = availableSizes;
+  if (availableLengths.length > 0) result.availableLengths = availableLengths;
+  if (allowsCustomName) result.allowsCustomName = true;
+  if (notesPrompt) result.notesPrompt = notesPrompt;
+  return result;
+}
+
+function parseJsonCol<T>(val: unknown, fallback: T): T {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return val as T;
+}
+
 // ============================================================================
 // 1. PRODUCTS API (PostgreSQL: shopit_products)
 // ============================================================================
@@ -350,7 +388,11 @@ router.get('/products', async (req, res) => {
       sellerPrice: koboToNaira(row.seller_price_kobo || 0),
       serviceFee: koboToNaira(row.service_fee_kobo || 0),
       displayPrice: koboToNaira(row.display_price_kobo || 0),
-      images: Array.isArray(row.images) ? row.images : [],
+      ...(Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0)
+        ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) }
+        : {}),
+      images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+      customization: parseJsonCol(row.customization, {}),
       stock: parseInt(row.stock, 10) || 0,
       rating: parseFloat(row.rating || 5.0),
       reviewCount: parseInt(row.review_count, 10) || 0,
@@ -425,7 +467,11 @@ router.get('/products/mine', requireAuth, async (req: AuthenticatedRequest, res:
       sellerPrice: koboToNaira(row.seller_price_kobo || 0),
       serviceFee: koboToNaira(row.service_fee_kobo || 0),
       displayPrice: koboToNaira(row.display_price_kobo || 0),
-      images: Array.isArray(row.images) ? row.images : [],
+      ...(Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0)
+        ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) }
+        : {}),
+      images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+      customization: parseJsonCol(row.customization, {}),
       stock: parseInt(row.stock, 10) || 0,
       rating: parseFloat(row.rating || 5.0),
       reviewCount: parseInt(row.review_count, 10) || 0,
@@ -499,7 +545,11 @@ router.get('/products/:id', async (req, res) => {
         sellerPrice: koboToNaira(row.seller_price_kobo || 0),
         serviceFee: koboToNaira(row.service_fee_kobo || 0),
         displayPrice: koboToNaira(row.display_price_kobo || 0),
-        images: Array.isArray(row.images) ? row.images : [],
+        ...(Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0)
+          ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) }
+          : {}),
+        images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+        customization: parseJsonCol(row.customization, {}),
         stock: parseInt(row.stock, 10),
         rating: parseFloat(row.rating || 5.0),
         reviewCount: parseInt(row.review_count, 10) || 0,
@@ -639,20 +689,26 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
 
     const isDraft = Boolean(req.body.isDraft);
     const isPaused = Boolean(req.body.isPaused);
+    const rawCompareAt = req.body.compareAtPrice !== undefined ? parseFloat(String(req.body.compareAtPrice)) : 0;
+    const compareAtPriceKobo =
+      Number.isFinite(rawCompareAt) && nairaToKobo(rawCompareAt) > pricing.displayPriceKobo
+        ? nairaToKobo(rawCompareAt)
+        : 0;
+    const customizationObj = sanitizeProductCustomization(req.body.customization);
 
     await dbQuery(
       `INSERT INTO shopit_products (
         id, seller_id, seller_shop_name, seller_campus, title, description, category,
-        seller_price_kobo, service_fee_kobo, display_price_kobo, stock, images,
+        seller_price_kobo, service_fee_kobo, display_price_kobo, compare_at_price_kobo, stock, images, customization,
         delivery_pickup_fee_kobo, delivery_local_fee_kobo, delivery_buyer_arranges,
         location_state, location_city, location_area, seller_badges,
         rating, review_count, is_sold_out, is_new_arrival, is_paused, is_draft, created_at, updated_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12,
-        $13, $14, false,
-        $15, $16, $17, $18,
-        5.0, 0, $19, true, $20, $21, NOW(), NOW()
+        $8, $9, $10, $11, $12, $13, $14,
+        $15, $16, true,
+        $17, $18, $19, $20,
+        5.0, 0, $21, true, $22, $23, NOW(), NOW()
       )`,
       [
         productId,
@@ -665,8 +721,10 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
         pricing.sellerPriceKobo,
         pricing.serviceFeeKobo,
         pricing.displayPriceKobo,
+        compareAtPriceKobo,
         parsedStock,
         JSON.stringify(imagesArray),
+        JSON.stringify(customizationObj),
         pickupFeeKobo,
         localDeliveryFeeKobo,
         location?.state || 'Lagos',
@@ -783,13 +841,25 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
     }
 
     const wasOutOfStock = Boolean(row.is_sold_out) || parseInt(String(row.stock || '0'), 10) <= 0;
+    const rawCompareAtUpdate =
+      updates.compareAtPrice !== undefined ? parseFloat(String(updates.compareAtPrice)) : undefined;
+    const compareAtPriceKobo =
+      rawCompareAtUpdate !== undefined
+        ? (Number.isFinite(rawCompareAtUpdate) && nairaToKobo(rawCompareAtUpdate) > displayPriceKobo
+            ? nairaToKobo(rawCompareAtUpdate)
+            : 0)
+        : Number(row.compare_at_price_kobo || 0);
+    const customizationJson =
+      updates.customization !== undefined
+        ? JSON.stringify(sanitizeProductCustomization(updates.customization))
+        : JSON.stringify(parseJsonCol(row.customization, {}));
 
     await dbQuery(
       `UPDATE shopit_products
        SET title = $1, description = $2, category = $3, seller_price_kobo = $4, service_fee_kobo = $5, display_price_kobo = $6,
-           stock = $7, is_sold_out = $8, images = $9, is_paused = $10, is_draft = $11,
-           delivery_pickup_fee_kobo = $12, delivery_local_fee_kobo = $13, updated_at = NOW()
-       WHERE id = $14`,
+           compare_at_price_kobo = $7, stock = $8, is_sold_out = $9, images = $10, customization = $11, is_paused = $12, is_draft = $13,
+           delivery_pickup_fee_kobo = $14, delivery_local_fee_kobo = $15, updated_at = NOW()
+       WHERE id = $16`,
       [
         title,
         description,
@@ -797,9 +867,11 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
         sellerPriceKobo,
         serviceFeeKobo,
         displayPriceKobo,
+        compareAtPriceKobo,
         stock,
         isSoldOut,
         images,
+        customizationJson,
         isPaused,
         isDraft,
         deliveryPickupFeeKobo,

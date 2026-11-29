@@ -215,8 +215,10 @@ export const EscrowReceiptModal: React.FC<EscrowReceiptModalProps> = ({
                 <span className="font-mono-numbers">+{formatNaira(order.serviceFeeTotal)}</span>
               </div>
               <div className="flex justify-between">
-                <span>Campus Delivery / Pickup Fee</span>
-                <span className="font-mono-numbers">+{formatNaira(order.deliveryTotal)}</span>
+                <span>Delivery</span>
+                <span className="font-mono-numbers">
+                  {order.deliveryTotal > 0 ? `+${formatNaira(order.deliveryTotal)}` : 'Arranged by buyer'}
+                </span>
               </div>
               {order.discountTotal > 0 && (
                 <div className="flex justify-between text-rose-600 font-bold">

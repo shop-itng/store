@@ -175,7 +175,7 @@ If you didn't ask to reset your password, you can safely ignore this email. Your
       bodyText = `${orderPlacedMsg} Track your order: ${appUrl}/orders?track=${orderId}`;
       bodyHtmlContent = `
         <p style="margin: 0 0 16px; font-size: 15px; color: #0f172a; line-height: 1.6;">
-          Payment of <strong>₦${total}</strong> received. Payments are processed by Flutterwave. Shop It holds your payment until you confirm delivery.
+          Payment of <strong>₦${total}</strong> received. Payments are processed by Paystack. Shop It holds your payment until you confirm delivery.
         </p>
         <p style="margin: 16px 0;">
           <a href="${appUrl}/orders?track=${orderId}" style="display: inline-block; background: #111111; color: #9FE870; font-weight: 700; font-size: 13px; text-decoration: none; padding: 10px 18px; border-radius: 8px; border: 1px solid #FF6B00;">

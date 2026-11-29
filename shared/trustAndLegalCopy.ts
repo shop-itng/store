@@ -102,7 +102,7 @@ export const META_COPY = {
 // ============================================================================
 // PENDING LAWYER REVIEW: Plain accurate statement when PAYMENTS_ENABLED=true.
 export const PAYMENT_HOLD_STATEMENT =
-  'Payments are processed by Flutterwave. Shop It holds your payment until you confirm delivery.';
+  'Payments are processed by Paystack. Shop It holds your payment until you confirm delivery.';
 
 export const PAYMENTS_DISABLED_STATEMENT = 'Arrange directly with the seller';
 
@@ -117,7 +117,7 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
     footerSummary:
       'Nigerian teen and youth marketplace where students and young makers sell handmade crafts.',
     footerTagline: 'Nigerian Student & Youth Marketplace',
-    footerStatusPill: 'Flutterwave Checkout',
+    footerStatusPill: 'Paystack Checkout',
     footerOrdersLinkLabel: 'Track Orders',
     footerProtectionLinkLabel: 'Buyer Protection Policy',
     footerPrivacyLinkLabel: 'Privacy Policy',
@@ -126,22 +126,22 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
     homeWelcomeSubtitle:
       'Marketplace for Nigerian teens and youth to buy and sell handmade beads, scent oils, crochet wear, fashion, and crafts.',
     homeTrustPrimary: PAYMENT_HOLD_STATEMENT,
-    homeTrustSecondary: 'Campus pickup or local delivery',
+    homeTrustSecondary: 'Delivery arranged by buyer',
     pickupDirectoryTitle: 'Campus Pickup Spots',
     pickupDirectorySubtitle:
       'Public, well-lit campus hubs for inspecting crafts before confirming delivery with your 4-digit Handshake PIN.',
-    checkoutTitle: 'Flutterwave Checkout',
-    checkoutStatusBadge: 'FLUTTERWAVE',
+    checkoutTitle: 'Paystack Checkout',
+    checkoutStatusBadge: 'PAYSTACK',
     checkoutSubtitle:
-      'Card details handled by Flutterwave · Payment held until delivery confirmation',
+      'Card, Bank Transfer & USSD handled securely by Paystack · Payment held until delivery confirmation',
     checkoutBoxTitle: 'How Payment Hold Works',
     checkoutBoxPill: '5-Day Window',
     checkoutBoxBody: PAYMENT_HOLD_STATEMENT,
-    checkoutChannelLabel: 'Processed by Flutterwave',
+    checkoutChannelLabel: 'Processed by Paystack',
     checkoutChannelFootnote:
-      'Payments are processed by Flutterwave. Card details are not stored on Shop It servers.',
+      'Payments are processed by Paystack. Card details are not stored on Shop It servers.',
     checkoutFeeLabel: 'Shop It Service Fee',
-    checkoutTotalSubnote: 'Includes Shop It service fee and delivery',
+    checkoutTotalSubnote: 'Includes Shop It service fee · Delivery arranged by buyer',
     checkoutFooterNote: PAYMENT_HOLD_STATEMENT,
     productInfoTitle: 'How Payment Works',
     productInfoBody:
@@ -168,7 +168,7 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
       'Shop It adds a tiered service fee at checkout, shown clearly before payment.',
       'Packing photo upload protects makers if a buyer opens an order dispute.',
     ],
-    ordersHeaderTitle: 'My Orders & Delivery Tracking',
+    ordersHeaderTitle: 'My Orders & Tracking',
     ordersHeaderSubtitle:
       'Track handmade orders, view packing photos, confirm delivery, or report an issue.',
     receiptTitle: 'Shop It Order Pass',
@@ -177,7 +177,7 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
     receiptSubSettled: 'Order payment has been moved to the seller available balance.',
     receiptSubActive: PAYMENT_HOLD_STATEMENT,
     receiptTotalLabel: 'Total Paid',
-    receiptWatermark: 'Shop It Order Record · Processed by Flutterwave',
+    receiptWatermark: 'Shop It Order Record · Processed by Paystack',
     reportHeaderTitle: 'Report an Order Problem',
     reportBannerText:
       'Opening a dispute pauses automatic release of the held payment until Admin Support reviews evidence from both sides.',
@@ -273,7 +273,7 @@ export const EMAIL_TRUST_COPY = {
   signatureHelpPrefix: `Support: ${OPERATOR_INFO.supportEmail} (${OPERATOR_INFO.supportSlaLine})`,
   signatureSecurityWarning: 'Never share your codes. Shop It will never ask for your password or code.',
   orderPlacedBodyPrefix:
-    'Payment of ₦{total} has been received. Payments are processed by Flutterwave. Shop It holds your payment until you confirm delivery.',
+    'Payment of ₦{total} has been received. Payments are processed by Paystack. Shop It holds your payment until you confirm delivery.',
   welcomeBody: 'Your Shop It account is ready.',
 } as const;
 
@@ -301,9 +301,9 @@ export function getLegalAndHelpCopy(paymentsEnabled: boolean) {
         : 'Arrange directly with the seller using clear delivery or campus pickup details, and inspect items carefully in public campus spots.',
       pricingParagraphs: paymentsEnabled
         ? [
-            'Sellers set their own item prices. Shop It adds a tiered service fee calculated automatically by the website and displayed clearly before checkout (Item Price + Service Fee + Delivery Fee = Total).',
+            'Sellers set their own item prices. Shop It adds a tiered service fee calculated automatically by the website and displayed clearly before checkout (Item Price + Service Fee = Total).',
             'Any future update to fee formulas will not change an order that has already been paid for.',
-            'Sellers choose their delivery options: campus pickup spot, local delivery, or buyer-arranged rider. Delivery costs are shown before confirmation.',
+            'Delivery is arranged directly between buyer and seller at no extra platform delivery fee.',
           ]
         : [
             'Online payments are currently turned off. Buyers and sellers arrange directly with the seller for price confirmation, campus pickup, or local delivery.',
@@ -342,7 +342,7 @@ export function getLegalAndHelpCopy(paymentsEnabled: boolean) {
       intro:
         `Shop It (${OPERATOR_INFO.operatedByLine}, ${OPERATOR_INFO.registrationDisclosure}) respects your privacy and limits data collection to what is needed to run the marketplace.`,
       providersBulletPayment:
-        'Flutterwave: Third-party payment gateway used when online checkout is active.',
+        'Paystack: Third-party payment gateway used when online checkout is active.',
     },
     refunds: {
       eyebrow: paymentsEnabled ? 'Order Disputes & Refunds' : 'Order Issues',
@@ -382,7 +382,7 @@ export function getLegalAndHelpCopy(paymentsEnabled: boolean) {
       steps: paymentsEnabled
         ? [
             {
-              title: 'Step 1: Checkout via Flutterwave',
+              title: 'Step 1: Checkout via Paystack',
               body: PAYMENT_HOLD_STATEMENT,
             },
             {

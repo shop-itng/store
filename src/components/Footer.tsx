@@ -339,10 +339,11 @@ export const Footer: React.FC = () => {
           )}
         </div>
 
-        {/* Bottom copyright and legal links - strictly as requested: "copyright 2026 shop it made by teeds" */}
+        {/* Bottom copyright and legal links */}
         <div className="pt-6 border-t border-[#E4E4E7] dark:border-[#27272A] flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#71717A] dark:text-[#A1A1AA]">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-[11px] font-medium">
             <button
+              type="button"
               onClick={() => {
                 setActiveView('terms');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -353,6 +354,7 @@ export const Footer: React.FC = () => {
             </button>
             <span>·</span>
             <button
+              type="button"
               onClick={() => {
                 setActiveView('privacy');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -363,6 +365,7 @@ export const Footer: React.FC = () => {
             </button>
             <span>·</span>
             <button
+              type="button"
               onClick={() => {
                 setActiveView('refunds');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -373,6 +376,7 @@ export const Footer: React.FC = () => {
             </button>
             <span>·</span>
             <button
+              type="button"
               onClick={() => {
                 setActiveView('prohibited-items');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -383,6 +387,7 @@ export const Footer: React.FC = () => {
             </button>
             <span>·</span>
             <button
+              type="button"
               onClick={() => {
                 setActiveView('contact');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -393,14 +398,14 @@ export const Footer: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-4 text-[11px]">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-[11px]">
             <div className="font-semibold text-[#111111] dark:text-white">
               {OPERATOR_INFO.copyrightLine}
             </div>
-            <span>·</span>
+            <span className="hidden sm:inline">·</span>
             <span>Currency: Nigerian Naira (₦)</span>
-            <span>·</span>
-            <span className="text-[#166534] dark:text-[#9FE870] font-bold bg-[#DCFCE7] dark:bg-[#1E2028] border dark:border-[#27272A] px-2 py-0.5 rounded">
+            <span className="hidden sm:inline">·</span>
+            <span className="text-[#166534] dark:text-[#9FE870] font-bold bg-[#DCFCE7] dark:bg-[#1E2028] px-2.5 py-0.5 rounded-full">
               {trustCopy.footerStatusPill}
             </span>
           </div>

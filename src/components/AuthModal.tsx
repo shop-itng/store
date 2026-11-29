@@ -629,12 +629,18 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 space-y-6 shadow-2xl relative my-8 border-2 border-[#111111]">
+    <div
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-backdrop"
+      onClick={e => {
+        if (e.target === e.currentTarget) closeAuthModal();
+      }}
+    >
+      <div className="bg-white dark:bg-[#15161C] rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-5 sm:p-8 space-y-5 shadow-2xl relative my-0 sm:my-8 border border-[#EFEFF2] dark:border-[#27272A] max-h-[92vh] overflow-y-auto animate-sheet-up sm:animate-modal-enter">
+        <div className="w-10 h-1 rounded-full bg-neutral-200 dark:bg-zinc-700 mx-auto -mt-1 sm:hidden" />
         {/* Close Button */}
         <button
           onClick={closeAuthModal}
-          className="absolute right-5 top-5 text-slate-400 hover:text-slate-700 p-1"
+          className="absolute right-4 top-4 text-slate-400 hover:text-slate-700 dark:hover:text-white p-2 rounded-full hover:bg-neutral-100 dark:hover:bg-[#1E2028] min-h-[40px] min-w-[40px] flex items-center justify-center"
           aria-label="Close authentication modal"
         >
           <X className="w-5 h-5" />
@@ -734,7 +740,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full h-12 bg-[#FF6B00] hover:bg-[#FF7A1A] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-[0_3px_0_#111111] active:translate-y-0.5 disabled:opacity-60"
+              className="w-full h-12 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white font-bold rounded-full text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-md shadow-[#FF6B00]/20 active:scale-[0.99] disabled:opacity-60"
             >
               <span>{isSubmitting ? 'Signing In...' : 'Sign In'}</span>
               <ArrowRight className="w-4 h-4" />
@@ -746,12 +752,12 @@ export const AuthModal: React.FC = () => {
         {(authTab as any) === 'new_device_otp' && (
           <form onSubmit={handleNewDeviceOtpSubmit} className="space-y-4">
             <div className="text-center space-y-1">
-              <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 border-2 border-[#111111] flex items-center justify-center mx-auto shadow-xs">
+              <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-xs">
                 <Lock className="w-6 h-6 text-amber-600" />
               </div>
-              <h2 className="text-xl font-black text-slate-900">New Device Verification</h2>
-              <p className="text-xs text-slate-500">
-                A 6-digit authorization code was sent to <strong className="text-slate-800">{pendingNewDeviceUser?.email}</strong>
+              <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">New Device Verification</h2>
+              <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
+                A 6-digit authorization code was sent to <strong className="text-slate-800 dark:text-white">{pendingNewDeviceUser?.email}</strong>
               </p>
             </div>
 
@@ -764,16 +770,16 @@ export const AuthModal: React.FC = () => {
                 value={deviceOtpInput}
                 onChange={e => setDeviceOtpInput(e.target.value.replace(/\D/g, ''))}
                 placeholder="••••••"
-                className="w-48 h-12 mx-auto tracking-widest text-center text-2xl font-black rounded-xl border-2 border-[#111111] text-slate-900 block focus:outline-none focus:ring-2 focus:ring-[#FF6B00] font-mono-numbers"
+                className="w-48 h-12 mx-auto tracking-widest text-center text-2xl font-extrabold rounded-2xl border border-slate-200 dark:border-[#27272A] bg-neutral-50 dark:bg-[#1E2028] text-slate-900 dark:text-white block focus:outline-none focus:ring-2 focus:ring-[#FF6B00] tabular-nums"
               />
               <span className="text-[11px] text-slate-500 text-center block mt-2">
-                ⏱ Code expires in 10 minutes · 3 attempts allowed
+                Code expires in 10 minutes · 3 attempts allowed
               </span>
             </div>
 
             <button
               type="submit"
-              className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all shadow-[0_3px_0_#111111] active:translate-y-0.5"
+              className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-extrabold rounded-full text-xs sm:text-sm transition-all shadow-sm active:scale-[0.99]"
             >
               Authorize &amp; Sign In
             </button>
@@ -842,7 +848,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all shadow-[0_3px_0_#111111] active:translate-y-0.5 disabled:opacity-60"
+              className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-extrabold rounded-full text-xs sm:text-sm transition-all shadow-sm active:scale-[0.99] disabled:opacity-60"
             >
               {isSubmitting ? 'Saving Password...' : 'Save Password & Enter Admin Panel'}
             </button>
@@ -861,7 +867,7 @@ export const AuthModal: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Back to sign in</span>
               </button>
-              <h2 className="text-xl font-black text-[#111111]">Reset Password</h2>
+              <h2 className="text-xl font-extrabold text-[#111111] dark:text-white">Reset Password</h2>
               <p className="text-xs text-[#71717A] mt-1">
                 {forgotStep === 'email'
                   ? 'Enter your registered email address to receive a 6-digit reset code.'
@@ -872,23 +878,23 @@ export const AuthModal: React.FC = () => {
             {forgotStep === 'email' ? (
               <form onSubmit={handleSendResetOtp} className="space-y-4">
                 <div>
-                  <label className="text-xs font-semibold text-slate-700 block mb-1">Email Address</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Email Address</label>
                   <input
                     type="email"
                     required
                     value={forgotEmail}
                     onChange={e => setForgotEmail(e.target.value)}
                     placeholder="name@gmail.com"
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                    className="w-full h-11 px-4 rounded-2xl border border-slate-200 dark:border-[#27272A] dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={isSendingResetEmail}
-                  className="w-full h-12 bg-[#FF6B00] hover:bg-[#FF7A1A] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-[0_3px_0_#111111] active:translate-y-0.5 disabled:opacity-70"
+                  className="w-full h-12 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white font-bold rounded-full text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-md shadow-[#FF6B00]/20 active:scale-[0.99] disabled:opacity-70"
                 >
-                  <Mail className="w-4 h-4 text-[#111111]" />
+                  <Mail className="w-4 h-4 text-white" />
                   <span>{isSendingResetEmail ? 'Sending Code...' : 'Send Reset Code to Email'}</span>
                 </button>
               </form>
@@ -950,7 +956,7 @@ export const AuthModal: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-[0_3px_0_#111111] active:translate-y-0.5"
+                  className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-extrabold rounded-full text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-sm active:scale-[0.99]"
                 >
                   <CheckCircle2 className="w-4 h-4 text-[#111111]" />
                   <span>Update Password &amp; Sign In</span>
@@ -1140,11 +1146,8 @@ export const AuthModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting || signupCooldown > 0}
-              className="w-full h-12 bg-[#FF6B00] hover:bg-[#FF7A1A] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-[0_3px_0_#111111] active:translate-y-0.5 disabled:opacity-60"
+              className="w-full h-12 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white font-bold rounded-full text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-md shadow-[#FF6B00]/20 active:scale-[0.99] disabled:opacity-60"
             >
-              <span className="w-5 h-5 rounded-full bg-[#9FE870] text-[#111111] flex items-center justify-center font-black">
-                →
-              </span>
               <span>
                 {isSubmitting
                   ? 'Sending Email Code...'
@@ -1152,6 +1155,7 @@ export const AuthModal: React.FC = () => {
                     ? `Please wait ${signupCooldown}s before resending`
                     : 'Continue with Email OTP'}
               </span>
+              <ArrowRight className="w-4 h-4" />
             </button>
             {signupCooldown > 0 && pendingAuthData?.email === email.trim().toLowerCase() && (
               <button
@@ -1169,12 +1173,12 @@ export const AuthModal: React.FC = () => {
         {authTab === 'otp' && (
           <form onSubmit={handleOtpSubmit} className="space-y-4">
             <div className="text-center space-y-1">
-              <div className="w-12 h-12 rounded-full bg-[#F0FDF4] text-[#16A34A] border-2 border-[#111111] flex items-center justify-center mx-auto shadow-xs">
+              <div className="w-12 h-12 rounded-full bg-[#F0FDF4] text-[#16A34A] border border-emerald-200 flex items-center justify-center mx-auto shadow-xs">
                 <Mail className="w-6 h-6 text-[#16A34A]" />
               </div>
-              <h2 className="text-xl font-black text-slate-900">Verify Your Email Address</h2>
-              <p className="text-xs text-slate-500">
-                Enter the 6-digit code sent to your inbox at <strong className="text-slate-800">{pendingAuthData?.email || email}</strong>
+              <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Verify Your Email Address</h2>
+              <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
+                Enter the 6-digit code sent to your inbox at <strong className="text-slate-800 dark:text-white">{pendingAuthData?.email || email}</strong>
               </p>
             </div>
 
@@ -1187,17 +1191,17 @@ export const AuthModal: React.FC = () => {
                 value={otpCode}
                 onChange={e => setOtpCode(e.target.value.replace(/\D/g, ''))}
                 placeholder="••••••"
-                className="w-48 h-12 mx-auto tracking-widest text-center text-2xl font-black rounded-xl border-2 border-[#111111] text-slate-900 block focus:outline-none focus:ring-2 focus:ring-[#FF6B00] font-mono-numbers"
+                className="w-48 h-12 mx-auto tracking-widest text-center text-2xl font-extrabold rounded-2xl border border-slate-200 dark:border-[#27272A] bg-neutral-50 dark:bg-[#1E2028] text-slate-900 dark:text-white block focus:outline-none focus:ring-2 focus:ring-[#FF6B00] tabular-nums"
               />
               <span className="text-[11px] text-slate-500 text-center block mt-2">
-                ⏱ Code expires in 10 minutes · 3 attempts allowed
+                Code expires in 10 minutes · 3 attempts allowed
               </span>
             </div>
 
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all shadow-[0_3px_0_#111111] active:translate-y-0.5 disabled:opacity-60"
+              className="w-full h-12 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-extrabold rounded-full text-xs sm:text-sm transition-all shadow-sm active:scale-[0.99] disabled:opacity-60"
             >
               {isSubmitting ? 'Verifying Code...' : 'Verify & Complete Registration'}
             </button>
@@ -1252,13 +1256,13 @@ export const AuthModal: React.FC = () => {
             </div>
 
             {/* Location Selector */}
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1">State</label>
                 <select
                   value={stateName}
                   onChange={e => handleStateChange(e.target.value)}
-                  className="w-full h-11 px-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white"
+                  className="w-full h-11 px-3 rounded-2xl border border-slate-200 text-xs text-slate-900 bg-white"
                 >
                   {NIGERIAN_STATES.map(s => (
                     <option key={s.state} value={s.state}>
@@ -1273,7 +1277,7 @@ export const AuthModal: React.FC = () => {
                 <select
                   value={cityName}
                   onChange={e => handleCityChange(e.target.value)}
-                  className="w-full h-11 px-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white"
+                  className="w-full h-11 px-3 rounded-2xl border border-slate-200 text-xs text-slate-900 bg-white"
                 >
                   {activeStateObj.cities.map(c => (
                     <option key={c.city} value={c.city}>
@@ -1289,14 +1293,14 @@ export const AuthModal: React.FC = () => {
                 Neighborhood / Campus Area *
               </label>
               <div className="relative">
-                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   required
                   value={areaName}
                   onChange={e => setAreaName(e.target.value)}
                   placeholder="e.g. Akoka / UNILAG / Yaba"
-                  className="w-full h-11 pl-9 pr-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                  className="w-full h-11 pl-9 pr-3.5 rounded-2xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
               </div>
             </div>
@@ -1311,12 +1315,12 @@ export const AuthModal: React.FC = () => {
                 value={bio}
                 onChange={e => setBio(e.target.value)}
                 placeholder="What handmade products do you make? (crochet, beaded bags, fragrance oils, etc.)"
-                className="w-full p-3 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full p-3 rounded-2xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
             {/* Youth Protection: Under 18 Checkbox */}
-            <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-200 space-y-2">
+            <div className="p-3 bg-amber-50/70 rounded-2xl border border-amber-200 space-y-2">
               <label className="flex items-start gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1340,7 +1344,7 @@ export const AuthModal: React.FC = () => {
                     value={guardianName}
                     onChange={e => setGuardianName(e.target.value)}
                     placeholder="e.g. Mrs. Folashade Adeyemi"
-                    className="w-full h-9 px-2.5 rounded-md border border-amber-300 bg-white text-xs text-slate-900"
+                    className="w-full h-9 px-3 rounded-xl border border-amber-300 bg-white text-xs text-slate-900"
                   />
                   <p className="text-[10px] text-amber-800 mt-1">
                     Under the Nigeria Data Protection Act, teen artisans under 18 operate with parent/guardian consent.
@@ -1349,7 +1353,7 @@ export const AuthModal: React.FC = () => {
               )}
             </div>
 
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 flex items-start gap-2">
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-600 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <span>
                 <strong>ID Verification:</strong> Shop profile is reviewed by our moderator team to guarantee buyer trust.
@@ -1359,7 +1363,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full h-12 bg-[#FF6B00] hover:bg-[#FF7A1A] text-[#111111] border-2 border-[#111111] font-black rounded-xl text-xs sm:text-sm transition-all shadow-[0_3px_0_#111111] active:translate-y-0.5 disabled:opacity-60"
+              className="w-full h-12 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white font-bold rounded-full text-xs sm:text-sm transition-all shadow-md shadow-[#FF6B00]/20 active:scale-[0.99] disabled:opacity-60"
             >
               {isSubmitting ? 'Creating Seller Shop...' : 'Launch My Shop On Campus'}
             </button>

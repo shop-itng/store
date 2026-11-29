@@ -92,10 +92,10 @@ export const OrdersView: React.FC = () => {
               orderId: data.orderId,
             });
             void refreshOrders();
-            notify('Payment confirmed via Flutterwave! Order verified.', 'success');
+            notify('Payment confirmed via Paystack! Order verified.', 'success');
           } else if (data.expired) {
-            setPaymentVerifyError('Your 30-minute checkout window expired before payment settled.');
-            notify('Your 30-minute checkout window expired before payment settled. If you were debited, contact support with your reference.', 'error');
+            setPaymentVerifyError('Your checkout window expired before payment settled.');
+            notify('Your checkout window expired before payment settled. If you were debited, contact support with your reference.', 'error');
           } else if (data.message) {
             setPaymentVerifyError(data.message);
           }
@@ -131,19 +131,19 @@ export const OrdersView: React.FC = () => {
         return { label: 'Awaiting Payment', color: 'bg-amber-50 text-amber-800 border-amber-200' };
       case 'paid':
         return {
-          label: paymentsEnabled ? 'Paid · Payment Held' : 'Paid · Confirmed',
+          label: paymentsEnabled ? 'Order confirmed' : 'Paid · Confirmed',
           color: 'bg-blue-50 text-blue-800 border-blue-200',
         };
       case 'packed':
-        return { label: 'Packed & Verified', color: 'bg-amber-50 text-amber-800 border-amber-200' };
+        return { label: 'Packed', color: 'bg-amber-50 text-amber-800 border-amber-200' };
       case 'shipped':
-        return { label: 'Dispatched to Campus', color: 'bg-indigo-50 text-indigo-800 border-indigo-200' };
+        return { label: 'Out for delivery', color: 'bg-indigo-50 text-indigo-800 border-indigo-200' };
       case 'delivered':
-        return { label: 'Delivered · Awaiting Confirmation', color: 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold' };
+        return { label: 'Delivered · Confirm receipt', color: 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold' };
       case 'completed':
         return {
-          label: paymentsEnabled ? 'Completed · Payment Released' : 'Completed',
-          color: 'bg-slate-100 text-slate-800 border-slate-200',
+          label: 'Delivered',
+          color: 'bg-emerald-50 text-emerald-800 border-emerald-200',
         };
       case 'refunded':
         return { label: 'Refunded', color: 'bg-rose-50 text-rose-800 border-rose-200' };
@@ -183,53 +183,53 @@ export const OrdersView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 space-y-6 min-w-0">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <button
             onClick={() => setActiveView('catalog')}
-            className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white transition-colors mb-2 min-h-[38px]"
+            className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white transition-colors mb-2 min-h-[40px]"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Back to Marketplace</span>
           </button>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#111111] dark:text-white">
             {trustCopy.ordersHeaderTitle}
           </h1>
-          <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-0.5">
+          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
             {trustCopy.ordersHeaderSubtitle}
           </p>
         </div>
 
         {/* Tab Filters */}
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-[#1E2028] p-1.5 rounded-xl self-start sm:self-auto text-xs border border-slate-200 dark:border-[#27272A]">
+        <div className="flex items-center gap-1.5 bg-white dark:bg-[#15161C] p-1.5 rounded-full self-start sm:self-auto text-xs border border-neutral-200/80 dark:border-[#27272A] max-w-full overflow-x-auto">
           <button
             onClick={() => setActiveTab('all')}
-            className={`px-3.5 py-1.5 rounded-lg font-black transition-all ${
+            className={`px-3.5 py-1.5 rounded-full font-bold transition-all whitespace-nowrap ${
               activeTab === 'all'
-                ? 'bg-[#111111] dark:bg-stone-800 text-[#9FE870] border-2 border-[#111111] dark:border-stone-700 shadow-[0_2px_0_#FF6B00]'
-                : 'text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-[#111111] text-[#9FE870]'
+                : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white'
             }`}
           >
             All ({orders.length})
           </button>
           <button
             onClick={() => setActiveTab('active')}
-            className={`px-3.5 py-1.5 rounded-lg font-black transition-all ${
+            className={`px-3.5 py-1.5 rounded-full font-bold transition-all whitespace-nowrap ${
               activeTab === 'active'
-                ? 'bg-[#111111] dark:bg-stone-800 text-[#9FE870] border-2 border-[#111111] dark:border-stone-700 shadow-[0_2px_0_#FF6B00]'
-                : 'text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-[#111111] text-[#9FE870]'
+                : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white'
             }`}
           >
-            Active In-Transit
+            In Progress
           </button>
           <button
             onClick={() => setActiveTab('completed')}
-            className={`px-3.5 py-1.5 rounded-lg font-black transition-all ${
+            className={`px-3.5 py-1.5 rounded-full font-bold transition-all whitespace-nowrap ${
               activeTab === 'completed'
-                ? 'bg-[#111111] dark:bg-stone-800 text-[#9FE870] border-2 border-[#111111] dark:border-stone-700 shadow-[0_2px_0_#FF6B00]'
-                : 'text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-[#111111] text-[#9FE870]'
+                : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white'
             }`}
           >
             Past Orders
@@ -237,29 +237,29 @@ export const OrdersView: React.FC = () => {
         </div>
       </div>
 
-      {/* Return URL Verified Payment Banner (Part 1 Item 4) */}
+      {/* Return URL Verified Payment Banner */}
       {verifiedPaymentBanner && (
-        <div className="bg-emerald-50 dark:bg-emerald-950/30 border-2 border-emerald-500 rounded-2xl p-4 sm:p-5 flex items-start justify-between gap-3 shadow-md animate-fade-in-up">
+        <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700 rounded-3xl p-4 sm:p-5 flex items-start justify-between gap-3 animate-fade-in-up">
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 mt-0.5">
+            <div className="w-9 h-9 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0 mt-0.5">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div className="text-xs space-y-1">
-              <span className="font-black text-emerald-800 dark:text-emerald-300 uppercase tracking-wider text-[10px] bg-emerald-100 dark:bg-emerald-900/50 px-2 py-0.5 rounded-full">
-                Payment Verified by Flutterwave
+              <span className="font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider text-[10px] bg-emerald-100 dark:bg-emerald-900/50 px-2.5 py-0.5 rounded-full">
+                Payment Verified by Paystack
               </span>
-              <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+              <h3 className="font-bold text-sm text-[#111111] dark:text-white">
                 Transaction Confirmed · Payment Recorded
               </h3>
-              <p className="text-slate-600 dark:text-slate-300">
-                Reference: <code className="font-mono bg-white dark:bg-stone-800 px-1.5 py-0.5 rounded border border-emerald-200">{verifiedPaymentBanner.reference}</code>
+              <p className="text-[#52525B] dark:text-neutral-300">
+                Reference: <code className="font-mono bg-white dark:bg-neutral-800 px-1.5 py-0.5 rounded">{verifiedPaymentBanner.reference}</code>
                 {verifiedPaymentBanner.orderId && ` · Order #${verifiedPaymentBanner.orderId}`}
               </p>
             </div>
           </div>
           <button
             onClick={() => setVerifiedPaymentBanner(null)}
-            className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1"
+            className="text-neutral-400 hover:text-neutral-700 dark:hover:text-white p-1"
           >
             ✕
           </button>
@@ -500,17 +500,17 @@ export const OrdersView: React.FC = () => {
                   {isCancellable && (
                     <button
                       onClick={() => cancelOrder(order.id)}
-                      className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-xl transition-colors border border-rose-200"
+                      className="px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-full transition-colors border border-rose-200 min-h-[38px]"
                     >
-                      Cancel Order (Auto-Refund)
+                      Cancel Order
                     </button>
                   )}
 
-                  {/* Track Order Timeline Button (Part 2 Item 6) */}
+                  {/* Track Order Timeline Button */}
                   <button
                     type="button"
                     onClick={() => setTrackingOrder(order)}
-                    className="px-3.5 py-2 text-xs font-black text-stone-900 dark:text-white bg-[#9FE870]/20 hover:bg-[#9FE870]/30 rounded-xl transition-all border-2 border-[#111111] dark:border-stone-700 shadow-[0_2px_0_#111111] active:translate-y-0.5 flex items-center gap-1.5"
+                    className="px-4 py-2 text-xs font-bold text-stone-900 dark:text-white bg-[#9FE870]/25 hover:bg-[#9FE870]/40 rounded-full transition-all border border-[#9FE870]/60 flex items-center gap-1.5 min-h-[38px]"
                   >
                     <Truck className="w-3.5 h-3.5 text-[#FF6B00]" />
                     <span>Track Timeline</span>
@@ -520,36 +520,36 @@ export const OrdersView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setSelectedReceiptOrder(order)}
-                    className="px-3.5 py-2 text-xs font-black text-stone-900 bg-white hover:bg-stone-50 rounded-xl transition-all border-2 border-[#111111] shadow-[0_2px_0_#111111] active:translate-y-0.5 flex items-center gap-1.5"
+                    className="px-4 py-2 text-xs font-bold text-stone-900 bg-white hover:bg-stone-50 rounded-full transition-all border border-stone-200 shadow-2xs flex items-center gap-1.5 min-h-[38px]"
                   >
                     <FileText className="w-3.5 h-3.5 text-[#FF6B00]" />
-                    <span>Order Pass & Receipt</span>
+                    <span>Order Receipt</span>
                   </button>
 
-                  {/* Chat with Artisan */}
+                  {/* Chat with Seller */}
                   <button
                     onClick={() => openChat(undefined, { orderId: order.id, sellerId: order.items[0]?.sellerId })}
-                    className="px-3.5 py-2 text-xs font-black text-[#111111] hover:bg-[#9FE870]/20 rounded-xl transition-all border-2 border-[#111111] flex items-center gap-1.5"
+                    className="px-4 py-2 text-xs font-bold text-[#111111] hover:bg-[#F4F4F5] rounded-full transition-all border border-[#E4E4E7] flex items-center gap-1.5 min-h-[38px]"
                   >
                     <MessageSquare className="w-3.5 h-3.5 text-[#FF6B00]" />
-                    <span>Chat with Artisan</span>
+                    <span>Chat Seller</span>
                   </button>
 
                   {/* Report Problem / Dispute */}
                   {order.status !== 'cancelled' && order.status !== 'disputed' && (
                     <button
                       onClick={() => openReportProblemModal(order.id)}
-                      className="px-3 py-2 text-xs font-bold text-stone-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors"
+                      className="px-3.5 py-2 text-xs font-bold text-stone-600 hover:text-red-700 hover:bg-red-50 rounded-full transition-colors min-h-[38px]"
                     >
-                      Report a Problem
+                      Report Problem
                     </button>
                   )}
 
-                  {/* Confirm Item Received Button (Releases Escrow) */}
+                  {/* Confirm Item Received Button */}
                   {isDelivered && (
                     <button
                       onClick={() => confirmItemReceived(order.id)}
-                      className="px-4 py-2 bg-[#9FE870] hover:bg-[#aef084] text-[#111111] text-xs font-black rounded-xl transition-all border-2 border-[#111111] shadow-[0_3px_0_#111111] active:translate-y-0.5 active:shadow-[0_1px_0_#111111] flex items-center gap-1.5"
+                      className="px-4 py-2 bg-[#9FE870] hover:bg-[#aef084] text-[#111111] text-xs font-black rounded-full transition-all shadow-xs flex items-center gap-1.5 min-h-[40px]"
                     >
                       <CheckCircle2 className="w-4 h-4 text-[#111111]" />
                       <span>{paymentsEnabled ? 'Item Received · Release Payment' : 'Confirm Item Received'}</span>
@@ -560,10 +560,10 @@ export const OrdersView: React.FC = () => {
                   {isCompleted && !order.hasReview && (
                     <button
                       onClick={() => setSelectedReviewOrder(order)}
-                      className="px-4 py-2 bg-[#FF6B00] hover:bg-[#ff7a1a] text-[#111111] text-xs font-black rounded-xl transition-all border-2 border-[#111111] shadow-[0_3px_0_#111111] active:translate-y-0.5 flex items-center gap-1.5"
+                      className="px-4 py-2 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white text-xs font-black rounded-full transition-all shadow-sm flex items-center gap-1.5 min-h-[40px]"
                     >
-                      <Star className="w-3.5 h-3.5 text-[#111111] fill-[#111111]" />
-                      <span>Leave Review for Artisan</span>
+                      <Star className="w-3.5 h-3.5 text-white fill-white" />
+                      <span>Leave Review</span>
                     </button>
                   )}
 

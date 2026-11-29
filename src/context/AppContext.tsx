@@ -35,6 +35,8 @@ import {
   SuggestedSellerItem,
   ProfileSearchResult,
   DbNotificationItem,
+  SavedAddress,
+  OrderSuccessSummary,
 } from '../types';
 import { VALID_COUPONS, INITIAL_SAFE_SPOTS } from '../data/mockData';
 import { getPricingBreakdown, DEFAULT_FEE_SETTINGS } from '../utils/pricing';
@@ -137,6 +139,7 @@ interface AppContextType {
     logoUrl?: string | null;
     bannerUrl?: string | null;
     privacySettings?: Partial<PrivacySettings>;
+    savedAddresses?: SavedAddress[];
   }) => Promise<{ status: boolean; message?: string; profile?: any }>;
   updateMySettings: (payload: {
     notificationPrefs?: Partial<NotificationPrefs>;
@@ -218,14 +221,19 @@ interface AppContextType {
   subscribeRestockAlert: (productId: string) => Promise<{ subscribed: boolean; inStock?: boolean }>;
   checkRestockAlert: (productId: string) => Promise<boolean>;
 
-  // Wishlist & Cart
+  // Wishlist, Cart & Delivery Addresses
   wishlist: string[];
   toggleWishlist: (productId: string) => void;
   cart: CartItem[];
   addToCart: (item: CartItem) => void;
+  updateCartQuantity: (cartItemId: string, quantity: number) => void;
   removeFromCart: (cartItemId: string) => void;
   clearCart: () => void;
   cartCount: number;
+  savedAddresses: SavedAddress[];
+  saveDeliveryAddresses: (addresses: SavedAddress[]) => Promise<boolean>;
+  lastCompletedOrder: OrderSuccessSummary | null;
+  setLastCompletedOrder: (summary: OrderSuccessSummary | null) => void;
 
   // Orders & Escrow
   orders: Order[];
@@ -472,8 +480,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (path === 'reset-password' || path === 'forgot-password' || window.location.search.includes('code=')) {
         return 'reset-password';
       }
-      if (params.get('view') === 'orders' || params.has('payment_ref') || params.has('tx_ref')) {
+      if (params.get('view') === 'order_success' || params.has('payment_ref') || params.has('tx_ref')) {
+        return 'order_success';
+      }
+      if (params.get('view') === 'orders') {
         return 'orders';
+      }
+      if (params.get('view') === 'categories') {
+        return 'categories';
       }
       if (params.get('view') === 'settings') {
         return 'account_settings';
@@ -563,6 +577,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (window.location.pathname !== '/' || window.location.search !== '?view=settings') {
           window.history.pushState({ view: 'account_settings' }, '', '/?view=settings');
         }
+      } else if (view === 'categories') {
+        if (window.location.pathname !== '/' || window.location.search !== '?view=categories') {
+          window.history.pushState({ view: 'categories' }, '', '/?view=categories');
+        }
+      } else if (view === 'orders') {
+        if (window.location.pathname !== '/' || window.location.search !== '?view=orders') {
+          window.history.pushState({ view: 'orders' }, '', '/?view=orders');
+        }
+      } else if (view === 'order_success') {
+        if (window.location.pathname !== '/' || window.location.search !== '?view=order_success') {
+          window.history.pushState({ view: 'order_success' }, '', '/?view=order_success');
+        }
       } else if (view === 'catalog') {
         if (window.location.pathname !== '/' || window.location.search !== '') {
           window.history.pushState({ view: 'catalog' }, '', '/');
@@ -588,6 +614,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         _setActiveView('profile');
       } else if (viewParam === 'settings') {
         _setActiveView('account_settings');
+      } else if (viewParam === 'categories') {
+        _setActiveView('categories');
+      } else if (viewParam === 'orders') {
+        _setActiveView('orders');
+      } else if (viewParam === 'order_success') {
+        _setActiveView('order_success');
       } else if (LEGAL_SLUGS.includes(path as AppView)) {
         _setActiveView(path as AppView);
       } else if (path === '' || path === '/') {
@@ -700,6 +732,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [dbNotifications, setDbNotifications] = useState<DbNotificationItem[]>([]);
 
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>(() => {
+    try {
+      const raw = safeStorageGet('shopit_saved_addresses_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [lastCompletedOrder, setLastCompletedOrder] = useState<OrderSuccessSummary | null>(null);
+  const verifiedPaymentRefHandled = useRef<string | null>(null);
+
   // Hydrate authenticated user strictly from server session (/api/auth/session) on initial mount
   // Uses /api/auth/session so logged-out visitors get HTTP 200 { authenticated: false } instead of a spurious 401
   useEffect(() => {
@@ -712,6 +757,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!active || !data) return;
         if (data.status && data.authenticated && data.user) {
           setCurrentUser(data.user);
+          if (Array.isArray(data.user.savedAddresses)) {
+            setSavedAddresses(data.user.savedAddresses);
+            safeStorageSet('shopit_saved_addresses_v1', JSON.stringify(data.user.savedAddresses));
+          }
         } else {
           safeStorageRemove('shopit_session_token');
           setCurrentUser(null);
@@ -1989,10 +2038,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addToCart = (item: CartItem) => {
     cartDirtyRef.current = true;
     setCart(prev => {
-      const existingIdx = prev.findIndex(i => i.product.id === item.product.id);
+      const existingIdx = prev.findIndex(
+        i =>
+          i.product.id === item.product.id &&
+          (i.selectedColor || '') === (item.selectedColor || '') &&
+          (i.selectedSize || '') === (item.selectedSize || '') &&
+          (i.selectedLength || '') === (item.selectedLength || '') &&
+          (i.customNameText || '') === (item.customNameText || '')
+      );
       if (existingIdx >= 0) {
         const updated = [...prev];
-        updated[existingIdx].quantity += item.quantity;
+        const maxStock = Math.max(1, item.product.stock || 99);
+        updated[existingIdx] = {
+          ...updated[existingIdx],
+          quantity: Math.min(maxStock, updated[existingIdx].quantity + item.quantity),
+        };
         return updated;
       }
       return [...prev, item];
@@ -2002,14 +2062,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       targetId: item.product.id,
       details: { title: item.product.title, quantity: item.quantity, price: item.product.displayPrice },
     });
-    notify(`Added "${item.product.title.slice(0, 24)}..." to cart!`, 'success');
+    notify(`Added "${item.product.title.slice(0, 26)}" to your bag!`, 'success');
+  };
+
+  const updateCartQuantity = (cartItemId: string, quantity: number) => {
+    if (quantity <= 0) {
+      removeFromCart(cartItemId);
+      return;
+    }
+    cartDirtyRef.current = true;
+    setCart(prev =>
+      prev.map(i => {
+        if (i.id !== cartItemId) return i;
+        const maxStock = Math.max(1, i.product.stock || 99);
+        return { ...i, quantity: Math.min(maxStock, quantity) };
+      })
+    );
   };
 
   const removeFromCart = (cartItemId: string) => {
     cartDirtyRef.current = true;
     setCart(prev => prev.filter(i => i.id !== cartItemId));
     trackActivity('CART_ITEM_REMOVED', { targetType: 'cart_item', targetId: cartItemId });
-    notify('Item removed from cart', 'info');
+    notify('Item removed from bag', 'info');
   };
 
   const clearCart = () => {
@@ -2019,6 +2094,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  const saveDeliveryAddresses = async (addresses: SavedAddress[]): Promise<boolean> => {
+    setSavedAddresses(addresses);
+    safeStorageSet('shopit_saved_addresses_v1', JSON.stringify(addresses));
+    if (!currentUser?.id) {
+      notify('Delivery address saved on this device.', 'success');
+      return true;
+    }
+    try {
+      const res = await fetch('/api/profiles/me', {
+        method: 'PATCH',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({ savedAddresses: addresses }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status) {
+        notify(data.message || 'Could not save delivery address to your account.', 'error');
+        return false;
+      }
+      const nextAddresses = Array.isArray(data.profile?.savedAddresses)
+        ? data.profile.savedAddresses
+        : addresses;
+      setSavedAddresses(nextAddresses);
+      safeStorageSet('shopit_saved_addresses_v1', JSON.stringify(nextAddresses));
+      setCurrentUser(prev => (prev ? { ...prev, savedAddresses: nextAddresses } : prev));
+      notify('Delivery addresses updated!', 'success');
+      return true;
+    } catch {
+      notify('Saved locally; network error syncing address.', 'info');
+      return false;
+    }
+  };
 
   // Coupons (Server-validated against shopit_coupons when signed in, with fallback to catalog rules)
   const applyCoupon = async (code: string, currentTotal: number): Promise<boolean> => {
@@ -4073,6 +4181,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const ref =
+      params.get('payment_ref') ||
+      params.get('tx_ref') ||
+      params.get('reference');
+    if (!ref || verifiedPaymentRefHandled.current === ref) return;
+    verifiedPaymentRefHandled.current = ref;
+
+    const txId = params.get('transaction_id');
+    const query = txId ? `?transaction_id=${encodeURIComponent(txId)}` : '';
+    fetch(`/api/payments/verify/${encodeURIComponent(ref)}${query}`, {
+      headers: getAuthHeaders(),
+      credentials: 'include',
+    })
+      .then(r => r.json())
+      .then(data => {
+        if (data?.isPaid) {
+          setLastCompletedOrder({
+            orderId: data.orderId || ref,
+            amountPaid: Number(data.amountNaira || 0),
+            paymentMethod: data.channel ? `Paystack (${String(data.channel)})` : 'Paystack Checkout',
+            reference: ref,
+            createdAt: new Date().toISOString(),
+          });
+          clearCart();
+          void refreshFinancials();
+          _setActiveView('order_success');
+          window.history.replaceState({ view: 'order_success' }, '', '/?view=order_success');
+          notify('Payment confirmed via Paystack!', 'success');
+        } else if (data?.expired) {
+          notify('Checkout window expired before payment settled.', 'error');
+        }
+      })
+      .catch(() => {});
+  }, [refreshFinancials]);
+
   const updateMyProfile: AppContextType['updateMyProfile'] = async payload => {
     try {
       const res = await fetch('/api/profiles/me', {
@@ -4085,6 +4231,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!res.ok || !data.status) {
         notify(data.message || 'Could not update profile.', 'error');
         return { status: false, message: data.message };
+      }
+      if (Array.isArray(data.profile?.savedAddresses)) {
+        setSavedAddresses(data.profile.savedAddresses);
+        safeStorageSet('shopit_saved_addresses_v1', JSON.stringify(data.profile.savedAddresses));
       }
       await Promise.all([refreshCurrentUser(), fetchMarketplaceData()]);
       if (data.profile?.profileSlug && activeView === 'profile') {
@@ -4469,9 +4619,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleWishlist,
         cart,
         addToCart,
+        updateCartQuantity,
         removeFromCart,
         clearCart,
         cartCount,
+        savedAddresses,
+        saveDeliveryAddresses,
+        lastCompletedOrder,
+        setLastCompletedOrder,
         orders,
         isOrdersLoading,
         ordersError,

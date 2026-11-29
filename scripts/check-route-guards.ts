@@ -82,14 +82,14 @@ function extractStackRoutes(stack: any[], prefix = '', out: DiscoveredRoute[] = 
 function isGuardedOrAllowed(route: DiscoveredRoute): { ok: boolean; reason: string } {
   const key = `${route.method} ${route.path}`;
 
-  // Normalize all HTTP method variations of webhook (GET/HEAD probe returns POST-only JSON; POST checks verif-hash + requirePaymentsEnabled)
-  if (route.path === '/webhooks/flutterwave') {
+  // Normalize all HTTP method variations of webhook (GET/HEAD probe returns POST-only JSON; POST verifies gateway signature + requirePaymentsEnabled)
+  if (route.path === '/webhooks/paystack' || route.path === '/webhooks/flutterwave') {
     if (route.method === 'GET' || route.method === 'HEAD') {
       return { ok: true, reason: 'Public GET webhook probe ({"status":"ok","message":"POST only"})' };
     }
     const hasPaymentGate = route.middlewares.includes('requirePaymentsEnabled');
     return hasPaymentGate
-      ? { ok: true, reason: 'Webhook verif-hash + requirePaymentsEnabled' }
+      ? { ok: true, reason: 'Webhook signature check + requirePaymentsEnabled' }
       : { ok: false, reason: 'Webhook missing requirePaymentsEnabled gate' };
   }
 

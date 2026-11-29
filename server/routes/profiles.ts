@@ -66,7 +66,56 @@ function buildInClause(values: string[], startIndex = 1): { placeholders: string
   };
 }
 
+function sanitizeSavedAddresses(
+  input: unknown
+): { valid: true; addresses: any[] } | { valid: false; message: string } {
+  if (!Array.isArray(input)) {
+    return { valid: false, message: 'Saved addresses must be an array.' };
+  }
+  const cleanList: any[] = [];
+  let hasDefault = false;
+  for (const raw of input.slice(0, 10)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, any>;
+    const id = String(obj.id || `addr_${Date.now()}_${cleanList.length}`).trim().slice(0, 64);
+    const label = String(obj.label || 'Delivery Address').trim().slice(0, 40);
+    const recipientName = String(obj.recipientName || '').trim().slice(0, 80);
+    const street = String(obj.street || '').trim().slice(0, 180);
+    const area = String(obj.area || '').trim().slice(0, 80);
+    const state = String(obj.state || '').trim().slice(0, 60);
+    const campus = obj.campus ? String(obj.campus).trim().slice(0, 120) : '';
+    const landmark = obj.landmark ? String(obj.landmark).trim().slice(0, 120) : '';
+    if (!street || !area || !state) {
+      return { valid: false, message: 'Each delivery address must include street, area, and state.' };
+    }
+    const checkStr = `${label} ${recipientName} ${street} ${area} ${state} ${landmark}`;
+    if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(checkStr) || /https?:\/\/|<script/i.test(checkStr)) {
+      return { valid: false, message: 'Addresses cannot contain email addresses, links, or HTML.' };
+    }
+    const wantDefault = Boolean(obj.isDefault) && !hasDefault;
+    if (wantDefault) hasDefault = true;
+    cleanList.push({
+      id,
+      label: label || 'Address',
+      recipientName,
+      street,
+      area,
+      state,
+      ...(campus ? { campus } : {}),
+      ...(landmark ? { landmark } : {}),
+      isDefault: wantDefault,
+    });
+  }
+  if (cleanList.length > 0 && !hasDefault) {
+    cleanList[0].isDefault = true;
+  }
+  return { valid: true, addresses: cleanList };
+}
+
 function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: string, sellerProfileSlug?: string) {
+  const displayPrice = Math.round(Number(row.display_price_kobo || 0)) / 100;
+  const compareAtNaira = Math.round(Number(row.compare_at_price_kobo || 0)) / 100;
+  const parsedCustom = parseJsonSafe<Record<string, any>>(row.customization, {});
   return {
     id: row.id,
     sellerId: row.seller_id,
@@ -87,8 +136,10 @@ function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: s
     category: row.category || 'crafts',
     sellerPrice: Math.round(Number(row.seller_price_kobo || 0)) / 100,
     serviceFee: Math.round(Number(row.service_fee_kobo || 0)) / 100,
-    displayPrice: Math.round(Number(row.display_price_kobo || 0)) / 100,
+    displayPrice,
+    ...(compareAtNaira > displayPrice ? { compareAtPrice: compareAtNaira } : {}),
     images: Array.isArray(row.images) ? row.images : parseJsonSafe(row.images, []),
+    ...(parsedCustom && Object.keys(parsedCustom).length > 0 ? { customization: parsedCustom } : {}),
     stock: parseInt(String(row.stock ?? 0), 10) || 0,
     rating: parseFloat(row.rating || 5.0),
     reviewCount: parseInt(String(row.review_count ?? 0), 10) || 0,
@@ -439,6 +490,7 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
         lastSeenAt: row.last_seen_at || row.last_login_at || row.created_at,
         notificationPrefs,
         privacySettings,
+        savedAddresses: parseJsonSafe<any[]>(row.saved_addresses, []),
         completeness,
         pendingFollowRequestsCount,
         ...stats,
@@ -498,6 +550,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
       'logoUrl',
       'bannerUrl',
       'privacySettings',
+      'savedAddresses',
     ]);
     if (!check.ok) {
       return res.status(400).json({ status: false, message: check.message });
@@ -726,6 +779,13 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
       nextBannerUrl = img.url;
     }
 
+    let nextSavedAddresses: any[] | undefined;
+    if ('savedAddresses' in body) {
+      const addrCheck = sanitizeSavedAddresses(body.savedAddresses);
+      if (!addrCheck.valid) return res.status(400).json({ status: false, message: addrCheck.message });
+      nextSavedAddresses = addrCheck.addresses;
+    }
+
     const updated = await withTransaction(async client => {
       const uRes = await client.query('SELECT * FROM shopit_users WHERE id = $1 FOR UPDATE', [userId]);
       if (uRes.rows.length === 0) return null;
@@ -776,13 +836,15 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
       const finalArea = nextArea ?? current.location_area ?? '';
       const finalInterests = nextInterests ?? parseJsonSafe<string[]>(current.interests, []);
       const finalLanguages = nextLanguages ?? parseJsonSafe<string[]>(current.languages, []);
+      const finalSavedAddresses = nextSavedAddresses ?? parseJsonSafe<any[]>(current.saved_addresses, []);
 
       await client.query(
         `UPDATE shopit_users
          SET display_name = $1, profile_slug = $2, tagline = $3, avatar_url = $4, cover_url = $5,
              bio = $6, location_state = $7, campus = $8, location_area = $9,
-             interests = $10::jsonb, languages = $11::jsonb, privacy_settings = $12::jsonb, updated_at = NOW()
-         WHERE id = $13`,
+             interests = $10::jsonb, languages = $11::jsonb, privacy_settings = $12::jsonb,
+             saved_addresses = $13::jsonb, updated_at = NOW()
+         WHERE id = $14`,
         [
           finalDisplayName,
           nextSlug,
@@ -796,6 +858,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
           JSON.stringify(finalInterests),
           JSON.stringify(finalLanguages),
           JSON.stringify(finalPrivacy),
+          JSON.stringify(finalSavedAddresses),
           userId,
         ]
       );
@@ -889,6 +952,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
         interests: finalInterests,
         languages: finalLanguages,
         privacySettings: finalPrivacy,
+        savedAddresses: finalSavedAddresses,
         ...(sellerUpdated ? { seller: sellerUpdated } : {}),
       };
     });

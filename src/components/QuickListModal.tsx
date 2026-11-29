@@ -74,11 +74,16 @@ export const QuickListModal: React.FC = () => {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<ProductCategory>('beads');
   const [sellerPrice, setSellerPrice] = useState<number>(3500);
+  const [compareAtPrice, setCompareAtPrice] = useState<string>('');
   const [stock, setStock] = useState<number>(5);
   const [description, setDescription] = useState('');
   const [imageUrl, setImageUrl] = useState<string>('');
-  const [pickupFee, setPickupFee] = useState<number>(200);
-  const [localDeliveryFee, setLocalDeliveryFee] = useState<number>(500);
+  const [availableColors, setAvailableColors] = useState('');
+  const [availableSizes, setAvailableSizes] = useState('');
+  const [availableLengths, setAvailableLengths] = useState('');
+  const [allowsCustomName, setAllowsCustomName] = useState(false);
+  const [pickupFee, setPickupFee] = useState<number>(0);
+  const [localDeliveryFee, setLocalDeliveryFee] = useState<number>(0);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -90,11 +95,20 @@ export const QuickListModal: React.FC = () => {
       setTitle(editingProduct.title || '');
       setCategory(editingProduct.category || 'beads');
       setSellerPrice(editingProduct.sellerPrice || 3500);
+      setCompareAtPrice(
+        editingProduct.compareAtPrice && editingProduct.compareAtPrice > editingProduct.displayPrice
+          ? String(editingProduct.compareAtPrice)
+          : ''
+      );
       setStock(typeof editingProduct.stock === 'number' ? editingProduct.stock : 1);
       setDescription(editingProduct.description || '');
       setImageUrl(editingProduct.images?.[0] || '');
-      setPickupFee(editingProduct.delivery?.pickupFee ?? 200);
-      setLocalDeliveryFee(editingProduct.delivery?.localDeliveryFee ?? 500);
+      setAvailableColors(editingProduct.customization?.availableColors?.join(', ') || '');
+      setAvailableSizes(editingProduct.customization?.availableSizes?.join(', ') || '');
+      setAvailableLengths(editingProduct.customization?.availableLengths?.join(', ') || '');
+      setAllowsCustomName(Boolean(editingProduct.customization?.allowsCustomName));
+      setPickupFee(editingProduct.delivery?.pickupFee ?? 0);
+      setLocalDeliveryFee(editingProduct.delivery?.localDeliveryFee ?? 0);
       setStateName(editingProduct.location?.state || userLocation.state || 'Lagos');
       setCityName(editingProduct.location?.city || userLocation.city || 'Lagos Mainland');
       setAreaName(editingProduct.location?.area || editingProduct.locationArea || userLocation.area || 'Yaba');
@@ -102,11 +116,16 @@ export const QuickListModal: React.FC = () => {
       setTitle('');
       setCategory('beads');
       setSellerPrice(3500);
+      setCompareAtPrice('');
       setStock(5);
       setDescription('');
       setImageUrl('');
-      setPickupFee(200);
-      setLocalDeliveryFee(500);
+      setAvailableColors('');
+      setAvailableSizes('');
+      setAvailableLengths('');
+      setAllowsCustomName(false);
+      setPickupFee(0);
+      setLocalDeliveryFee(0);
       setStateName(userLocation.state || 'Lagos');
       setCityName(userLocation.city || 'Lagos Mainland');
       setAreaName(userLocation.area || 'Yaba');
@@ -182,6 +201,30 @@ export const QuickListModal: React.FC = () => {
       return;
     }
 
+    const parsedCompareAt = Number(compareAtPrice);
+    const validCompareAt =
+      Number.isFinite(parsedCompareAt) && parsedCompareAt > pricing.displayPrice
+        ? parsedCompareAt
+        : undefined;
+
+    const parseCsv = (raw: string) =>
+      raw
+        .split(',')
+        .map(v => v.trim())
+        .filter(Boolean);
+    const colorsArray = parseCsv(availableColors);
+    const sizesArray = parseCsv(availableSizes);
+    const lengthsArray = parseCsv(availableLengths);
+    const customizationPayload =
+      allowsCustomName || colorsArray.length > 0 || sizesArray.length > 0 || lengthsArray.length > 0
+        ? {
+            allowsCustomName,
+            availableColors: colorsArray.length > 0 ? colorsArray : undefined,
+            availableSizes: sizesArray.length > 0 ? sizesArray : undefined,
+            availableLengths: lengthsArray.length > 0 ? lengthsArray : undefined,
+          }
+        : undefined;
+
     const seller = currentSeller || sellers[0];
     const sId = seller?.id || currentUser?.id || `seller_${Date.now()}`;
     const sName = seller?.shopName || currentUser?.displayName || currentUser?.name || 'Independent Maker';
@@ -194,15 +237,17 @@ export const QuickListModal: React.FC = () => {
           description: description.trim() || `${title.trim()} crafted with care in ${areaName}.`,
           category,
           sellerPrice,
+          compareAtPrice: validCompareAt,
           stock,
           images: [imageUrl, ...(editingProduct.images?.slice(1) || [])],
           location: { state: stateName, city: cityName, area: areaName },
           locationArea: areaName,
           isDraft: saveAsDraft,
           isSoldOut: stock <= 0,
+          customization: customizationPayload,
           delivery: {
             allowsPickup: true,
-            pickupLocation: `${areaName} Campus Pickup Spot`,
+            pickupLocation: `${areaName} Area Pickup`,
             pickupFee,
             allowsLocalDelivery: true,
             localDeliveryFee,
@@ -231,12 +276,14 @@ export const QuickListModal: React.FC = () => {
           description: description.trim() || `${title.trim()} crafted with care in ${areaName}.`,
           category,
           sellerPrice,
+          compareAtPrice: validCompareAt,
           images: [imageUrl],
           stock,
           isDraft: saveAsDraft,
+          customization: customizationPayload,
           delivery: {
             allowsPickup: true,
-            pickupLocation: `${areaName} Campus Pickup Spot`,
+            pickupLocation: `${areaName} Area Pickup`,
             pickupFee,
             allowsLocalDelivery: true,
             localDeliveryFee,
@@ -265,28 +312,33 @@ export const QuickListModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto animate-backdrop">
-      <div className="bg-white dark:bg-[#15161C] rounded-2xl max-w-xl w-full max-h-[92vh] flex flex-col border border-[#E4E4E7] dark:border-[#27272A] shadow-2xl overflow-hidden my-auto animate-modal-enter">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/55 backdrop-blur-xs overflow-y-auto animate-backdrop">
+      <div className="bg-white dark:bg-[#15161C] rounded-t-[28px] sm:rounded-3xl max-w-xl w-full max-h-[92vh] flex flex-col border border-[#E4E4E7]/80 dark:border-[#27272A] shadow-2xl overflow-hidden sm:my-auto animate-modal-enter">
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
+          <span className="w-10 h-1 rounded-full bg-black/15 dark:bg-white/20" />
+        </div>
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-[#E4E4E7] dark:border-[#27272A] flex items-center justify-between bg-white dark:bg-[#15161C]">
-          <div className="flex items-center gap-3">
+        <div className="px-5 py-4 border-b border-[#E4E4E7]/80 dark:border-[#27272A] flex items-center justify-between gap-3 bg-white dark:bg-[#15161C]">
+          <div className="flex items-center gap-3 min-w-0">
             <img
               src="/shopit-logo.png"
               alt="Shop It"
-              className="w-10 h-10 rounded-xl object-contain shadow-xs"
+              className="w-10 h-10 rounded-2xl object-contain shadow-xs shrink-0"
             />
-            <div>
-              <h3 className="text-base font-black text-[#111111] dark:text-white">
+            <div className="min-w-0">
+              <h3 className="text-base font-black text-[#111111] dark:text-white truncate">
                 {editingProduct ? 'Edit Product Listing' : 'List Your Product'}
               </h3>
-              <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] font-medium">
-                Upload your real craft photo and set your price
+              <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] font-medium truncate">
+                Upload your real product photo and set your price
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={closeQuickListModal}
-            className="text-[#71717A] hover:text-[#111111] dark:hover:text-white p-1.5 rounded-lg hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028] transition-colors"
+            className="text-[#71717A] hover:text-[#111111] dark:hover:text-white w-9 h-9 rounded-full flex items-center justify-center hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028] transition-colors shrink-0"
+            aria-label="Close"
           >
             <X className="w-5 h-5" />
           </button>
@@ -493,45 +545,61 @@ export const QuickListModal: React.FC = () => {
           </div>
 
           {/* Pricing Box */}
-          <div className="p-3.5 bg-[#F0FDF4] dark:bg-emerald-950/30 border border-[#DCFCE7] dark:border-emerald-800 rounded-xl space-y-1.5">
-            <div className="flex items-center justify-between">
+          <div className="p-4 bg-[#F0FDF4] dark:bg-emerald-950/30 border border-[#DCFCE7] dark:border-emerald-800 rounded-2xl space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold text-[#14532D] dark:text-emerald-300">
                 Your Price (₦ You Earn) *
               </label>
-              <span className="text-[11px] text-[#166534] dark:text-emerald-200 font-semibold">
+              <span className="text-[11px] text-[#166534] dark:text-emerald-200 font-semibold tabular-nums">
                 Buyer sees {formatNaira(pricing.displayPrice)}
               </span>
             </div>
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-[#166534] dark:text-emerald-300">
-                ₦
-              </span>
-              <input
-                type="number"
-                required
-                min={100}
-                step={50}
-                value={sellerPrice}
-                onChange={e => setSellerPrice(Number(e.target.value))}
-                className="w-full pl-8 pr-3 py-2 bg-white dark:bg-[#15161C] border border-[#86EFAC] dark:border-emerald-700 rounded-xl text-xs sm:text-sm font-black font-mono-numbers text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-bold text-[#166534] dark:text-emerald-300">
+                  ₦
+                </span>
+                <input
+                  type="number"
+                  required
+                  min={100}
+                  step={50}
+                  value={sellerPrice}
+                  onChange={e => setSellerPrice(Number(e.target.value))}
+                  className="w-full pl-8 pr-3 py-2.5 bg-white dark:bg-[#15161C] border border-[#86EFAC] dark:border-emerald-700 rounded-2xl text-xs sm:text-sm font-black tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                />
+              </div>
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-bold text-[#71717A]">
+                  ₦
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step={50}
+                  value={compareAtPrice}
+                  onChange={e => setCompareAtPrice(e.target.value)}
+                  placeholder="Old price (optional discount)"
+                  className="w-full pl-8 pr-3 py-2.5 bg-white dark:bg-[#15161C] border border-[#E4E4E7] dark:border-[#27272A] rounded-2xl text-xs font-semibold tabular-nums text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
+                />
+              </div>
             </div>
             <div className="flex justify-between text-[11px] text-[#166534] dark:text-emerald-300 pt-1">
               <span>{trustCopy.productFeeLabel}:</span>
-              <span>+{formatNaira(pricing.serviceFee)}</span>
+              <span className="tabular-nums">+{formatNaira(pricing.serviceFee)}</span>
             </div>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-[#111111] dark:text-white mb-1">
-              Description & Craft Details
+              Description &amp; Product Details
             </label>
             <textarea
               rows={2}
               placeholder="Describe materials, sizing, color variants, or how you make it..."
               value={description}
               onChange={e => setDescription(e.target.value)}
-              className="w-full px-3 py-2 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white rounded-xl text-xs focus:border-[#FF6B00] focus:outline-none"
+              className="w-full px-3.5 py-2.5 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white rounded-2xl text-xs focus:border-[#FF6B00] focus:outline-none"
             />
             {descCheck.blocked && (
               <p className="text-[11px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
@@ -541,38 +609,53 @@ export const QuickListModal: React.FC = () => {
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] text-[#71717A] dark:text-[#A1A1AA] mb-1 font-semibold">
-                Area Pickup Fee (₦)
+          {/* Product Variations (Optional) */}
+          <div className="p-3.5 bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] rounded-2xl space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#111111] dark:text-white">
+                Options &amp; Variations (Optional)
+              </span>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-[#52525B] dark:text-[#A1A1AA]">
+                <input
+                  type="checkbox"
+                  checked={allowsCustomName}
+                  onChange={e => setAllowsCustomName(e.target.checked)}
+                  className="rounded accent-[#FF6B00]"
+                />
+                <span>Allow custom name / note</span>
               </label>
-              <input
-                type="number"
-                value={pickupFee}
-                onChange={e => setPickupFee(Number(e.target.value))}
-                className="w-full px-2.5 py-1.5 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white rounded-lg text-xs font-mono-numbers"
-              />
             </div>
-
-            <div>
-              <label className="block text-[11px] text-[#71717A] dark:text-[#A1A1AA] mb-1 font-semibold">
-                Local Dispatch Fee (₦)
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <input
-                type="number"
-                value={localDeliveryFee}
-                onChange={e => setLocalDeliveryFee(Number(e.target.value))}
-                className="w-full px-2.5 py-1.5 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white rounded-lg text-xs font-mono-numbers"
+                type="text"
+                value={availableColors}
+                onChange={e => setAvailableColors(e.target.value)}
+                placeholder="Colours: Gold, Black..."
+                className="w-full px-3 py-2 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white rounded-2xl text-xs focus:border-[#FF6B00] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={availableSizes}
+                onChange={e => setAvailableSizes(e.target.value)}
+                placeholder="Sizes: S, M, L..."
+                className="w-full px-3 py-2 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white rounded-2xl text-xs focus:border-[#FF6B00] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={availableLengths}
+                onChange={e => setAvailableLengths(e.target.value)}
+                placeholder='Lengths: 30", 34"...'
+                className="w-full px-3 py-2 border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white rounded-2xl text-xs focus:border-[#FF6B00] focus:outline-none"
               />
             </div>
           </div>
 
-          <div className="pt-2 flex flex-col sm:flex-row gap-2">
+          <div className="pt-2 flex flex-col-reverse sm:flex-row gap-2.5 pb-2">
             <button
               type="button"
               disabled={isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
               onClick={() => void submitListing(true)}
-              className="sm:w-44 py-3 bg-[#FAFAFA] dark:bg-[#1E2028] hover:bg-[#F4F4F5] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="sm:w-44 min-h-[44px] py-2.5 bg-[#FAFAFA] dark:bg-[#1E2028] hover:bg-[#F4F4F5] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-bold text-xs rounded-full transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5 text-[#FF6B00]" />
               <span>Save as Draft</span>
@@ -580,11 +663,9 @@ export const QuickListModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
-              className="flex-1 py-3 bg-[#FF6B00] hover:bg-[#FF7A1A] disabled:opacity-50 text-[#111111] border-2 border-[#111111] font-black text-xs sm:text-sm rounded-xl shadow-[0_3px_0_#111111] transition-all flex items-center justify-center gap-2 active:translate-y-0.5 cursor-pointer"
+              className="flex-1 min-h-[46px] py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-black text-xs sm:text-sm rounded-full shadow-md transition-all flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
             >
-              <span className="w-5 h-5 rounded-full bg-[#9FE870] text-[#111111] flex items-center justify-center font-black">
-                ✓
-              </span>
+              <CheckCircle2 className="w-4 h-4 text-[#9FE870]" />
               <span>
                 {isSubmitting
                   ? 'Saving...'

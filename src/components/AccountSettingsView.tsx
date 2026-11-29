@@ -13,8 +13,10 @@ import {
   User as UserIcon,
   Ban,
   Loader2,
+  LogOut,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { SavedAddressesManager } from './SavedAddressesManager';
 import { NotificationPrefs, PrivacySettings, BlockedAccountItem } from '../types';
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -36,6 +38,7 @@ export const AccountSettingsView: React.FC = () => {
     deleteMyAccount,
     fetchBlockedUsers,
     unblockUser,
+    logout,
     notify,
   } = useApp();
 
@@ -231,36 +234,54 @@ export const AccountSettingsView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 animate-fade-in-up">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-24 md:pb-10 space-y-6 animate-fade-in-up">
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <button
             type="button"
             onClick={() => setActiveView('catalog')}
-            className="flex items-center gap-1.5 text-xs font-bold text-[#71717A] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white mb-1.5"
+            className="min-h-[44px] flex items-center gap-1.5 text-xs font-bold text-[#71717A] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white mb-1"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Back to Marketplace</span>
+            <span>Back to Home</span>
           </button>
-          <h1 className="text-xl sm:text-2xl font-black text-[#111111] dark:text-white">Account Settings</h1>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#111111] dark:text-white">Account Settings</h1>
           <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
-            Manage your password, email address, privacy controls, and personal data.
+            Manage your delivery addresses, password, email, privacy, and session.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openProfile(currentUser.profileSlug || currentUser.id)}
-          className="px-4 py-2 rounded-xl bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-black text-xs border-2 border-[#111111] flex items-center gap-1.5"
-        >
-          <UserIcon className="w-3.5 h-3.5" />
-          <span>View My Profile</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openProfile(currentUser.profileSlug || currentUser.id)}
+            className="min-h-[44px] px-4 py-2 rounded-full bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-extrabold text-xs flex items-center gap-1.5 shadow-sm"
+          >
+            <UserIcon className="w-3.5 h-3.5" />
+            <span>View My Profile</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              logout();
+              setActiveView('catalog');
+            }}
+            className="min-h-[44px] px-4 py-2 rounded-full bg-white dark:bg-[#15161C] border border-[#E4E4E7] dark:border-[#27272A] hover:border-rose-400 text-rose-600 dark:text-rose-400 font-bold text-xs flex items-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Log Out</span>
+          </button>
+        </div>
       </div>
 
+      {/* Section 0: Saved Delivery Addresses */}
+      <section className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5">
+        <SavedAddressesManager />
+      </section>
+
       {/* Section 1: Change Password */}
-      <section className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-5 space-y-4">
+      <section className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#FFF4EC] dark:bg-[#1E2028] text-[#FF6B00] flex items-center justify-center">
             <KeyRound className="w-4 h-4" />
@@ -304,7 +325,7 @@ export const AccountSettingsView: React.FC = () => {
             <button
               type="submit"
               disabled={changingPassword}
-              className="px-4 py-2 rounded-xl bg-[#111111] hover:bg-[#27272A] text-[#9FE870] font-black text-xs border border-[#FF6B00] disabled:opacity-50"
+              className="min-h-[44px] px-5 py-2 rounded-full bg-[#111111] hover:bg-[#27272A] text-[#9FE870] font-bold text-xs disabled:opacity-50"
             >
               {changingPassword ? 'Updating...' : 'Update Password'}
             </button>
@@ -348,7 +369,7 @@ export const AccountSettingsView: React.FC = () => {
               <button
                 type="submit"
                 disabled={sendingEmailOtp}
-                className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E55E00] text-[#111111] font-black text-xs border-2 border-[#111111] disabled:opacity-50"
+                className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] text-white font-bold text-xs shadow-md shadow-[#FF6B00]/20 disabled:opacity-50"
               >
                 {sendingEmailOtp ? 'Sending Code...' : 'Send 6-Digit Verification Code'}
               </button>
@@ -382,14 +403,14 @@ export const AccountSettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEmailStep('request')}
-                className="px-3.5 py-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] font-bold text-[#52525B] dark:text-[#A1A1AA]"
+                className="min-h-[44px] px-4 py-2 rounded-full border border-[#E4E4E7] dark:border-[#27272A] font-bold text-[#52525B] dark:text-[#A1A1AA]"
               >
                 Change Email
               </button>
               <button
                 type="submit"
                 disabled={confirmingEmail}
-                className="px-4 py-2 rounded-xl bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-black border-2 border-[#111111] disabled:opacity-50"
+                className="min-h-[44px] px-5 py-2 rounded-full bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] font-extrabold disabled:opacity-50"
               >
                 {confirmingEmail ? 'Confirming...' : 'Confirm Email Change'}
               </button>

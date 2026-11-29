@@ -28,9 +28,34 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { NotFoundView } from './components/NotFoundView';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { AccountSettingsView } from './components/AccountSettingsView';
-import { Store, ShieldCheck, MapPin, Star, ArrowRight, PackageOpen, ShoppingBag, ShieldAlert, ArrowLeft, Clock, Loader2, Users } from 'lucide-react';
+import { SplashOnboarding } from './components/SplashOnboarding';
+import { CategoriesView, CATEGORY_ITEMS } from './components/CategoriesView';
+import { OrderSuccessView } from './components/OrderSuccessView';
+import {
+  ShieldCheck,
+  MapPin,
+  Star,
+  ArrowRight,
+  PackageOpen,
+  ShoppingBag,
+  ShieldAlert,
+  ArrowLeft,
+  Clock,
+  Loader2,
+  Users,
+  Lamp,
+  Palette,
+  Sparkles,
+} from 'lucide-react';
 import { Product, SuggestedSellerItem, ProfileSearchResult } from './types';
 import { getTrustCopy } from '../shared/trustAndLegalCopy';
+
+function getGreetingLabel(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
 
 
 const MarketplaceContent: React.FC = () => {
@@ -72,6 +97,9 @@ const MarketplaceContent: React.FC = () => {
     sellers,
     safePickupSpots,
     setSelectedCampus,
+    selectedCategory,
+    setSelectedCategory,
+    setSortBy,
     openProfile,
     resetFilters,
     openQuickListModal,
@@ -145,6 +173,13 @@ const MarketplaceContent: React.FC = () => {
 
   const selectedProduct = products.find(p => p.id === selectedProductId);
 
+  const newArrivalProducts = React.useMemo(() => {
+    const arrivals = products.filter(p => p.isNewArrival && !p.isSoldOut);
+    return (arrivals.length > 0 ? arrivals : products).slice(0, 4);
+  }, [products]);
+
+  const firstName = currentUser?.displayName || currentUser?.name?.split(' ')[0] || '';
+
   // Full-page initial loader with smooth fade-out
   if (isInitialLoading) {
     return <Loading fullPage text="Starting Shop It..." />;
@@ -187,73 +222,193 @@ const MarketplaceContent: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#f9fafb] dark:bg-[#0D0E12] text-neutral-900 dark:text-[#F4F4F5] pb-20 md:pb-0 transition-colors duration-200">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#FAFAFA] dark:bg-[#0D0E12] text-neutral-900 dark:text-[#F4F4F5] pb-24 md:pb-0 transition-colors duration-200">
+      {/* Splash & First-Visit Onboarding */}
+      <SplashOnboarding onLoginClick={() => openAuthModal('login')} />
+
       {/* Role Switcher Toolbar */}
       <RoleSwitcherBar />
 
       {/* Moderator Live Site Broadcast Banner */}
       <BroadcastBanner />
 
-      {/* Main Top Header with S Logo & Location */}
+      {/* Main Top Header */}
       <Header />
 
       {/* Low-data mode notice (if enabled) */}
       <LowDataBanner />
 
       {/* Main View Router */}
-      <main className="flex-1">
+      <main className="flex-1 min-w-0 w-full">
         {activeView === 'catalog' && (
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 animate-fade-in-up">
-            {/* ViVA Style Promotional Hero Banner with Top Selling / New Products */}
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#FFF4EC] via-[#FAF3EC] to-[#E6F4EA] dark:from-[#15161C] dark:to-[#121815] border-2 border-[#111111]/10 dark:border-[#27272A] p-6 sm:p-8 shadow-sm space-y-6">
-              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-                <div className="space-y-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-[#022c22] text-[#9FE870]">
-                    🔥 Top Selling &amp; New Campus Products
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-6 sm:space-y-8 animate-fade-in-up min-w-0">
+            {/* Greeting Row */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                  {getGreetingLabel()}{firstName ? `, ${firstName}` : ''}
+                </p>
+                <h1 className="text-xl sm:text-2xl font-extrabold text-[#111111] dark:text-white tracking-tight truncate">
+                  Discover handmade finds
+                </h1>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveView('orders')}
+                className="px-3.5 py-2 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200/80 dark:border-[#27272A] text-xs font-bold text-[#111111] dark:text-white shadow-2xs shrink-0 hover:border-[#FF6B00]"
+              >
+                Track Orders
+              </button>
+            </div>
+
+            {/* Rounded Promo Banner */}
+            <div className="relative overflow-hidden rounded-[28px] bg-[#111111] text-white shadow-[0_18px_40px_-18px_rgba(17,17,17,0.35)]">
+              <img
+                src="/images/promo_banner.jpg"
+                alt="Curated handmade beads, crochet and fragrances on Shop It"
+                className="absolute inset-0 w-full h-full object-cover opacity-55"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#111111]/90 via-[#111111]/65 to-transparent" />
+              <div className="relative z-10 p-5 sm:p-8 md:p-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 min-h-[168px] sm:min-h-[200px]">
+                <div className="space-y-2 max-w-md">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#9FE870] text-[#111111] text-[10px] font-bold uppercase tracking-wider">
+                    <Sparkles className="w-3 h-3" />
+                    <span>Campus Makers Drop</span>
                   </span>
-                  <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white tracking-tight">
-                    Elevate Your Everyday
-                  </h1>
-                  <p className="text-xs sm:text-sm text-neutral-600 dark:text-[#A1A1AA]">
-                    Handmade crafts, fashion, and tech essentials posted by top campus makers.
+                  <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight leading-tight text-white">
+                    Fresh beads, scents &amp; crochet picks
+                  </h2>
+                  <p className="text-xs sm:text-sm text-white/80">
+                    Handcrafted by Nigerian youth creators with protected Paystack checkout.
                   </p>
                 </div>
+
                 <button
+                  type="button"
                   onClick={() => {
                     const el = document.getElementById('marketplace-grid');
                     el?.scrollIntoView({ behavior: 'smooth' });
                   }}
-                  className="px-5 py-2.5 bg-[#022c22] hover:bg-[#064e3b] text-[#9FE870] font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-2 group cursor-pointer shrink-0"
+                  className="px-5 py-3 btn-brand-primary text-xs sm:text-sm flex items-center justify-center gap-2 self-start sm:self-end shrink-0"
                 >
-                  <span>View All ({products.length})</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                  <span>Shop now</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Shop by Category Circular Row */}
+            <section className="space-y-3 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base sm:text-lg font-extrabold text-[#111111] dark:text-white tracking-tight">
+                  Shop by category
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('categories')}
+                  className="text-xs font-bold text-[#FF6B00] hover:underline flex items-center gap-1 shrink-0"
+                >
+                  <span>See all</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
 
-              {products.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 pt-2">
-                  {products.slice(0, 4).map((product, idx) => (
-                    <ProductCard key={product.id} product={product} index={idx} />
+              <div className="flex items-start gap-3 sm:gap-4 overflow-x-auto pb-1 scrollbar-none">
+                {CATEGORY_ITEMS.map(cat => {
+                  const isActive = selectedCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory(isActive ? 'all' : cat.id);
+                        const el = document.getElementById('marketplace-grid');
+                        el?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="flex flex-col items-center gap-1.5 shrink-0 w-[68px] sm:w-[78px] group"
+                    >
+                      <div
+                        className={`w-15 h-15 sm:w-17 sm:h-17 rounded-full overflow-hidden p-0.5 transition-all ${
+                          isActive
+                            ? 'ring-2 ring-[#FF6B00] ring-offset-2 ring-offset-[#FAFAFA] dark:ring-offset-[#0D0E12]'
+                            : 'ring-1 ring-neutral-200 dark:ring-[#27272A] group-hover:ring-[#FF6B00]'
+                        }`}
+                      >
+                        <div
+                          className={`w-full h-full rounded-full overflow-hidden bg-gradient-to-br ${cat.accentGradient} flex items-center justify-center`}
+                        >
+                          {cat.image ? (
+                            <img
+                              src={cat.image}
+                              alt={cat.shortName}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          ) : cat.id === 'decor' ? (
+                            <Lamp className="w-6 h-6 text-[#FF6B00]" />
+                          ) : (
+                            <Palette className="w-6 h-6 text-[#16A34A]" />
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold truncate max-w-full ${
+                          isActive ? 'text-[#FF6B00]' : 'text-[#3F3F46] dark:text-[#D4D4D8]'
+                        }`}
+                      >
+                        {cat.shortName}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* New Arrivals Section */}
+            {newArrivalProducts.length > 0 && (
+              <section className="space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base sm:text-lg font-extrabold text-[#111111] dark:text-white tracking-tight">
+                      New Arrivals
+                    </h2>
+                    <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                      Freshly listed by makers across Nigeria
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetFilters();
+                      setSortBy('newest');
+                      const el = document.getElementById('marketplace-grid');
+                      el?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    className="text-xs font-bold text-[#FF6B00] hover:underline flex items-center gap-1 shrink-0"
+                  >
+                    <span>See all</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5">
+                  {newArrivalProducts.map((product, idx) => (
+                    <ProductCard key={`arrival_${product.id}`} product={product} index={idx} />
                   ))}
                 </div>
-              ) : (
-                <div className="py-8 text-center text-xs text-neutral-500">
-                  No products posted yet. Be the first to list a craft!
-                </div>
-              )}
-            </div>
+              </section>
+            )}
 
-            {/* Search & Location Filter Bar (State > City > Area) */}
-            <div id="marketplace-grid">
+            {/* Search & Location Filter Bar */}
+            <div id="marketplace-grid" className="pt-1">
               <TypoSearchBar />
             </div>
 
-            {/* Product Feed Grid */}
-            <section className="space-y-4">
+            {/* Recommended For You / Product Feed Grid */}
+            <section className="space-y-4 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base sm:text-lg font-black text-neutral-900 dark:text-white">
-                    {feedTab === 'following' ? 'Following Feed' : 'Items & Crafts For Sale'}
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-extrabold text-neutral-900 dark:text-white tracking-tight">
+                    {feedTab === 'following' ? 'Following Feed' : 'Recommended for you'}
                   </h2>
                   <p className="text-xs text-neutral-500 dark:text-[#A1A1AA] mt-0.5">
                     {feedTab === 'following'
@@ -261,31 +416,31 @@ const MarketplaceContent: React.FC = () => {
                         ? `Showing ${followingTotal} item(s) from shops you follow`
                         : 'Latest crafts from makers you follow'
                       : filteredProducts.length > 0
-                      ? `Showing ${filteredProducts.length} items available in your location`
+                      ? `${filteredProducts.length} handmade item${filteredProducts.length === 1 ? '' : 's'} available`
                       : 'Marketplace feed for Nigerian teens and youth'}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   {currentUser?.id && (
-                    <div className="inline-flex p-1 rounded-xl bg-white dark:bg-[#15161C] border border-[#E4E4E7] dark:border-[#27272A]">
+                    <div className="inline-flex p-1 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A]">
                       <button
                         type="button"
                         onClick={() => setFeedTab('all')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-colors whitespace-nowrap ${
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
                           feedTab === 'all'
                             ? 'bg-[#111111] text-[#9FE870]'
                             : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white'
                         }`}
                       >
-                        All Crafts
+                        For You
                       </button>
                       <button
                         type="button"
                         onClick={() => setFeedTab('following')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-colors whitespace-nowrap flex items-center gap-1 ${
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap flex items-center gap-1 ${
                           feedTab === 'following'
-                            ? 'bg-[#FF6B00] text-[#111111]'
+                            ? 'bg-[#FF6B00] text-white'
                             : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white'
                         }`}
                       >
@@ -360,102 +515,100 @@ const MarketplaceContent: React.FC = () => {
                         ? 'Follow your favorite campus makers from any listing or shop profile to see their newest crafts here.'
                         : 'Check back soon or browse All Crafts across the marketplace.'}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setFeedTab('all')}
-                      className="px-4 py-2 bg-[#FF6B00] text-[#111111] border-2 border-[#111111] text-xs font-black rounded-xl"
-                    >
-                      Browse All Crafts
-                    </button>
-                  </div>
-                )
-              ) : isCatalogLoading && products.length === 0 ? (
-                <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-12 text-center space-y-2">
-                  <Loader2 className="w-7 h-7 animate-spin text-[#FF6B00] mx-auto" />
-                  <p className="text-xs font-bold text-[#71717A] dark:text-[#A1A1AA]">
-                    Loading marketplace crafts...
-                  </p>
-                </div>
-              ) : catalogError && products.length === 0 ? (
-                <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-rose-200 dark:border-rose-900/50 p-10 text-center max-w-md mx-auto space-y-3 shadow-xs">
-                  <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto" />
-                  <h3 className="text-sm font-black text-[#111111] dark:text-white">
-                    Could Not Load Marketplace
-                  </h3>
-                  <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-                    {catalogError}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void retryMarketplaceLoad()}
-                    className="px-4 py-2 bg-[#111111] text-[#9FE870] text-xs font-black rounded-xl border border-[#FF6B00]"
-                  >
-                    Retry
-                  </button>
-                </div>
-              ) : products.length === 0 ? (
-                /* Ready-Made Fresh Marketplace Launch State (Solid, Human-Made, No gradients) */
-                <div className="bg-white dark:bg-[#15161C] rounded-3xl border-2 border-[#111111] dark:border-[#27272A] p-8 sm:p-12 text-center max-w-xl mx-auto space-y-6 shadow-[0_4px_0_#111111] dark:shadow-none transition-colors">
-                  {/* The Official Shop It Logo */}
-                  <img
-                    src="/shopit-logo.png"
-                    alt="Shop It"
-                    className="w-16 h-16 rounded-2xl mx-auto object-contain shadow-sm border border-[#111111] dark:border-[#27272A]"
-                  />
-
-                  <div className="space-y-2">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-[#111111] text-[#9FE870] border border-[#FF6B00]">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#FF6B00]" />
-                      <span>{trustCopy.homeWelcomeBadge}</span>
-                    </span>
-                    <h3 className="text-xl sm:text-2xl font-black text-[#111111] dark:text-white tracking-tight">
-                      Welcome to Shop It
-                    </h3>
-                    <p className="text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-md mx-auto">
-                      {trustCopy.homeWelcomeSubtitle}
+                      <button
+                        type="button"
+                        onClick={() => setFeedTab('all')}
+                        className="px-5 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] text-white text-xs font-black rounded-full shadow-sm"
+                      >
+                        Browse All Crafts
+                      </button>
+                    </div>
+                  )
+                ) : isCatalogLoading && products.length === 0 ? (
+                  <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#E4E4E7]/80 dark:border-[#27272A] p-12 text-center space-y-2 shadow-sm">
+                    <Loader2 className="w-7 h-7 animate-spin text-[#FF6B00] mx-auto" />
+                    <p className="text-xs font-bold text-[#71717A] dark:text-[#A1A1AA]">
+                      Loading marketplace crafts...
                     </p>
                   </div>
-
-                  <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-                    {currentUser?.role === 'seller' ? (
-                      <>
-                        <button
-                          onClick={() => openQuickListModal()}
-                          className="px-5 py-3 bg-[#FF6B00] hover:bg-[#FF7A1A] text-[#111111] border-2 border-[#111111] dark:border-stone-800 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center gap-2 shadow-[0_3px_0_#111111] dark:shadow-none active:translate-y-0.5"
-                        >
-                          <span className="w-5 h-5 rounded-full bg-[#9FE870] text-[#111111] flex items-center justify-center text-xs font-black">
-                            +
-                          </span>
-                          <span>Sell Your Product</span>
-                        </button>
-                        <button
-                          onClick={() => setActiveView('seller_dashboard')}
-                          className="px-5 py-3 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] border-2 border-[#111111] dark:border-stone-800 text-xs sm:text-sm font-black rounded-xl transition-all shadow-[0_3px_0_#111111] dark:shadow-none active:translate-y-0.5"
-                        >
-                          Go to My Shop
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => {
-                            setActiveView('catalog');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          className="px-5 py-3 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] border-2 border-[#111111] dark:border-stone-800 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center gap-2 shadow-[0_3px_0_#111111] dark:shadow-none active:translate-y-0.5"
-                        >
-                          <ShoppingBag className="w-4 h-4 text-[#111111]" />
-                          <span>Buy Items Now</span>
-                        </button>
-                        <button
-                          onClick={() => openAuthModal('seller_register')}
-                          className="px-5 py-3 bg-[#FF6B00] hover:bg-[#FF7A1A] text-[#111111] border-2 border-[#111111] dark:border-stone-800 text-xs sm:text-sm font-black rounded-xl transition-all shadow-[0_3px_0_#111111] dark:shadow-none active:translate-y-0.5"
-                        >
-                          Sign Up as a Seller
-                        </button>
-                      </>
-                    )}
+                ) : catalogError && products.length === 0 ? (
+                  <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-rose-200 dark:border-rose-900/50 p-10 text-center max-w-md mx-auto space-y-3 shadow-sm">
+                    <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto" />
+                    <h3 className="text-sm font-black text-[#111111] dark:text-white">
+                      Could Not Load Marketplace
+                    </h3>
+                    <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+                      {catalogError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void retryMarketplaceLoad()}
+                      className="px-5 py-2.5 bg-[#111111] text-[#9FE870] text-xs font-black rounded-full"
+                    >
+                      Retry
+                    </button>
                   </div>
+                ) : products.length === 0 ? (
+                  <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#E4E4E7]/80 dark:border-[#27272A] p-8 sm:p-12 text-center max-w-xl mx-auto space-y-6 shadow-sm transition-colors">
+                    <img
+                      src="/shopit-logo.png"
+                      alt="Shop It"
+                      className="w-16 h-16 rounded-2xl mx-auto object-contain shadow-sm"
+                    />
+
+                    <div className="space-y-2">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-[#111111] text-[#9FE870]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#FF6B00]" />
+                        <span>{trustCopy.homeWelcomeBadge}</span>
+                      </span>
+                      <h3 className="text-xl sm:text-2xl font-black text-[#111111] dark:text-white tracking-tight">
+                        Welcome to Shop It
+                      </h3>
+                      <p className="text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-md mx-auto">
+                        {trustCopy.homeWelcomeSubtitle}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                      {currentUser?.role === 'seller' ? (
+                        <>
+                          <button
+                            onClick={() => openQuickListModal()}
+                            className="px-5 py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white text-xs sm:text-sm font-black rounded-full transition-all flex items-center gap-2 shadow-md active:scale-[0.99]"
+                          >
+                            <span className="w-5 h-5 rounded-full bg-[#9FE870] text-[#111111] flex items-center justify-center text-xs font-black">
+                              +
+                            </span>
+                            <span>Sell Your Product</span>
+                          </button>
+                          <button
+                            onClick={() => setActiveView('seller_dashboard')}
+                            className="px-5 py-3 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] text-xs sm:text-sm font-black rounded-full transition-all shadow-sm active:scale-[0.99]"
+                          >
+                            Go to My Shop
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => {
+                              setActiveView('catalog');
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="px-5 py-3 bg-[#9FE870] hover:bg-[#AEF083] text-[#111111] text-xs sm:text-sm font-black rounded-full transition-all flex items-center gap-2 shadow-sm active:scale-[0.99]"
+                          >
+                            <ShoppingBag className="w-4 h-4 text-[#111111]" />
+                            <span>Buy Items Now</span>
+                          </button>
+                          <button
+                            onClick={() => openAuthModal('seller_register')}
+                            className="px-5 py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white text-xs sm:text-sm font-black rounded-full transition-all shadow-md active:scale-[0.99]"
+                          >
+                            Sign Up as a Seller
+                          </button>
+                        </>
+                      )}
+                    </div>
 
                   <div className="pt-4 border-t border-[#E4E4E7] dark:border-[#27272A] flex flex-col sm:flex-row items-center justify-center gap-3 text-xs text-[#71717A] dark:text-[#A1A1AA]">
                     <span className="flex items-center gap-1.5 font-bold text-[#111111] dark:text-white text-center">
@@ -862,6 +1015,12 @@ const MarketplaceContent: React.FC = () => {
           </div>
         )}
 
+        {activeView === 'categories' && (
+          <div className="animate-fade-in-up">
+            <CategoriesView />
+          </div>
+        )}
+
         {activeView === 'wishlist' && (
           <div className="animate-fade-in-up">
             <WishlistView />
@@ -877,6 +1036,12 @@ const MarketplaceContent: React.FC = () => {
         {activeView === 'orders' && (
           <div className="animate-fade-in-up">
             <OrdersView />
+          </div>
+        )}
+
+        {activeView === 'order_success' && (
+          <div className="animate-fade-in-up">
+            <OrderSuccessView />
           </div>
         )}
 

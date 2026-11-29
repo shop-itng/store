@@ -80,6 +80,7 @@ export const LockedChatView: React.FC = () => {
   const [mutedIds, setMutedIds] = useState<Set<string>>(new Set());
   const [muteBusy, setMuteBusy] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+  const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(activeConversationId));
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -121,6 +122,12 @@ export const LockedChatView: React.FC = () => {
       void loadConversationMessages(activeConv.id);
     }
   }, [activeConv?.id, currentUser?.id]);
+
+  useEffect(() => {
+    if (activeConversationId) {
+      setMobileShowThread(true);
+    }
+  }, [activeConversationId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -341,26 +348,30 @@ export const LockedChatView: React.FC = () => {
   const activeCounterpart = activeConv ? getCounterpartInfo(activeConv) : null;
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 text-[#111111] dark:text-[#F4F4F5]">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-28 md:pb-10 text-[#111111] dark:text-[#F4F4F5] overflow-x-hidden">
       {/* Top Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <button
           onClick={() => setActiveView('catalog')}
-          className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#FF6B00] transition-colors"
+          className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#FF6B00] transition-colors min-h-[40px]"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back to Marketplace</span>
         </button>
 
-        <div className="flex items-center gap-1 text-[11px] font-bold text-[#111111] bg-[#9FE870] px-3 py-1 rounded-full shadow-2xs">
+        <div className="flex items-center gap-1 text-[11px] font-bold text-[#111111] bg-[#9FE870] px-3 py-1 rounded-full shadow-2xs shrink-0">
           <ShieldCheck className="w-3.5 h-3.5 text-[#111111]" />
           <span>{trustCopy.chatHeaderBadge}</span>
         </div>
       </div>
 
-      <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] overflow-hidden shadow-xs grid grid-cols-1 md:grid-cols-12 min-h-[580px]">
+      <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#E4E4E7]/80 dark:border-[#27272A] overflow-hidden shadow-sm grid grid-cols-1 md:grid-cols-12 min-h-[540px] max-w-full">
         {/* Left: Conversations list */}
-        <div className="md:col-span-4 border-r border-[#E4E4E7] dark:border-[#27272A] flex flex-col bg-[#FAFAFA] dark:bg-[#0D0E12]">
+        <div
+          className={`${
+            mobileShowThread && activeConv ? 'hidden md:flex' : 'flex'
+          } md:col-span-4 border-b md:border-b-0 md:border-r border-[#E4E4E7] dark:border-[#27272A] flex-col bg-[#FAFAFA] dark:bg-[#0D0E12] min-w-0`}
+        >
           <div className="p-4 border-b border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] space-y-2.5">
             <div>
               <h2 className="text-sm font-black text-[#111111] dark:text-white">Messages</h2>
@@ -376,7 +387,7 @@ export const LockedChatView: React.FC = () => {
                   value={convSearch}
                   onChange={e => setConvSearch(e.target.value)}
                   placeholder="Search people or items..."
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#1E2028] text-xs text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
+                  className="w-full pl-8 pr-3 py-2 rounded-full border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#1E2028] text-xs text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
                 />
               </div>
             )}
@@ -390,8 +401,11 @@ export const LockedChatView: React.FC = () => {
                 return (
                   <div
                     key={conv.id}
-                    onClick={() => setActiveConversationId(conv.id)}
-                    className={`p-3 rounded-xl cursor-pointer transition-all ${
+                    onClick={() => {
+                      setActiveConversationId(conv.id);
+                      setMobileShowThread(true);
+                    }}
+                    className={`p-3 rounded-2xl cursor-pointer transition-all ${
                       isSelected
                         ? 'bg-white dark:bg-[#1E2028] ring-2 ring-[#FF6B00] shadow-xs'
                         : 'hover:bg-[#F4F4F5] dark:hover:bg-[#15161C]'
@@ -441,25 +455,39 @@ export const LockedChatView: React.FC = () => {
         </div>
 
         {/* Right: Active Chat Window */}
-        <div className="md:col-span-8 flex flex-col bg-white dark:bg-[#15161C]">
+        <div
+          className={`${
+            !mobileShowThread && conversations.length > 0 ? 'hidden md:flex' : 'flex'
+          } md:col-span-8 flex-col bg-white dark:bg-[#15161C] min-w-0`}
+        >
           {activeConv ? (
             <>
               {/* Chat Header */}
-              <div className="p-3.5 border-b border-[#E4E4E7] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#15161C]">
-                <div className="min-w-0 flex items-center gap-3">
-                  <UserIdentityBadge
-                    userId={activeCounterpart?.userId}
-                    profileSlug={activeCounterpart?.profileSlug}
-                    displayName={activeCounterpart?.displayName || 'Member'}
-                    avatarUrl={activeCounterpart?.avatarUrl}
-                    subtitle={`Re: ${activeConv.productTitle || 'Order Inquiry'}`}
-                    size="sm"
-                  />
+              <div className="p-3 sm:p-3.5 border-b border-[#E4E4E7] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#15161C]">
+                <div className="min-w-0 flex items-center gap-2 sm:gap-3 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowThread(false)}
+                    className="md:hidden px-2.5 py-1.5 rounded-full bg-[#F4F4F5] dark:bg-[#1E2028] text-[#111111] dark:text-white text-[11px] font-bold flex items-center gap-1 shrink-0 min-h-[36px]"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Chats</span>
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <UserIdentityBadge
+                      userId={activeCounterpart?.userId}
+                      profileSlug={activeCounterpart?.profileSlug}
+                      displayName={activeCounterpart?.displayName || 'Member'}
+                      avatarUrl={activeCounterpart?.avatarUrl}
+                      subtitle={`Re: ${activeConv.productTitle || 'Order Inquiry'}`}
+                      size="sm"
+                    />
+                  </div>
                   {activeConv.productId && (
                     <button
                       type="button"
                       onClick={() => openProduct(activeConv.productId!)}
-                      className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] text-[11px] font-bold text-[#111111] dark:text-white whitespace-nowrap shrink-0"
+                      className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] text-[11px] font-bold text-[#111111] dark:text-white whitespace-nowrap shrink-0"
                     >
                       <span>View Item</span>
                       <ExternalLink className="w-3 h-3 text-[#FF6B00]" />
@@ -467,7 +495,7 @@ export const LockedChatView: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   {activeCounterpart?.userId && (
                     <button
                       type="button"
@@ -550,15 +578,15 @@ export const LockedChatView: React.FC = () => {
               </div>
 
               {/* Security Rule Notice Banner */}
-              <div className="px-3.5 py-2 bg-[#FBFBFC] dark:bg-[#1E2028] border-b border-[#E4E4E7] dark:border-[#27272A] text-[11px] text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-between gap-2">
-                <span>
+              <div className="px-3.5 py-2 bg-[#FBFBFC] dark:bg-[#1E2028] border-b border-[#E4E4E7] dark:border-[#27272A] text-[11px] text-[#52525B] dark:text-[#A1A1AA] flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 flex-1">
                   <strong>Rule:</strong> Digits and number words are blocked in text. Use preset chips to propose offers!
                 </span>
                 {!isThreadDisabled && (
                   <button
                     type="button"
                     onClick={() => setShowOfferPicker(!showOfferPicker)}
-                    className="px-3 py-1 bg-[#FF6B00] hover:bg-[#E55E00] text-white text-[10px] font-black rounded-lg transition-colors shadow-2xs whitespace-nowrap shrink-0"
+                    className="px-3 py-1.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white text-[10px] font-black rounded-full transition-colors shadow-2xs whitespace-nowrap shrink-0"
                   >
                     {showOfferPicker ? 'Close Offer' : '+ Make Offer'}
                   </button>
@@ -931,7 +959,7 @@ export const LockedChatView: React.FC = () => {
                     ))}
                   </div>
                 )}
-                <form onSubmit={handleSendText} className="flex items-center gap-2">
+                <form onSubmit={handleSendText} className="flex items-center gap-1.5 sm:gap-2 w-full min-w-0">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -945,7 +973,7 @@ export const LockedChatView: React.FC = () => {
                     disabled={isThreadDisabled || isUploadingFile}
                     onClick={() => fileInputRef.current?.click()}
                     title="Attach image, PDF, or text file"
-                    className="p-2.5 rounded-xl border-2 border-[#111111]/15 dark:border-[#27272A] hover:border-[#FF6B00] bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white disabled:opacity-50 shrink-0"
+                    className="w-10 h-10 rounded-full border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white disabled:opacity-50 shrink-0 flex items-center justify-center"
                   >
                     {isUploadingFile ? (
                       <Loader2 className="w-4 h-4 animate-spin text-[#FF6B00]" />
@@ -959,7 +987,7 @@ export const LockedChatView: React.FC = () => {
                     disabled={isThreadDisabled}
                     onClick={() => setShowEmojiPicker(v => !v)}
                     title="Quick emoji"
-                    className="p-2.5 rounded-xl border-2 border-[#111111]/15 dark:border-[#27272A] hover:border-[#FF6B00] bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white disabled:opacity-50 shrink-0"
+                    className="hidden xs:flex sm:flex w-10 h-10 rounded-full border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white disabled:opacity-50 shrink-0 items-center justify-center"
                   >
                     <Smile className="w-4 h-4" />
                   </button>
@@ -973,13 +1001,13 @@ export const LockedChatView: React.FC = () => {
                       isThreadDisabled
                         ? 'Chat is unavailable'
                         : pendingAttachment
-                        ? 'Add an optional note (numbers blocked)...'
-                        : 'Type in plain words (numbers are blocked)...'
+                        ? 'Add a note...'
+                        : 'Type in plain words...'
                     }
-                    className={`flex-1 px-3.5 py-2.5 rounded-xl border-2 text-xs sm:text-sm bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white focus:outline-none transition-colors disabled:opacity-50 ${
+                    className={`flex-1 min-w-0 w-full px-3.5 py-2.5 rounded-full border text-xs sm:text-sm bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white focus:outline-none transition-colors disabled:opacity-50 ${
                       numberWarning
                         ? 'border-red-400 bg-red-50/30'
-                        : 'border-[#111111]/20 dark:border-[#27272A] focus:border-[#FF6B00]'
+                        : 'border-[#E4E4E7] dark:border-[#27272A] focus:border-[#FF6B00] focus:bg-white'
                     }`}
                   />
 
@@ -987,7 +1015,7 @@ export const LockedChatView: React.FC = () => {
                     type="button"
                     disabled={isThreadDisabled}
                     onClick={() => setShowOfferPicker(!showOfferPicker)}
-                    className="px-3.5 py-2.5 bg-[#111111] hover:bg-black disabled:opacity-50 text-[#9FE870] font-black text-xs rounded-xl transition-all whitespace-nowrap shrink-0 border-2 border-[#FF6B00] shadow-[0_2px_0_#FF6B00] active:translate-y-0.5"
+                    className="px-3 h-10 bg-[#111111] hover:bg-black disabled:opacity-50 text-[#9FE870] font-black text-xs rounded-full transition-all whitespace-nowrap shrink-0"
                     title="Propose price or quantity"
                   >
                     ₦ Offer
@@ -1002,7 +1030,7 @@ export const LockedChatView: React.FC = () => {
                       (!inputContent.trim() && !pendingAttachment) ||
                       !!numberWarning
                     }
-                    className="px-4 py-2.5 bg-[#FF6B00] hover:bg-[#ff7a1a] disabled:bg-[#E4E4E7] disabled:text-[#A1A1AA] disabled:border-slate-300 text-[#111111] font-black text-xs sm:text-sm rounded-xl transition-all border-2 border-[#111111] shadow-[0_2px_0_#111111] active:translate-y-0.5 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="px-3.5 sm:px-4 h-10 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:bg-none disabled:bg-[#E4E4E7] disabled:text-[#A1A1AA] text-white font-black text-xs sm:text-sm rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <Send className="w-4 h-4 stroke-[2.5]" />
                     <span className="hidden sm:inline">Send</span>

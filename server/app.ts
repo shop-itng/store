@@ -1316,7 +1316,7 @@ async function loadHydratedUserProfile(userId: string): Promise<{
 } | null> {
   const result = await dbQuery(
     `SELECT u.id, u.email, u.name, u.display_name, u.profile_slug, u.tagline, u.avatar_url, u.cover_url, u.bio,
-            u.location_state, u.campus, u.location_area, u.interests, u.languages, u.notification_prefs, u.privacy_settings, u.last_seen_at,
+            u.location_state, u.campus, u.location_area, u.interests, u.languages, u.notification_prefs, u.privacy_settings, u.saved_addresses, u.last_seen_at,
             u.role, u.sub_role, u.is_verified_email, u.must_change_password, u.is_banned, u.ban_reason,
             u.age, u.has_guardian_consent, u.guardian_name, u.created_at, u.last_login_at, u.deleted_at,
             s.id as seller_id, s.shop_name, s.bio as s_bio, s.shop_story, s.craft_materials, s.processing_time, s.delivery_options,
@@ -1372,6 +1372,7 @@ async function loadHydratedUserProfile(userId: string): Promise<{
       isMinor ? UNDER_18_PRIVACY_SETTINGS : DEFAULT_PRIVACY_SETTINGS,
       isMinor
     ),
+    savedAddresses: parseJsonField<any[]>(row.saved_addresses, []),
     lastSeenAt: row.last_seen_at || row.last_login_at || row.created_at,
     role: row.role,
     subRole: row.role === 'admin' ? row.sub_role || undefined : undefined,
@@ -2910,7 +2911,11 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       for (const reqItem of items) {
         const productId = String(reqItem.productId || '').trim();
         const qty = Math.max(1, Math.min(50, Math.floor(Number(reqItem.quantity) || 1)));
-        const deliveryMethod = reqItem.deliveryMethod === 'pickup' ? 'pickup' : 'delivery';
+        const deliveryMethod = 'buyer_arranged';
+        const selectedColor = reqItem.selectedColor ? String(reqItem.selectedColor).trim().slice(0, 40) : undefined;
+        const selectedSize = reqItem.selectedSize ? String(reqItem.selectedSize).trim().slice(0, 40) : undefined;
+        const selectedLength = reqItem.selectedLength ? String(reqItem.selectedLength).trim().slice(0, 40) : undefined;
+        const customNameText = reqItem.customNameText ? String(reqItem.customNameText).trim().slice(0, 60) : undefined;
 
         if (!productId) {
           throw Object.assign(new Error('Each cart item must include productId.'), { statusCode: 400 });
@@ -2954,19 +2959,10 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
         subtotalKobo += sellerPriceKobo * qty;
         serviceFeeKobo += itemServiceFeeKobo * qty;
 
-        const rawDeliveryKobo =
-          deliveryMethod === 'pickup'
-            ? Number(p.delivery_pickup_fee_kobo || 20000)
-            : Number(p.delivery_local_fee_kobo || 50000);
-        const itemDeliveryKobo = Math.max(
-          0,
-          Math.round(rawDeliveryKobo > 0 ? rawDeliveryKobo : deliveryMethod === 'pickup' ? 20000 : 50000)
-        );
-
+        const itemDeliveryKobo = 0;
         const sKey = String(p.seller_id);
-        const prevGroup = sellerGroups.get(sKey);
-        if (!prevGroup || itemDeliveryKobo > prevGroup.deliveryFeeKobo) {
-          sellerGroups.set(sKey, { deliveryFeeKobo: itemDeliveryKobo });
+        if (!sellerGroups.has(sKey)) {
+          sellerGroups.set(sKey, { deliveryFeeKobo: 0 });
         }
 
         resolvedItems.push({
@@ -2982,14 +2978,15 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           serviceFee: koboToNaira(itemServiceFeeKobo),
           displayPrice: koboToNaira(sellerPriceKobo + itemServiceFeeKobo),
           deliveryMethod,
-          deliveryFee: koboToNaira(itemDeliveryKobo),
+          deliveryFee: 0,
+          ...(selectedColor ? { selectedColor } : {}),
+          ...(selectedSize ? { selectedSize } : {}),
+          ...(selectedLength ? { selectedLength } : {}),
+          ...(customNameText ? { customNameText } : {}),
         });
       }
 
-      let deliveryTotalKobo = 0;
-      for (const group of sellerGroups.values()) {
-        deliveryTotalKobo += group.deliveryFeeKobo;
-      }
+      const deliveryTotalKobo = 0;
 
       let discountTotalKobo = 0;
       let appliedCouponCode: string | null = null;
@@ -3079,6 +3076,16 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       };
     });
 
+    const callbackOrigin = (process.env.APP_PUBLIC_URL || req.get('origin') || 'https://shopitng.vercel.app').replace(/\/$/, '');
+    const selectedChannels =
+      paymentMethod === 'paystack_card'
+        ? ['card']
+        : paymentMethod === 'paystack_transfer'
+          ? ['bank_transfer']
+          : paymentMethod === 'paystack_ussd'
+            ? ['ussd']
+            : ['card', 'bank_transfer', 'ussd'];
+
     // Call Paystack Initialize Transaction API
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
@@ -3096,8 +3103,8 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           amount: initializedOrder.pricing.amountInKobo,
           currency: 'NGN',
           reference: initializedOrder.reference,
-          callback_url: `https://shop-itng-pied.vercel.app/?view=orders&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
-          channels: ['card', 'bank', 'ussd', 'bank_transfer', 'qr'],
+          callback_url: `${callbackOrigin}/?view=order_success&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
+          channels: selectedChannels,
           metadata: {
             orderId: initializedOrder.orderId,
             buyerId: user.userId,

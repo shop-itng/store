@@ -103,6 +103,7 @@ export interface PublicProfileData {
   };
   notificationPrefs?: NotificationPrefs;
   privacySettings?: PrivacySettings;
+  savedAddresses?: SavedAddress[];
   seller?: {
     id: string;
     shopName: string;
@@ -121,6 +122,26 @@ export interface PublicProfileData {
     vacationMode: boolean;
     under18?: boolean;
   } | null;
+}
+
+export interface SavedAddress {
+  id: string;
+  label: string;
+  recipientName?: string;
+  street: string;
+  area: string;
+  state: string;
+  campus?: string;
+  landmark?: string;
+  isDefault?: boolean;
+}
+
+export interface OrderSuccessSummary {
+  orderId: string;
+  amountPaid: number;
+  paymentMethod: string;
+  reference: string;
+  createdAt: string;
 }
 
 export interface SellerProfile {
@@ -161,6 +182,7 @@ export interface SellerProfile {
 
 export type AppView =
   | 'catalog'
+  | 'categories'
   | 'product_detail'
   | 'profile'
   | 'account_settings'
@@ -169,6 +191,7 @@ export type AppView =
   | 'wishlist'
   | 'cart'
   | 'orders'
+  | 'order_success'
   | 'admin'
   | 'chat'
   | 'campus_logistics'
@@ -198,6 +221,7 @@ export interface User {
   languages?: string[];
   notificationPrefs?: NotificationPrefs;
   privacySettings?: PrivacySettings;
+  savedAddresses?: SavedAddress[];
   lastSeenAt?: string;
   password?: string;
   role: UserRole;
@@ -232,6 +256,7 @@ export interface ProductCustomization {
   allowsCustomName?: boolean;
   availableColors?: string[];
   availableSizes?: string[];
+  availableLengths?: string[];
   notesPrompt?: string;
 }
 
@@ -274,6 +299,7 @@ export interface Product {
   sellerPrice: number; // What seller enters & earns
   serviceFee: number; // Shop It buyer protection fee
   displayPrice: number; // sellerPrice + serviceFee
+  compareAtPrice?: number; // Optional original/strikethrough price
   images: string[];
   stock: number;
   rating: number;
@@ -296,8 +322,9 @@ export interface CartItem {
   quantity: number;
   selectedColor?: string;
   selectedSize?: string;
+  selectedLength?: string;
   customNameText?: string;
-  deliveryMethod: 'pickup' | 'local_delivery';
+  deliveryMethod: 'pickup' | 'local_delivery' | 'buyer_arranged';
 }
 
 export type OrderStatus =
@@ -324,8 +351,9 @@ export interface OrderItem {
   displayPrice: number;
   selectedColor?: string;
   selectedSize?: string;
+  selectedLength?: string;
   customNameText?: string;
-  deliveryMethod: 'pickup' | 'local_delivery';
+  deliveryMethod: 'pickup' | 'local_delivery' | 'buyer_arranged';
   deliveryFee: number;
 }
 

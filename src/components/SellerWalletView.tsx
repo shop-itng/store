@@ -259,7 +259,7 @@ export const SellerWalletView: React.FC = () => {
     e.preventDefault();
     const bank = supportedBanks.find(b => b.code === selectedBankCode);
     if (!bank) {
-      notify('Please select a supported Nigerian bank from the verified Flutterwave list.', 'error');
+      notify('Please select a supported Nigerian bank from the verified bank list.', 'error');
       return;
     }
 
@@ -269,7 +269,7 @@ export const SellerWalletView: React.FC = () => {
     }
 
     if (!accountName.trim()) {
-      notify('Please wait for Flutterwave to verify the 10-digit bank account holder name.', 'error');
+      notify('Please wait for bank verification to resolve the 10-digit account holder name.', 'error');
       return;
     }
 
@@ -314,15 +314,15 @@ export const SellerWalletView: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Escrow & Bank Payout Rules Banner */}
-      <div className="bg-[#111111] text-white p-4 rounded-2xl border-2 border-[#111111] shadow-[0_3px_0_#111111] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+      <div className="bg-[#111111] text-white p-4 sm:p-5 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm">
+        <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-2.5 h-2.5 rounded-full bg-[#9FE870] shrink-0" />
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-black text-[#9FE870] uppercase tracking-wider">
-                {paymentsEnabled ? 'Flutterwave Payouts & Order Balances' : 'Seller Wallet & Payout Settings'}
+                {paymentsEnabled ? 'Paystack Payouts & Order Balances' : 'Seller Wallet & Payout Settings'}
               </span>
-              <span className="text-[10px] bg-[#27272A] px-2 py-0.5 rounded text-white font-mono">
+              <span className="text-[10px] bg-[#27272A] px-2.5 py-0.5 rounded-full text-white font-mono">
                 Verified Bank Payouts
               </span>
             </div>
@@ -332,8 +332,8 @@ export const SellerWalletView: React.FC = () => {
           </div>
         </div>
 
-        <div className="text-[11px] font-bold text-[#9FE870] bg-[#18181B] px-3 py-1 rounded-lg border border-[#27272A] shrink-0">
-          {paymentsEnabled ? 'No Buyer Wallet · Flutterwave Checkout' : 'Online Payments Off · Direct Mode'}
+        <div className="text-[11px] font-bold text-[#9FE870] bg-[#18181B] px-3 py-1 rounded-full border border-[#27272A] shrink-0">
+          {paymentsEnabled ? 'No Buyer Wallet · Paystack Checkout' : 'Online Payments Off · Direct Mode'}
         </div>
       </div>
 
@@ -479,7 +479,7 @@ export const SellerWalletView: React.FC = () => {
                       </span>
                     ) : (
                       <span className="text-[11px] text-emerald-800 font-bold block mt-1">
-                        Ready for Flutterwave Transfer ({formatNaira(dailyWithdrawalCap)}/day cap)
+                        Ready for Paystack Transfer ({formatNaira(dailyWithdrawalCap)}/day cap)
                       </span>
                     )}
                   </div>
@@ -621,7 +621,7 @@ export const SellerWalletView: React.FC = () => {
                   <h3 className="text-base font-black text-slate-900">
                     Withdraw to Nigerian Bank
                   </h3>
-                  <span className="text-[10px] text-slate-500">Flutterwave Transfers API v3</span>
+                  <span className="text-[10px] text-slate-500">Paystack Bank Transfers</span>
                 </div>
               </div>
               <button
@@ -797,7 +797,7 @@ export const SellerWalletView: React.FC = () => {
                   className="px-6 py-2.5 bg-[#FF6B00] hover:bg-[#ff7a1a] disabled:bg-stone-300 disabled:text-stone-500 text-[#111111] font-black rounded-xl border-2 border-[#111111] shadow-[0_3px_0_#111111] active:translate-y-0.5 transition-all flex items-center gap-2 text-xs"
                 >
                   <span className="w-2 h-2 rounded-full bg-[#9FE870] border border-[#111111]" />
-                  <span>{isWithdrawing ? 'Dispatching Flutterwave Transfer...' : `Authorize & Withdraw ${formatNaira(withdrawAmount)}`}</span>
+                  <span>{isWithdrawing ? 'Dispatching Bank Transfer...' : `Authorize & Withdraw ${formatNaira(withdrawAmount)}`}</span>
                 </button>
               </div>
             </form>
@@ -805,25 +805,25 @@ export const SellerWalletView: React.FC = () => {
         </div>
       )}
 
-      {/* ADD PAYOUT ACCOUNT MODAL (Live Flutterwave bank list + account resolution; 24-hr cooling) */}
+      {/* ADD PAYOUT ACCOUNT MODAL */}
       {isAddAccountModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 space-y-5 shadow-2xl relative my-6 border-2 border-[#111111]">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-5 sm:p-7 space-y-5 shadow-2xl relative sm:my-6 border border-slate-200 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-[#111111] flex items-center justify-center text-[#9FE870]">
+                <div className="w-8 h-8 rounded-xl bg-[#111111] flex items-center justify-center text-[#9FE870]">
                   <Building2 className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900">
                     Link Payout Account
                   </h3>
-                  <span className="text-[10px] text-slate-500">Flutterwave Bank Account Verification</span>
+                  <span className="text-[10px] text-slate-500">Nigerian Bank Account Verification</span>
                 </div>
               </div>
               <button
                 onClick={() => setIsAddAccountModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 p-1"
+                className="text-slate-400 hover:text-slate-700 w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -833,12 +833,12 @@ export const SellerWalletView: React.FC = () => {
               <div>
                 <label className="font-bold text-slate-800 block mb-1">Select Supported Nigerian Bank *</label>
                 {loadingBanks ? (
-                  <div className="h-11 px-3 rounded-xl border-2 border-slate-200 bg-slate-50 flex items-center text-slate-500 font-semibold">
-                    Loading supported banks from Flutterwave...
+                  <div className="h-11 px-3 rounded-2xl border border-slate-200 bg-slate-50 flex items-center text-slate-500 font-semibold">
+                    Loading supported Nigerian banks...
                   </div>
                 ) : banksError || supportedBanks.length === 0 ? (
-                  <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 font-medium">
-                    {banksError || 'Unable to load supported banks right now. Please check Flutterwave server configuration.'}
+                  <div className="p-3 rounded-2xl border border-amber-300 bg-amber-50 text-amber-900 font-medium">
+                    {banksError || 'Unable to load supported banks right now. Please check payment server configuration.'}
                   </div>
                 ) : (
                   <select
@@ -879,7 +879,7 @@ export const SellerWalletView: React.FC = () => {
                   type="text"
                   readOnly
                   required
-                  value={resolvingAccount ? 'VERIFYING ACCOUNT WITH FLUTTERWAVE...' : accountName}
+                  value={resolvingAccount ? 'VERIFYING BANK ACCOUNT...' : accountName}
                   placeholder="Enter 10-digit account number to auto-verify"
                   className="w-full h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900 uppercase focus:outline-none"
                 />

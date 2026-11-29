@@ -893,29 +893,41 @@ export const AdminPanel: React.FC = () => {
   const testBreakdown = getPricingBreakdown(testItemPrice, feeSettings);
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 pt-5 pb-28 md:pb-10 space-y-6">
       {/* Top Header */}
-      <div className="bg-[#0c0d10] text-white p-5 sm:p-6 rounded-2xl border border-stone-800 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-md bg-[#FF6B00] text-white text-[11px] font-bold tracking-wide uppercase">
-              Moderator Command Center
-            </span>
-            <span className="px-2.5 py-0.5 rounded-md bg-[#18181B] text-[#9FE870] border border-[#27272A] text-[11px] font-bold">
-              {currentUser?.name || 'Administrator'} ({currentUser?.role === 'admin' ? 'Admin' : 'Staff'})
-            </span>
+      <div className="bg-[#0c0d10] text-white p-5 sm:p-6 rounded-3xl border border-stone-800 shadow-md flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-full bg-[#FF6B00] text-white text-[11px] font-bold tracking-wide uppercase">
+                Moderator Command Center
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#18181B] text-[#9FE870] border border-[#27272A] text-[11px] font-bold">
+                {currentUser?.name || 'Administrator'} ({currentUser?.role === 'admin' ? 'Admin' : 'Staff'})
+              </span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-black text-white mt-2">
+              Shop It Trust, Payments &amp; Governance
+            </h1>
+            <p className="text-xs sm:text-sm text-stone-300 mt-1">
+              Oversee Nigerian youth seller approvals, chat safety, held order payments, and dispute resolutions.
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-black text-white mt-2">
-            Shop It Trust, Payments & Governance
-          </h1>
-          <p className="text-xs sm:text-sm text-stone-300 mt-1">
-            Oversee Nigerian youth seller approvals, chat safety, held order payments, and dispute resolutions.
-          </p>
+
+          <button
+            type="button"
+            onClick={handleExportData}
+            disabled={isExportingData}
+            className="px-4 py-2.5 rounded-full bg-stone-800 hover:bg-stone-700 text-white text-xs font-black transition-all flex items-center justify-center gap-1.5 border border-stone-700 shadow-md shrink-0 self-start sm:self-center active:scale-95 disabled:opacity-50"
+            title="Download sanitized data backup JSON"
+          >
+            <Download className={`w-4 h-4 ${isExportingData ? 'animate-bounce' : ''}`} />
+            <span>{isExportingData ? 'Exporting...' : 'Export Data'}</span>
+          </button>
         </div>
 
-        {/* Sub-role selector tabs and Action Buttons */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <div className="flex items-center bg-stone-900 p-1.5 rounded-xl border border-stone-800 shrink-0 overflow-x-auto gap-1">
+        {/* Sub-role selector tabs */}
+        <div className="w-full max-w-full min-w-0 flex items-center bg-stone-900 p-1.5 rounded-2xl border border-stone-800 overflow-x-auto scrollbar-none gap-1">
             {[
               { id: 'activity', label: 'Live Activity & New Users', icon: Activity, badge: newUsersUnreadCount > 0 ? newUsersUnreadCount : (metricsData?.metrics?.newLast24Hours ?? 0) },
               { id: 'moderator', label: 'NIN & Safety', icon: ShieldCheck, badge: verificationRequests.filter(r => r.status === 'pending').length },
@@ -948,9 +960,9 @@ export const AdminPanel: React.FC = () => {
                     if (tab.id === 'reports') fetchReports();
                     if (tab.id === 'finance') fetchPendingGuardianPayouts();
                   }}
-                  className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-black transition-all ${
+                  className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-black transition-all whitespace-nowrap shrink-0 ${
                     isActive
-                      ? 'bg-[#FF6B00] text-[#111111] border-2 border-[#111111] shadow-[0_2px_0_#9FE870]'
+                      ? 'bg-[#FF6B00] text-[#111111] shadow-sm'
                       : 'text-stone-400 hover:text-white hover:bg-stone-800'
                   }`}
                 >
@@ -965,20 +977,6 @@ export const AdminPanel: React.FC = () => {
               );
             })}
           </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportData}
-              disabled={isExportingData}
-              className="px-3.5 py-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-white text-xs font-black transition-all flex items-center justify-center gap-1.5 border border-stone-700 shadow-md shrink-0 active:scale-95 disabled:opacity-50"
-              title="Download sanitized data backup JSON"
-            >
-              <Download className={`w-4 h-4 ${isExportingData ? 'animate-bounce' : ''}`} />
-              <span>{isExportingData ? 'Exporting...' : 'Export Data'}</span>
-            </button>
-          </div>
-        </div>
       </div>
 
       {adminError && adminErrorCode !== 'PASSWORD_CHANGE_REQUIRED' && (
@@ -3357,7 +3355,7 @@ export const AdminPanel: React.FC = () => {
                 {emergencyControls.pauseNewOrders ? 'ORDERS PAUSED' : 'OPERATIONAL'}
               </p>
               <span className="text-[11px] text-stone-500">
-                {emergencyControls.pauseNewOrders ? 'New checkouts blocked' : 'Flutterwave checkout live'}
+                {emergencyControls.pauseNewOrders ? 'New checkouts blocked' : 'Paystack checkout live'}
               </span>
             </div>
 
@@ -3441,7 +3439,7 @@ export const AdminPanel: React.FC = () => {
                     onClick={async () => {
                       const nextPayload = {
                         title: 'Banking Network Advisory',
-                        message: 'Flutterwave bank transfers may experience slight delays. Card payments are held until delivery confirmation.',
+                        message: 'Paystack bank transfers may experience slight delays. Card payments are held until delivery confirmation.',
                         tone: 'info' as const,
                         isActive: true,
                       };
@@ -3661,7 +3659,7 @@ export const AdminPanel: React.FC = () => {
                 <div>
                   <h4 className="text-sm font-bold text-stone-950">Pause New Orders</h4>
                   <p className="text-[11px] text-stone-500 mt-1 leading-relaxed">
-                    Temporarily halts new Flutterwave checkout sessions on both UI and server API if courier networks or banking has downtime.
+                    Temporarily halts new Paystack checkout sessions on both UI and server API if courier networks or banking has downtime.
                   </p>
                 </div>
               </div>
@@ -3785,7 +3783,7 @@ export const AdminPanel: React.FC = () => {
                     .reduce((sum, p) => sum + (p.amountNaira || 0), 0)
                 )}
               </p>
-              <span className="text-[11px] text-stone-400 mt-0.5 block">Processed through Flutterwave</span>
+              <span className="text-[11px] text-stone-400 mt-0.5 block">Processed through Paystack</span>
             </div>
 
             <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
@@ -3793,7 +3791,7 @@ export const AdminPanel: React.FC = () => {
               <p className="text-2xl font-black font-mono-numbers text-[#FF6B00] mt-1">
                 {paymentsList.filter(p => p.webhookReceived).length}
               </p>
-              <span className="text-[11px] text-stone-400 mt-0.5 block">verif-hash confirmed</span>
+              <span className="text-[11px] text-stone-400 mt-0.5 block">Paystack signature confirmed</span>
             </div>
           </div>
 
@@ -3803,10 +3801,10 @@ export const AdminPanel: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <CreditCard className="w-5 h-5 text-[#FF6B00]" />
-                  <span>Flutterwave Real-Time Payments Ledger</span>
+                  <span>Paystack Real-Time Payments Ledger</span>
                 </h3>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  Every transaction started on server in kobo with unique reference, channels, and Flutterwave verification status.
+                  Every transaction started on server in kobo with unique reference, channels, and Paystack verification status.
                 </p>
               </div>
 
@@ -3924,7 +3922,7 @@ export const AdminPanel: React.FC = () => {
                               onClick={() => recheckPaymentWithGateway(payment.reference)}
                               disabled={isRechecking}
                               className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-[#9FE870] text-[11px] font-black transition-all inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                              title="Query Flutterwave Verify Transaction API directly"
+                              title="Query Paystack Verify Transaction API directly"
                             >
                               <RefreshCw className={`w-3 h-3 ${isRechecking ? 'animate-spin' : ''}`} />
                               <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
@@ -3983,14 +3981,14 @@ export const AdminPanel: React.FC = () => {
 
           {/* Filter Bar & Header */}
           <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-stone-600">Filter Reports:</span>
               {(['all', 'open', 'reviewing', 'resolved'] as const).map(f => (
                 <button
                   key={f}
                   type="button"
                   onClick={() => setReportFilter(f)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-all ${
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition-all ${
                     reportFilter === f
                       ? 'bg-[#FF6B00] text-white shadow-xs'
                       : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
@@ -4225,8 +4223,8 @@ export const AdminPanel: React.FC = () => {
 
             <p className="text-xs text-stone-600 leading-relaxed">
               {freezeModal.isCurrentlyFrozen
-                ? 'Unfreezing this wallet will re-enable withdrawals via Flutterwave Transfers API and restore automated payment releases.'
-                : 'Freezing this wallet halts all Flutterwave withdrawals immediately and pauses pending payment releases until cleared by an admin.'}
+                ? 'Unfreezing this wallet will re-enable withdrawals via Paystack Transfers and restore automated payment releases.'
+                : 'Freezing this wallet halts all Paystack withdrawals immediately and pauses pending payment releases until cleared by an admin.'}
             </p>
 
             {!freezeModal.isCurrentlyFrozen && (

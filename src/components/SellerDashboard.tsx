@@ -80,14 +80,17 @@ export const SellerDashboard: React.FC = () => {
   const [formDescription, setFormDescription] = useState('');
   const [formCategory, setFormCategory] = useState<ProductCategory>('beads');
   const [formSellerPrice, setFormSellerPrice] = useState<number>(3500);
+  const [formCompareAtPrice, setFormCompareAtPrice] = useState<string>('');
   const [formStock, setFormStock] = useState<number>(5);
   const [formImage, setFormImage] = useState<string>('');
   const [allowsCustomName, setAllowsCustomName] = useState(false);
   const [availableColors, setAvailableColors] = useState('Pink, Gold, Crystal, Green');
-  const [pickupFee, setPickupFee] = useState<number>(200);
-  const [pickupLocation, setPickupLocation] = useState('Campus Student Quad');
-  const [localDeliveryFee, setLocalDeliveryFee] = useState<number>(500);
-  const [minOrderForDelivery, setMinOrderForDelivery] = useState<number>(2500);
+  const [availableSizes, setAvailableSizes] = useState('');
+  const [availableLengths, setAvailableLengths] = useState('');
+  const [pickupFee, setPickupFee] = useState<number>(0);
+  const [pickupLocation, setPickupLocation] = useState('Buyer-arranged delivery');
+  const [localDeliveryFee, setLocalDeliveryFee] = useState<number>(0);
+  const [minOrderForDelivery, setMinOrderForDelivery] = useState<number>(1000);
 
   // Image upload compression simulation
   const [isCompressing, setIsCompressing] = useState(false);
@@ -149,14 +152,17 @@ export const SellerDashboard: React.FC = () => {
     setFormDescription('');
     setFormCategory('beads');
     setFormSellerPrice(3500);
+    setFormCompareAtPrice('');
     setFormStock(5);
     setFormImage('');
     setAllowsCustomName(false);
     setAvailableColors('Pink, Gold, Crystal, Green');
-    setPickupFee(200);
-    setPickupLocation(`${currentSeller.campus} Quad / Hub`);
-    setLocalDeliveryFee(500);
-    setMinOrderForDelivery(2500);
+    setAvailableSizes('');
+    setAvailableLengths('');
+    setPickupFee(0);
+    setPickupLocation(`${currentSeller.campus} Area Pickup`);
+    setLocalDeliveryFee(0);
+    setMinOrderForDelivery(1000);
     setEditingProductId(null);
   };
 
@@ -166,14 +172,21 @@ export const SellerDashboard: React.FC = () => {
     setFormDescription(product.description);
     setFormCategory(product.category);
     setFormSellerPrice(product.sellerPrice);
+    setFormCompareAtPrice(
+      product.compareAtPrice && product.compareAtPrice > product.displayPrice
+        ? String(product.compareAtPrice)
+        : ''
+    );
     setFormStock(product.stock);
     setFormImage(product.images[0] || '');
     setAllowsCustomName(!!product.customization?.allowsCustomName);
     setAvailableColors(product.customization?.availableColors?.join(', ') || '');
+    setAvailableSizes(product.customization?.availableSizes?.join(', ') || '');
+    setAvailableLengths(product.customization?.availableLengths?.join(', ') || '');
     setPickupFee(product.delivery.pickupFee);
     setPickupLocation(product.delivery.pickupLocation);
     setLocalDeliveryFee(product.delivery.localDeliveryFee);
-    setMinOrderForDelivery(product.delivery.minOrderForDelivery || 2000);
+    setMinOrderForDelivery(product.delivery.minOrderForDelivery || 1000);
     setIsAddModalOpen(true);
   };
 
@@ -225,10 +238,19 @@ export const SellerDashboard: React.FC = () => {
       return;
     }
 
-    const colorsArray = availableColors
-      .split(',')
-      .map(c => c.trim())
-      .filter(Boolean);
+    const parseCsv = (raw: string) =>
+      raw
+        .split(',')
+        .map(c => c.trim())
+        .filter(Boolean);
+    const colorsArray = parseCsv(availableColors);
+    const sizesArray = parseCsv(availableSizes);
+    const lengthsArray = parseCsv(availableLengths);
+    const parsedCompareAt = Number(formCompareAtPrice);
+    const validCompareAt =
+      Number.isFinite(parsedCompareAt) && parsedCompareAt > pricingBreakdown.displayPrice
+        ? parsedCompareAt
+        : undefined;
 
     const deliverySetting = {
       allowsPickup: true,
@@ -245,11 +267,14 @@ export const SellerDashboard: React.FC = () => {
         description: formDescription,
         category: formCategory,
         sellerPrice: Number(formSellerPrice),
+        compareAtPrice: validCompareAt,
         stock: Number(formStock),
         images: [formImage],
         customization: {
           allowsCustomName,
           availableColors: colorsArray,
+          availableSizes: sizesArray.length > 0 ? sizesArray : undefined,
+          availableLengths: lengthsArray.length > 0 ? lengthsArray : undefined,
         },
         delivery: deliverySetting,
       });
@@ -263,6 +288,7 @@ export const SellerDashboard: React.FC = () => {
         description: formDescription,
         category: formCategory,
         sellerPrice: Number(formSellerPrice),
+        compareAtPrice: validCompareAt,
         serviceFee: pricingBreakdown.serviceFee,
         displayPrice: pricingBreakdown.displayPrice,
         images: [formImage],
@@ -270,6 +296,8 @@ export const SellerDashboard: React.FC = () => {
         customization: {
           allowsCustomName,
           availableColors: colorsArray,
+          availableSizes: sizesArray.length > 0 ? sizesArray : undefined,
+          availableLengths: lengthsArray.length > 0 ? lengthsArray : undefined,
         },
         delivery: deliverySetting,
         isSoldOut: Number(formStock) <= 0,
@@ -309,18 +337,20 @@ export const SellerDashboard: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-28 md:pb-10 space-y-6">
       {/* Top Welcome & Shop Status Header */}
-      <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-slate-200 dark:border-[#27272A] p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xs">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-black text-slate-900 dark:text-white">{currentSeller.shopName}</h1>
-            <span className="text-xs font-semibold text-emerald-800 dark:text-[#9FE870] bg-emerald-50 dark:bg-[#1E2028] px-2 py-0.5 rounded border border-emerald-200 dark:border-[#27272A]">
+      <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#E4E4E7]/80 dark:border-[#27272A] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white break-words">
+              {currentSeller.shopName}
+            </h1>
+            <span className="text-xs font-semibold text-emerald-800 dark:text-[#9FE870] bg-emerald-50 dark:bg-[#1E2028] px-2.5 py-0.5 rounded-full border border-emerald-200 dark:border-[#27272A] shrink-0">
               Level {currentSeller.level} Seller
             </span>
           </div>
-          <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-1">
-            Campus: <strong className="text-slate-800 dark:text-white">{currentSeller.campus}</strong> · Payouts:{' '}
+          <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-1 break-words">
+            Location: <strong className="text-slate-800 dark:text-white">{currentSeller.campus}</strong> · Payouts:{' '}
             {isVerified ? 'Verified Account' : 'Complete NIN Verification'} ·{' '}
             {currentSeller.under18
               ? 'Guardian Consent Track'
@@ -332,18 +362,18 @@ export const SellerDashboard: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {/* Vacation Mode Toggle */}
           <button
             onClick={() => toggleVacationMode(currentSeller.id)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 min-h-[44px] ${
+            className={`px-4 py-2.5 rounded-full text-xs font-bold transition-all flex items-center gap-2 min-h-[44px] ${
               currentSeller.vacationMode
                 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
                 : 'bg-slate-100 dark:bg-[#1E2028] text-slate-700 dark:text-[#A1A1AA] hover:bg-slate-200 dark:hover:bg-[#27272A]'
             }`}
           >
-            <Palmtree className="w-4 h-4 text-amber-600" />
-            <span>{currentSeller.vacationMode ? 'Vacation Mode ON' : 'Pause Shop (Vacation)'}</span>
+            <Palmtree className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{currentSeller.vacationMode ? 'Vacation Mode ON' : 'Pause Shop'}</span>
           </button>
 
           {/* Add Product Button */}
@@ -355,11 +385,9 @@ export const SellerDashboard: React.FC = () => {
               resetForm();
               setIsAddModalOpen(true);
             }}
-            className="px-4 py-2.5 bg-[#FF6B00] hover:bg-[#ff7a1a] text-[#111111] rounded-xl text-xs sm:text-sm font-black border-2 border-[#111111] dark:border-stone-800 shadow-[0_3px_0_#111111] dark:shadow-none active:translate-y-0.5 flex items-center gap-1.5 transition-all min-h-[44px]"
+            className="px-5 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white rounded-full text-xs sm:text-sm font-black shadow-md active:scale-[0.98] flex items-center gap-1.5 transition-all min-h-[44px]"
           >
-            <div className="w-5 h-5 rounded-md bg-[#9FE870] border border-[#111111] flex items-center justify-center text-[#111111]">
-              <Plus className="w-3.5 h-3.5 stroke-[3]" />
-            </div>
+            <Plus className="w-4 h-4 text-[#9FE870] stroke-[3]" />
             <span>List New Craft</span>
           </button>
         </div>
@@ -628,41 +656,42 @@ export const SellerDashboard: React.FC = () => {
                 {sellerProducts.map(product => (
                   <div
                     key={product.id}
-                    className="p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
                   >
-                    <div className="flex items-center gap-4">
-                      <div className="w-16 h-16 rounded-xl bg-slate-100 overflow-hidden shrink-0 border border-slate-200">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-16 h-16 rounded-2xl bg-slate-100 overflow-hidden shrink-0 border border-slate-200">
                         <img
                           src={product.images[0]}
                           alt={product.title}
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
                       </div>
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <h3
                           onClick={() => openProduct(product.id)}
-                          className="text-sm font-bold text-slate-900 hover:underline cursor-pointer"
+                          className="text-sm font-bold text-slate-900 hover:underline cursor-pointer truncate"
                         >
                           {product.title}
                         </h3>
-                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1">
                           <span className="capitalize">{product.category}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-slate-800 font-mono-numbers">
+                          <span className="font-semibold text-slate-800 tabular-nums">
                             You earn: {formatNaira(product.sellerPrice)}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="text-slate-500 font-mono-numbers">
+                          <span className="text-slate-500 tabular-nums">
                             Display: {formatNaira(product.displayPrice)}
                           </span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 self-end sm:self-center">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0">
                       <button
                         onClick={() => toggleProductStock(product.id)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors min-h-[36px] ${
                           product.stock > 0
                             ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                             : 'bg-rose-50 text-rose-800 border border-rose-200'
@@ -675,14 +704,14 @@ export const SellerDashboard: React.FC = () => {
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => openEditModal(product)}
-                          className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg min-h-[38px] min-w-[38px] flex items-center justify-center"
+                          className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center"
                           title="Edit craft"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => deleteProduct(product.id)}
-                          className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg min-h-[38px] min-w-[38px] flex items-center justify-center"
+                          className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center"
                           title="Delete craft"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -826,27 +855,27 @@ export const SellerDashboard: React.FC = () => {
                     )}
 
                     {/* Fulfillment Buttons for Seller */}
-                    <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2 text-xs">
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2 text-xs">
                       {order.status === 'paid' && (
                         <button
                           onClick={() => {
                             setPackPhotoUrl('');
                             setPackingOrder(order);
                           }}
-                          className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl flex items-center gap-1.5 transition-colors"
+                          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
                         >
-                          <Camera className="w-3.5 h-3.5" />
-                          <span>Upload Packing Photo & Mark as Packed</span>
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
+                          <span>Upload Packing Photo &amp; Mark Packed</span>
                         </button>
                       )}
 
                       {order.status === 'packed' && (
                         <button
                           onClick={() => updateOrderStatus(order.id, 'shipped')}
-                          className="px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-xl flex items-center gap-1.5 transition-colors"
+                          className="px-4 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
                         >
-                          <Truck className="w-3.5 h-3.5" />
-                          <span>Dispatch to Campus Rider</span>
+                          <Truck className="w-3.5 h-3.5 shrink-0" />
+                          <span>Mark Out for Delivery</span>
                         </button>
                       )}
 
@@ -856,9 +885,9 @@ export const SellerDashboard: React.FC = () => {
                             setHandshakePin('');
                             setHandshakeOrder(order);
                           }}
-                          className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl flex items-center gap-1.5 transition-colors"
+                          className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                           <span>Confirm Delivery with Handshake OTP</span>
                         </button>
                       )}
@@ -989,18 +1018,21 @@ export const SellerDashboard: React.FC = () => {
 
       {/* Add / Edit Product Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 my-8 space-y-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-t-[28px] sm:rounded-3xl max-w-xl w-full p-5 sm:p-6 sm:my-8 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-black/15" />
+            </div>
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-lg font-black text-slate-900">
-                {editingProductId ? 'Edit Craft' : 'List a New Handmade Craft'}
+                {editingProductId ? 'Edit Product' : 'List a New Handmade Product'}
               </h3>
               <button
                 onClick={() => {
                   setIsAddModalOpen(false);
                   resetForm();
                 }}
-                className="text-slate-400 hover:text-slate-600 p-1"
+                className="text-slate-400 hover:text-slate-600 w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1009,7 +1041,7 @@ export const SellerDashboard: React.FC = () => {
             <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">
-                  Craft Title *
+                  Product Title *
                 </label>
                 <input
                   type="text"
@@ -1017,11 +1049,11 @@ export const SellerDashboard: React.FC = () => {
                   value={formTitle}
                   onChange={e => setFormTitle(e.target.value)}
                   placeholder="e.g. Handmade Royal Crystal Waist Beads (Set of 2)"
-                  className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">
                     Category *
@@ -1029,14 +1061,14 @@ export const SellerDashboard: React.FC = () => {
                   <select
                     value={formCategory}
                     onChange={e => setFormCategory(e.target.value as ProductCategory)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs text-slate-900"
+                    className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 text-xs text-slate-900 bg-white"
                   >
-                    <option value="beads">Waist Beads & Jewelry</option>
-                    <option value="fragrance">Fragrance & Scents</option>
-                    <option value="bags">Crochet & Beaded Bags</option>
-                    <option value="fashion">Fashion & Wearables</option>
-                    <option value="decor">Room Decor & Candles</option>
-                    <option value="crafts">Art & Bespoke Crafts</option>
+                    <option value="beads">Waist Beads &amp; Jewelry</option>
+                    <option value="fragrance">Fragrance &amp; Scents</option>
+                    <option value="bags">Crochet &amp; Beaded Bags</option>
+                    <option value="fashion">Fashion &amp; Wearables</option>
+                    <option value="decor">Room Decor &amp; Candles</option>
+                    <option value="crafts">Art &amp; Bespoke Crafts</option>
                   </select>
                 </div>
 
@@ -1050,65 +1082,81 @@ export const SellerDashboard: React.FC = () => {
                     required
                     value={formStock}
                     onChange={e => setFormStock(Number(e.target.value))}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs text-slate-900 font-mono-numbers"
+                    className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 text-xs text-slate-900 tabular-nums"
                   />
                   <span className="text-[10px] text-slate-500">Auto-hides if 0</span>
                 </div>
               </div>
 
-              {/* Pricing Breakdown: Strict rule from Prompt */}
-              <div className="p-4 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-2">
+              {/* Pricing Breakdown */}
+              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2.5">
                 <label className="font-bold text-emerald-950 block">
                   Your Price (What You Earn in Naira ₦) *
                 </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-bold">
-                    ₦
-                  </span>
-                  <input
-                    type="number"
-                    step={100}
-                    min={500}
-                    required
-                    value={formSellerPrice}
-                    onChange={e => setFormSellerPrice(Number(e.target.value))}
-                    className="w-full h-10 pl-8 pr-3 rounded-lg border border-emerald-300 bg-white text-xs sm:text-sm font-bold font-mono-numbers text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold">
+                      ₦
+                    </span>
+                    <input
+                      type="number"
+                      step={100}
+                      min={500}
+                      required
+                      value={formSellerPrice}
+                      onChange={e => setFormSellerPrice(Number(e.target.value))}
+                      className="w-full h-11 pl-8 pr-3 rounded-2xl border border-emerald-300 bg-white text-xs sm:text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    />
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold">
+                      ₦
+                    </span>
+                    <input
+                      type="number"
+                      step={100}
+                      min={0}
+                      value={formCompareAtPrice}
+                      onChange={e => setFormCompareAtPrice(e.target.value)}
+                      placeholder="Old price (optional discount)"
+                      className="w-full h-11 pl-8 pr-3 rounded-2xl border border-slate-200 bg-white text-xs font-semibold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-2 text-[11px] text-emerald-900 space-y-1">
                   <div className="flex justify-between">
-                    <span>Your artisan earnings:</span>
-                    <strong className="font-mono-numbers">{formatNaira(pricingBreakdown.sellerPrice)}</strong>
+                    <span>Your earnings:</span>
+                    <strong className="tabular-nums">{formatNaira(pricingBreakdown.sellerPrice)}</strong>
                   </div>
                   <div className="flex justify-between text-emerald-700">
-                    <span>Shop It protection fee (tiered):</span>
-                    <span className="font-mono-numbers">+{formatNaira(pricingBreakdown.serviceFee)}</span>
+                    <span>Shop It service fee (tiered):</span>
+                    <span className="tabular-nums">+{formatNaira(pricingBreakdown.serviceFee)}</span>
                   </div>
                   <div className="flex justify-between font-bold pt-1 border-t border-emerald-200/80 text-emerald-950">
                     <span>Buyer sees this display price:</span>
-                    <span className="font-mono-numbers">{formatNaira(pricingBreakdown.displayPrice)}</span>
+                    <span className="tabular-nums">{formatNaira(pricingBreakdown.displayPrice)}</span>
                   </div>
                 </div>
               </div>
 
-              {/* Photo Upload with auto-compress */}
+              {/* Photo Upload */}
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">
-                  Product Photo (Auto-compressed for 2G/3G campus networks)
+                  Product Photo (Auto-compressed for mobile networks)
                 </label>
                 <div className="flex items-center gap-3">
-                  <div className="w-14 h-14 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 shrink-0 flex items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-slate-100 overflow-hidden border border-slate-200 shrink-0 flex items-center justify-center">
                     {formImage ? (
                       <img src={formImage} alt="Preview" className="w-full h-full object-cover" />
                     ) : (
                       <Camera className="w-5 h-5 text-slate-400" />
                     )}
                   </div>
-                  <label className="flex-1 cursor-pointer border border-dashed border-slate-300 rounded-lg p-2.5 text-center hover:bg-slate-50 transition-colors">
+                  <label className="flex-1 cursor-pointer border border-dashed border-slate-300 rounded-2xl p-3 text-center hover:bg-slate-50 transition-colors">
                     <div className="flex items-center justify-center gap-1.5 text-slate-600 font-medium">
                       <Upload className="w-4 h-4" />
-                      <span>{isCompressing ? 'Uploading photo...' : 'Upload Craft Photo'}</span>
+                      <span>{isCompressing ? 'Uploading photo...' : 'Upload Product Photo'}</span>
                     </div>
                     <input
                       type="file"
@@ -1123,7 +1171,7 @@ export const SellerDashboard: React.FC = () => {
               {/* Description */}
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">
-                  Description & Materials
+                  Description &amp; Materials
                 </label>
                 <textarea
                   rows={3}
@@ -1131,82 +1179,74 @@ export const SellerDashboard: React.FC = () => {
                   value={formDescription}
                   onChange={e => setFormDescription(e.target.value)}
                   placeholder="Describe your handmade item, thread materials, scents, or styling tips..."
-                  className="w-full p-2.5 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  className="w-full p-3 rounded-2xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
               </div>
 
               {/* Customization Options */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-800">Allow Customization</span>
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800">Variations &amp; Customization</span>
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={allowsCustomName}
                       onChange={e => setAllowsCustomName(e.target.checked)}
-                      className="rounded text-slate-900"
+                      className="rounded accent-[#FF6B00]"
                     />
                     <span className="text-[11px] text-slate-600">Custom names/initials</span>
                   </label>
                 </div>
-                <div>
-                  <label className="text-[11px] text-slate-600 block mb-1">
-                    Color choices (comma separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={availableColors}
-                    onChange={e => setAvailableColors(e.target.value)}
-                    placeholder="e.g. Gold, Blue, Crystal, Emerald"
-                    className="w-full h-8 px-2 rounded border border-slate-200 text-xs bg-white"
-                  />
-                </div>
-              </div>
-
-              {/* Delivery Settings */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <span className="font-semibold text-slate-800 block">
-                  Campus Pickup & Delivery Fees
-                </span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[11px] text-slate-500 block">Pickup Fee (₦)</label>
+                    <label className="text-[11px] text-slate-600 block mb-1">Colours</label>
                     <input
-                      type="number"
-                      value={pickupFee}
-                      onChange={e => setPickupFee(Number(e.target.value))}
-                      className="w-full h-8 px-2 rounded border border-slate-200 text-xs bg-white font-mono-numbers"
+                      type="text"
+                      value={availableColors}
+                      onChange={e => setAvailableColors(e.target.value)}
+                      placeholder="Gold, Blue, Crystal"
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-slate-500 block">Hostel Drop Fee (₦)</label>
+                    <label className="text-[11px] text-slate-600 block mb-1">Sizes</label>
                     <input
-                      type="number"
-                      value={localDeliveryFee}
-                      onChange={e => setLocalDeliveryFee(Number(e.target.value))}
-                      className="w-full h-8 px-2 rounded border border-slate-200 text-xs bg-white font-mono-numbers"
+                      type="text"
+                      value={availableSizes}
+                      onChange={e => setAvailableSizes(e.target.value)}
+                      placeholder="S, M, L, XL"
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-600 block mb-1">Lengths</label>
+                    <input
+                      type="text"
+                      value={availableLengths}
+                      onChange={e => setAvailableLengths(e.target.value)}
+                      placeholder='30", 34", 38"'
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-3 border-t border-slate-100 pb-2">
                 <button
                   type="button"
                   onClick={() => {
                     setIsAddModalOpen(false);
                     resetForm();
                   }}
-                  className="px-4 py-2 rounded-xl text-slate-600 hover:text-slate-900 font-bold"
+                  className="px-5 py-2.5 rounded-full text-slate-600 hover:bg-slate-100 font-bold min-h-[42px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isCompressing}
-                  className="px-6 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#ff7a1a] disabled:opacity-50 text-[#111111] font-black border-2 border-[#111111] shadow-[0_3px_0_#111111] active:translate-y-0.5 transition-all flex items-center gap-1.5"
+                  className="px-6 py-2.5 rounded-full bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-black shadow-md active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 min-h-[44px]"
                 >
-                  <span className="w-2 h-2 rounded-full bg-[#9FE870] border border-[#111111]" />
                   <span>{editingProductId ? 'Save Changes' : 'List Product'}</span>
                 </button>
               </div>

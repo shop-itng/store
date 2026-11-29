@@ -508,17 +508,18 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/65 backdrop-blur-xs animate-backdrop overflow-y-auto"
+        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-backdrop overflow-y-auto"
         onClick={e => {
           if (e.target === e.currentTarget) attemptClose();
         }}
       >
-        <div className="bg-white dark:bg-[#15161C] rounded-2xl max-w-2xl w-full max-h-[94vh] flex flex-col border border-[#E4E4E7] dark:border-[#27272A] shadow-2xl overflow-hidden my-auto animate-modal-enter">
+        <div className="bg-white dark:bg-[#15161C] rounded-t-[28px] sm:rounded-3xl max-w-2xl w-full max-h-[92vh] flex flex-col border border-[#EFEFF2] dark:border-[#27272A] shadow-2xl overflow-hidden my-0 sm:my-auto animate-sheet-up sm:animate-modal-enter">
+          <div className="w-10 h-1 rounded-full bg-neutral-200 dark:bg-zinc-700 mx-auto mt-2.5 sm:hidden shrink-0" />
           {/* Header */}
-          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E4E4E7] dark:border-[#27272A] flex items-center justify-between gap-2">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[#EFEFF2] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-black text-[#111111] dark:text-white truncate">
+                <h2 className="text-base font-extrabold text-[#111111] dark:text-white truncate">
                   Edit Profile
                 </h2>
                 {isDirty && (
@@ -1533,28 +1534,28 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               </div>
 
               {/* Submit Bar */}
-              <div className="pt-3 border-t border-[#E4E4E7] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2 sticky bottom-0 bg-white dark:bg-[#15161C] pb-1">
+              <div className="pt-3 border-t border-[#EFEFF2] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2 sticky bottom-0 bg-white dark:bg-[#15161C] pb-2">
                 <button
                   type="button"
                   onClick={() => setPreviewAsVisitor(true)}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] font-bold text-[#111111] dark:text-white hover:border-[#FF6B00] inline-flex items-center gap-1.5"
+                  className="min-h-[44px] px-4 py-2 rounded-full border border-[#E4E4E7] dark:border-[#27272A] font-bold text-[#111111] dark:text-white hover:border-[#FF6B00] inline-flex items-center gap-1.5"
                 >
                   <Eye className="w-3.5 h-3.5 text-[#FF6B00]" />
-                  <span>Preview Visitor View</span>
+                  <span>Preview</span>
                 </button>
 
                 <div className="flex items-center gap-2 ml-auto">
                   <button
                     type="button"
                     onClick={attemptClose}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] font-bold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white"
+                    className="min-h-[44px] px-4 py-2 rounded-full border border-[#E4E4E7] dark:border-[#27272A] font-bold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isSaving || uploadingTarget !== null || hasValidationError}
-                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E55E00] disabled:opacity-50 text-[#111111] font-black border-2 border-[#111111] shadow-[0_2px_0_#111111] flex items-center gap-1.5"
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-bold shadow-md shadow-[#FF6B00]/20 flex items-center gap-1.5"
                   >
                     <Check className="w-4 h-4" />
                     <span>{isSaving ? 'Saving...' : uploadingTarget ? 'Uploading Image...' : 'Save Profile'}</span>
