@@ -514,14 +514,14 @@ export const SellerShopView: React.FC<SellerShopViewProps> = ({ slugOrId, onBack
       {/* Main Profile Hero Card */}
       <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] overflow-hidden shadow-sm">
         {/* Cover Banner (16:5 look) */}
-        <div className="h-32 sm:h-52 w-full bg-[#111111] relative">
+        <div className="h-32 sm:h-52 w-full bg-[#111111] relative overflow-hidden">
           {coverSrc && !coverError ? (
             <img
               src={coverSrc}
               alt={`${primaryTitle} cover`}
               referrerPolicy="no-referrer"
               onError={() => setCoverError(true)}
-              className="w-full h-full object-cover opacity-85"
+              className="w-full h-full object-cover"
             />
           ) : (
             <div className="w-full h-full bg-gradient-to-r from-[#18181B] via-[#27272A] to-[#18181B] flex items-center justify-center">
@@ -530,101 +530,29 @@ export const SellerShopView: React.FC<SellerShopViewProps> = ({ slugOrId, onBack
               </span>
             </div>
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent pointer-events-none" />
         </div>
 
-        <div className="px-4 sm:px-6 pb-6 pt-0 relative">
-          <div className="flex flex-col md:flex-row items-start md:items-end justify-between gap-4 -mt-10 sm:-mt-14 mb-4">
-            <div className="flex items-end gap-3.5 sm:gap-4 min-w-0 w-full md:w-auto">
-              {/* Circular Avatar */}
-              <div className="w-20 h-20 sm:w-28 sm:h-28 rounded-full border-4 border-white dark:border-[#15161C] bg-[#FFF4EC] dark:bg-[#1E2028] overflow-hidden shadow-md shrink-0 flex items-center justify-center text-2xl sm:text-3xl font-extrabold text-[#FF6B00]">
-                {avatarSrc && !avatarError ? (
-                  <img
-                    src={avatarSrc}
-                    alt={primaryTitle}
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarError(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span>{primaryTitle[0]?.toUpperCase() || 'M'}</span>
-                )}
-              </div>
-
-              <div className="pb-1 min-w-0 flex-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="text-lg sm:text-2xl font-extrabold text-[#111111] dark:text-white break-words">
-                    {primaryTitle}
-                  </h1>
-                  {profile.isMutualFollow && (
-                    <span className="text-[11px] font-bold text-[#111111] bg-[#9FE870] px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
-                      <Users className="w-3 h-3" />
-                      <span>Friends</span>
-                    </span>
-                  )}
-                  {profile.badges?.map(badge => (
-                    <span
-                      key={badge.id}
-                      className="text-[11px] font-bold text-emerald-800 dark:text-[#9FE870] bg-emerald-50 dark:bg-[#1E2028] px-2 py-0.5 rounded-lg border border-emerald-300 dark:border-[#27272A] inline-flex items-center gap-1"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
-                      <span>{badge.label}</span>
-                    </span>
-                  ))}
-                </div>
-
-                {profile.tagline && (
-                  <p className="text-xs sm:text-sm font-medium text-[#52525B] dark:text-[#D4D4D8] mt-1">
-                    {profile.tagline}
-                  </p>
-                )}
-
-                {subtitleShop && (
-                  <p className="text-xs font-bold text-[#FF6B00] mt-0.5 flex items-center gap-1">
-                    <Store className="w-3.5 h-3.5" />
-                    <span>{subtitleShop}</span>
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1.5">
-                  {(profile.locationState || profile.campus || profile.locationArea) && (
-                    <>
-                      <span className="flex items-center gap-1 font-semibold text-[#111111] dark:text-slate-200">
-                        <MapPin className="w-3.5 h-3.5 text-[#FF6B00]" />
-                        <span>
-                          {[profile.locationState, profile.campus, profile.locationArea]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                      </span>
-                      <span aria-hidden="true">·</span>
-                    </>
-                  )}
-                  <span className="flex items-center gap-1">
-                    <Calendar className="w-3.5 h-3.5" />
-                    <span>Member since {formatMemberSince(profile.memberSince)}</span>
-                  </span>
-                  {profile.languages && profile.languages.length > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>Speaks {profile.languages.join(', ')}</span>
-                    </>
-                  )}
-                  {lastSeenLabel && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="flex items-center gap-1 text-emerald-700 dark:text-[#9FE870] font-medium">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>{lastSeenLabel}</span>
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
+        <div className="px-4 sm:px-6 pb-6 pt-0 relative bg-white dark:bg-[#15161C]">
+          {/* Avatar Overlap + Desktop Action Buttons Row */}
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+            {/* Circular Avatar */}
+            <div className="-mt-10 sm:-mt-14 relative z-10 w-20 h-20 sm:w-28 sm:h-28 rounded-full border-4 border-white dark:border-[#15161C] bg-[#FFF4EC] dark:bg-[#1E2028] overflow-hidden shadow-md shrink-0 flex items-center justify-center text-2xl sm:text-3xl font-extrabold text-[#FF6B00]">
+              {avatarSrc && !avatarError ? (
+                <img
+                  src={avatarSrc}
+                  alt={primaryTitle}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span>{primaryTitle[0]?.toUpperCase() || 'M'}</span>
+              )}
             </div>
 
-            {/* Primary Actions */}
-            <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            {/* Primary Actions (Always below cover banner on solid card surface) */}
+            <div className="flex flex-wrap items-center gap-2 w-full md:w-auto pt-1 md:pt-3">
               {isOwner ? (
                 <>
                   <button
@@ -771,6 +699,78 @@ export const SellerShopView: React.FC<SellerShopViewProps> = ({ slugOrId, onBack
                       <span>{profile.isMuted ? 'Muted' : 'Mute'}</span>
                     </button>
                   )}
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Identity Block (Strictly below cover image on high-contrast card surface) */}
+          <div className="mt-3.5 mb-4 min-w-0 space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[#111111] dark:text-white break-words">
+                {primaryTitle}
+              </h1>
+              {profile.isMutualFollow && (
+                <span className="text-[11px] font-bold text-[#111111] bg-[#9FE870] px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+                  <Users className="w-3 h-3" />
+                  <span>Friends</span>
+                </span>
+              )}
+              {profile.badges?.map(badge => (
+                <span
+                  key={badge.id}
+                  className="text-[11px] font-bold text-emerald-800 dark:text-[#9FE870] bg-emerald-50 dark:bg-[#1E2028] px-2 py-0.5 rounded-lg border border-emerald-300 dark:border-[#27272A] inline-flex items-center gap-1"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
+                  <span>{badge.label}</span>
+                </span>
+              ))}
+            </div>
+
+            {profile.tagline && (
+              <p className="text-xs sm:text-sm font-medium text-[#52525B] dark:text-[#D4D4D8]">
+                {profile.tagline}
+              </p>
+            )}
+
+            {subtitleShop && (
+              <p className="text-xs font-bold text-[#FF6B00] flex items-center gap-1">
+                <Store className="w-3.5 h-3.5 shrink-0" />
+                <span>{subtitleShop}</span>
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#71717A] dark:text-[#A1A1AA] pt-0.5">
+              {(profile.locationState || profile.campus || profile.locationArea) && (
+                <>
+                  <span className="flex items-center gap-1 font-semibold text-[#111111] dark:text-slate-200">
+                    <MapPin className="w-3.5 h-3.5 text-[#FF6B00]" />
+                    <span>
+                      {[profile.locationState, profile.campus, profile.locationArea]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span className="flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Member since {formatMemberSince(profile.memberSince)}</span>
+              </span>
+              {profile.languages && profile.languages.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Speaks {profile.languages.join(', ')}</span>
+                </>
+              )}
+              {lastSeenLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="flex items-center gap-1 text-emerald-700 dark:text-[#9FE870] font-medium">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{lastSeenLabel}</span>
+                  </span>
                 </>
               )}
             </div>

@@ -626,7 +626,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               </div>
 
               <div className="rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#1E2028] overflow-hidden">
-                <div className="h-32 sm:h-40 bg-[#18181B] relative">
+                <div className="h-32 sm:h-40 bg-[#18181B] relative overflow-hidden">
                   {coverUrl ? (
                     <img src={coverUrl} alt="Cover preview" className="w-full h-full object-cover" />
                   ) : (
@@ -634,28 +634,27 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                       No cover banner uploaded
                     </div>
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent pointer-events-none" />
                 </div>
 
-                <div className="px-4 sm:px-5 pb-5">
-                  <div className="flex items-end gap-3.5 -mt-10 mb-3 relative">
-                    <div className="w-20 h-20 rounded-full border-4 border-white dark:border-[#1E2028] bg-[#FFF4EC] overflow-hidden flex items-center justify-center font-black text-2xl text-[#FF6B00] shrink-0">
-                      {avatarUrl ? (
-                        <img src={avatarUrl} alt={previewTitle} className="w-full h-full object-cover" />
-                      ) : (
-                        <span>{(previewTitle[0] || 'M').toUpperCase()}</span>
-                      )}
-                    </div>
-                    <div className="pb-1 min-w-0">
-                      <h3 className="text-lg font-black text-[#111111] dark:text-white truncate">
-                        {previewTitle}
-                      </h3>
-                      {tagline.trim() && (
-                        <p className="text-xs font-medium text-[#52525B] dark:text-[#D4D4D8]">
-                          {tagline.trim()}
-                        </p>
-                      )}
-                    </div>
+                <div className="px-4 sm:px-5 pb-5 bg-[#FAFAFA] dark:bg-[#1E2028]">
+                  <div className="-mt-10 mb-3 relative z-10 w-20 h-20 rounded-full border-4 border-white dark:border-[#1E2028] bg-[#FFF4EC] overflow-hidden flex items-center justify-center font-black text-2xl text-[#FF6B00] shrink-0 shadow-sm">
+                    {avatarUrl ? (
+                      <img src={avatarUrl} alt={previewTitle} className="w-full h-full object-cover" />
+                    ) : (
+                      <span>{(previewTitle[0] || 'M').toUpperCase()}</span>
+                    )}
+                  </div>
+
+                  <div className="mb-2 min-w-0">
+                    <h3 className="text-lg font-black text-[#111111] dark:text-white break-words">
+                      {previewTitle}
+                    </h3>
+                    {tagline.trim() && (
+                      <p className="text-xs font-medium text-[#52525B] dark:text-[#D4D4D8] mt-0.5">
+                        {tagline.trim()}
+                      </p>
+                    )}
                   </div>
 
                   {isSeller && shopName.trim() && shopName.trim() !== previewTitle && (
