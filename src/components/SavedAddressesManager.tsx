@@ -214,7 +214,7 @@ export const SavedAddressesManager: React.FC<SavedAddressesManagerProps> = ({ co
               setArea(loc.area);
             }}
             label="Location (University optional, State & Area / Town)"
-            areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+            areaPlaceholder="e.g. Enter your town, area or neighborhood"
           />
 
           <div className="space-y-1">

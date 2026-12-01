@@ -30,7 +30,7 @@ export const VALID_COUPONS: Coupon[] = [
 export const INITIAL_SAFE_SPOTS: SafePickupSpot[] = [
   {
     id: 'spot_yaba_tech',
-    campus: 'UNILAG (Akoka)',
+    campus: 'UNILAG',
     name: 'Yaba Main Security Gate Hub',
     landmark: 'Beside Visitor Lounge / Herbert Macaulay Way',
     operatingHours: '8:00 AM - 6:30 PM (Daily)',
@@ -42,8 +42,8 @@ export const INITIAL_SAFE_SPOTS: SafePickupSpot[] = [
   },
   {
     id: 'spot_unilag_sub',
-    campus: 'UNILAG (Akoka)',
-    name: 'Akoka Student Quad Hub',
+    campus: 'UNILAG',
+    name: 'UNILAG Student Quad Hub',
     landmark: 'Student Quadrangle / Quad Hub',
     operatingHours: '8:00 AM - 7:00 PM',
     securityLevel: 'manned_porter',

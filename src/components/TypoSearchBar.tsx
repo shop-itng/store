@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import {
   NIGERIAN_STATES,
   NIGERIAN_UNIVERSITIES,
+  POPULAR_NIGERIAN_UNIVERSITIES,
   ALL_LOCATIONS_FILTER,
   isAllLocationsFilter,
 } from '../data/nigerianLocations';
@@ -121,11 +122,19 @@ export const TypoSearchBar: React.FC = () => {
     setIsSearchFocused(false);
   };
 
-  // Cascading dropdown options
+  // Cascading dropdown options: All 36 States + FCT & all 774 LGAs
   const activeStateObj = NIGERIAN_STATES.find(s => s.state === selectedState);
-  const citiesList = activeStateObj ? activeStateObj.cities : [];
-  const activeCityObj = citiesList.find(c => c.city === selectedCity);
-  const areasList = activeCityObj ? activeCityObj.areas : [];
+  const lgasList = activeStateObj ? activeStateObj.lgas : [];
+  const activeCityAreas = useMemo(() => {
+    if (!activeStateObj) return [];
+    if (selectedCity !== 'all') {
+      const matched = activeStateObj.cities.find(
+        c => c.city.toLowerCase() === selectedCity.toLowerCase()
+      );
+      if (matched) return matched.areas;
+    }
+    return Array.from(new Set(activeStateObj.cities.flatMap(c => c.areas)));
+  }, [activeStateObj, selectedCity]);
 
   const handleStateChange = (stateName: string) => {
     setSelectedState(stateName);
@@ -183,6 +192,17 @@ export const TypoSearchBar: React.FC = () => {
         (u.aliases && u.aliases.some(a => a.toLowerCase().includes(q)))
     );
   }, [locationQuery]);
+
+  const popularUniversities = useMemo(() => {
+    const q = locationQuery.trim().toLowerCase();
+    if (!q) return POPULAR_NIGERIAN_UNIVERSITIES;
+    return filteredUniversities.filter(u => u.isPopular);
+  }, [locationQuery, filteredUniversities]);
+
+  const otherUniversities = useMemo(
+    () => filteredUniversities.filter(u => !u.isPopular),
+    [filteredUniversities]
+  );
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -403,13 +423,49 @@ export const TypoSearchBar: React.FC = () => {
                     </div>
                   )}
 
+                  {popularUniversities.length > 0 && (
+                    <div className="pt-1">
+                      <div className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#FF6B00] flex items-center gap-1">
+                        <GraduationCap className="w-3 h-3 text-[#FF6B00]" />
+                        <span>Popular Universities ({popularUniversities.length})</span>
+                      </div>
+                      {popularUniversities.map(uni => {
+                        const active = selectedCampus.toLowerCase() === uni.shortName.toLowerCase();
+                        return (
+                          <button
+                            key={'pop-' + uni.shortName + uni.name}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCampus(uni.shortName);
+                              setIsLocationOpen(false);
+                              setLocationQuery('');
+                            }}
+                            className={`w-full px-3 py-1.5 rounded-xl text-left transition-colors flex items-center justify-between gap-2 ${
+                              active
+                                ? 'bg-[#111111] text-[#9FE870]'
+                                : 'text-[#111111] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate">{uni.shortName}</div>
+                              <div className={`text-[10px] truncate ${active ? 'text-white/75' : 'text-[#71717A] dark:text-[#A1A1AA]'}`}>
+                                {uni.name} · {uni.state}
+                              </div>
+                            </div>
+                            {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="pt-1">
                     <div className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#71717A] dark:text-[#A1A1AA] flex items-center gap-1">
                       <GraduationCap className="w-3 h-3 text-[#FF6B00]" />
-                      <span>Nigerian Universities ({filteredUniversities.length})</span>
+                      <span>All Nigerian Universities ({otherUniversities.length})</span>
                     </div>
                     {filteredUniversities.length > 0 ? (
-                      filteredUniversities.map(uni => {
+                      otherUniversities.map(uni => {
                         const active = selectedCampus.toLowerCase() === uni.shortName.toLowerCase();
                         return (
                           <button
@@ -489,7 +545,7 @@ export const TypoSearchBar: React.FC = () => {
 
             <div>
               <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
-                City / District
+                Local Government (LGA)
               </label>
               <select
                 disabled={selectedState === 'all'}
@@ -498,11 +554,11 @@ export const TypoSearchBar: React.FC = () => {
                 className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00] disabled:bg-[#F4F4F5] dark:disabled:bg-[#15161C] disabled:text-[#A1A1AA]"
               >
                 <option value="all">
-                  {selectedState === 'all' ? 'Select State first' : 'All Cities'}
+                  {selectedState === 'all' ? 'Select State first' : `All LGAs (${lgasList.length})`}
                 </option>
-                {citiesList.map(c => (
-                  <option key={c.city} value={c.city}>
-                    {c.city}
+                {lgasList.map(lga => (
+                  <option key={lga} value={lga}>
+                    {lga}
                   </option>
                 ))}
               </select>
@@ -510,18 +566,18 @@ export const TypoSearchBar: React.FC = () => {
 
             <div>
               <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
-                Area
+                Area / Town
               </label>
               <select
-                disabled={selectedCity === 'all'}
+                disabled={selectedState === 'all'}
                 value={selectedArea}
                 onChange={e => setSelectedArea(e.target.value)}
                 className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-bold text-[#FF6B00] focus:outline-none focus:border-[#FF6B00] disabled:bg-[#F4F4F5] dark:disabled:bg-[#15161C] disabled:text-[#A1A1AA]"
               >
                 <option value="all">
-                  {selectedCity === 'all' ? 'Select City first' : 'All Areas'}
+                  {selectedState === 'all' ? 'Select State first' : 'All Areas'}
                 </option>
-                {areasList.map(a => (
+                {activeCityAreas.map(a => (
                   <option key={a} value={a}>
                     {a}
                   </option>
@@ -636,7 +692,7 @@ export const TypoSearchBar: React.FC = () => {
               <span className="font-bold text-[#111111] dark:text-white">· State: {selectedState}</span>
             )}
             {selectedCity !== 'all' && (
-              <span className="font-bold text-[#111111] dark:text-white">· City: {selectedCity}</span>
+              <span className="font-bold text-[#111111] dark:text-white">· LGA: {selectedCity}</span>
             )}
             {selectedArea !== 'all' && (
               <span className="font-bold text-[#FF6B00]">· Area: {selectedArea}</span>

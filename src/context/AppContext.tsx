@@ -4540,9 +4540,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const prodArea = (product.locationArea || product.location?.area || '').trim().toLowerCase();
     const prodCampus = (product.sellerCampus || '').trim().toLowerCase();
 
-    // Nigerian State > City > Area filtering
+    // Nigerian State > LGA / City > Area filtering
     if (selectedState !== 'all' && prodState !== selectedState.toLowerCase()) return false;
-    if (selectedCity !== 'all' && prodCity !== selectedCity.toLowerCase()) return false;
+    if (
+      selectedCity !== 'all' &&
+      prodCity !== selectedCity.toLowerCase() &&
+      !prodCity.includes(selectedCity.toLowerCase()) &&
+      !prodArea.includes(selectedCity.toLowerCase())
+    ) {
+      return false;
+    }
     if (selectedArea !== 'all' && !prodArea.includes(selectedArea.toLowerCase())) return false;
 
     // University OR custom location filter (matches campus, area, city, or state)
@@ -4585,7 +4592,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bead: ['bead', 'beads', 'waistbead', 'waistbeads', 'bracelet', 'charm'],
         scent: ['fragrance', 'perfume', 'mist', 'oil', 'scent', 'candle', 'diffuser', 'frangrance', 'fragrans'],
         bag: ['bag', 'bags', 'tote', 'crochet', 'clutch', 'pouch', 'knitted'],
-        unilag: ['unilag', 'akoka', 'moremi'],
+        unilag: ['unilag', 'moremi'],
         ilorin: ['ilorin', 'unilorin'],
         ibadan: ['ui', 'ibadan'],
         nsukka: ['unn', 'nsukka'],

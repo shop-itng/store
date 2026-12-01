@@ -423,7 +423,7 @@ export const CheckoutModal: React.FC = () => {
                   setAddrArea(loc.area);
                 }}
                 label="State, University (Optional) & Area / Town"
-                areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+                areaPlaceholder="e.g. Enter your town, area or neighborhood"
               />
               <input
                 type="text"

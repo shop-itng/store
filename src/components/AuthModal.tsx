@@ -1146,7 +1146,7 @@ export const AuthModal: React.FC = () => {
               optional
               compact
               label="Your Location (University, Town or Area)"
-              areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+              areaPlaceholder="e.g. Enter your town, area or neighborhood"
             />
 
             {/* Terms and Privacy Policy Agreement */}
@@ -1304,7 +1304,7 @@ export const AuthModal: React.FC = () => {
               onChange={setSellerLocation}
               compact
               label="Shop Location (University or Town / Area)"
-              areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+              areaPlaceholder="e.g. Enter your town, area or neighborhood"
             />
 
             <div>

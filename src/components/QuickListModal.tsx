@@ -409,7 +409,7 @@ export const QuickListModal: React.FC = () => {
               setAreaName(loc.area);
             }}
             label="Product Location (University or Town / Area)"
-            areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+            areaPlaceholder="e.g. Enter your town, area or neighborhood"
           />
         </div>
 

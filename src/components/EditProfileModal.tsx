@@ -1018,7 +1018,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   }}
                   label=""
                   areaInputRef={areaInputRef}
-                  areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+                  areaPlaceholder="e.g. Enter your town, area or neighborhood"
                   error={areaError}
                 />
               </div>
