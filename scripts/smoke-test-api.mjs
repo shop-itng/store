@@ -78,14 +78,17 @@ try {
   const healthRes = await fetch(`${baseUrl}/api/health`);
   const healthText = await healthRes.text();
   console.log(`[smoke-test-api] GET /api/health -> HTTP ${healthRes.status}`);
-  console.log(`[smoke-test-api] Body: ${healthText}`);
 
-  assert.strictEqual(healthRes.status, 200, `/api/health must return 200 (got ${healthRes.status})`);
+  assert.strictEqual(healthRes.status, 200, `/api/health must return 200 (got ${healthRes.status}): ${healthText}`);
   const healthJson = JSON.parse(healthText);
   assert.strictEqual(healthJson.status, 'OK', '/api/health payload.status must be OK');
   assert.strictEqual(healthJson.databaseConnected, true, '/api/health payload.databaseConnected must be true');
   assert.strictEqual(healthJson.schemaOk, true, '/api/health payload.schemaOk must be true');
+  assert.strictEqual(healthJson.migrationError, null, `/api/health payload.migrationError must be null (got ${healthJson.migrationError})`);
   assert.ok(Boolean(healthJson.schemaVersion), '/api/health payload.schemaVersion must be present');
+
+  const { migrationError: _cleanMigrationState, ...healthySummary } = healthJson;
+  console.log(`[smoke-test-api] Health summary: ${JSON.stringify(healthySummary)}`);
 
   const versionRes = await fetch(`${baseUrl}/api/version`);
   const versionText = await versionRes.text();
