@@ -470,21 +470,21 @@ export const SellerWalletView: React.FC = () => {
                       {acc.accountNumber} · <strong>{acc.accountName}</strong>
                     </div>
                     {awaitingAdmin ? (
-                      <span className="text-[11px] text-amber-800 font-bold block mt-1">
+                      <span className="text-[11px] text-amber-800 dark:text-amber-300 font-bold block mt-1">
                         Awaiting one-time Shop It Admin review of guardian bank account
                       </span>
                     ) : !cooled.isCooled ? (
-                      <span className="text-[11px] text-amber-800 font-bold block mt-1">
+                      <span className="text-[11px] text-amber-800 dark:text-amber-300 font-bold block mt-1">
                         24-hr cooling active ({cooled.hoursRemaining}h remaining)
                       </span>
                     ) : (
-                      <span className="text-[11px] text-emerald-800 font-bold block mt-1">
+                      <span className="text-[11px] text-emerald-800 dark:text-[#9FE870] font-bold block mt-1">
                         Ready for Paystack Transfer ({formatNaira(dailyWithdrawalCap)}/day cap)
                       </span>
                     )}
                   </div>
 
-                  <span className="text-[11px] font-bold text-slate-500 bg-white px-2 py-1 rounded border border-slate-200">
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-[#A1A1AA] bg-white dark:bg-[#15161C] px-2.5 py-1 rounded-full border border-slate-200 dark:border-[#27272A] shrink-0">
                     {acc.isMinorGuardianAccount ? 'Guardian' : 'Default'}
                   </span>
                 </div>
@@ -492,41 +492,41 @@ export const SellerWalletView: React.FC = () => {
             })}
           </div>
         ) : (
-          <div className="text-xs text-slate-500 italic py-2">
+          <div className="text-xs text-slate-500 dark:text-[#A1A1AA] italic py-2">
             No payout accounts linked yet. Link your verified Nigerian bank account to withdraw sales.
           </div>
         )}
       </div>
 
       {/* Append-Only Financial Ledger & Audit Trail (Rule 5: All balances come from an append-only ledger) */}
-      <div className="bg-white rounded-2xl border-2 border-[#111111] overflow-hidden shadow-xs space-y-0">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs space-y-0">
+        <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
+            <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
               <FileText className="w-4 h-4 text-[#FF6B00]" />
-              <span>Append-Only Financial Ledger & Audit Trail</span>
+              <span>Append-Only Financial Ledger &amp; Audit Trail</span>
             </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Rule 5: Balances are strictly computed from immutable ledger events (sale, fee, withdrawal, refund).
+            <p className="text-[11px] text-slate-500 dark:text-[#A1A1AA] mt-0.5">
+              Balances are strictly computed from immutable ledger events (sale, fee, withdrawal, refund).
             </p>
           </div>
 
           {/* Ledger Filter Tabs */}
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs overflow-x-auto">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#1E2028] p-1 rounded-full text-xs overflow-x-auto max-w-full">
             {[
               { id: 'all', label: 'All' },
-              { id: 'sale_pending', label: 'Pending Deposits' },
-              { id: 'escrow_release', label: 'Payment Releases' },
+              { id: 'sale_pending', label: 'Pending' },
+              { id: 'escrow_release', label: 'Releases' },
               { id: 'withdrawal', label: 'Withdrawals' },
               { id: 'refund', label: 'Refunds' },
             ].map(tab => (
               <button
                 key={tab.id}
                 onClick={() => setLedgerFilter(tab.id as any)}
-                className={`px-2.5 py-1 rounded-lg font-bold transition-all whitespace-nowrap ${
+                className={`px-3 py-1 rounded-full font-bold transition-all whitespace-nowrap shrink-0 ${
                   ledgerFilter === tab.id
-                    ? 'bg-[#111111] text-[#9FE870] border border-[#111111]'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#111111] text-[#9FE870]'
+                    : 'text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -536,7 +536,7 @@ export const SellerWalletView: React.FC = () => {
         </div>
 
         {filteredLedger.length > 0 ? (
-          <div className="divide-y divide-slate-100 text-xs">
+          <div className="divide-y divide-slate-100 dark:divide-[#27272A] text-xs">
             {filteredLedger.map(entry => {
               const isCredit = entry.type === 'escrow_release';
               const isDebit = entry.type === 'withdrawal';
@@ -544,34 +544,34 @@ export const SellerWalletView: React.FC = () => {
               const isRefund = entry.type === 'refund';
 
               return (
-                <div key={entry.id} className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors">
-                  <div className="flex items-center gap-3">
+                <div key={entry.id} className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-[#1E2028]/60 transition-colors">
+                  <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold shrink-0 border ${
+                      className={`w-9 h-9 rounded-2xl flex items-center justify-center font-bold shrink-0 border ${
                         isCredit
-                          ? 'bg-[#9FE870]/20 text-[#111111] border-[#9FE870]'
+                          ? 'bg-[#9FE870]/20 text-[#111111] dark:text-[#9FE870] border-[#9FE870]'
                           : isDebit
-                          ? 'bg-slate-100 text-slate-900 border-slate-300'
+                          ? 'bg-slate-100 dark:bg-[#1E2028] text-slate-900 dark:text-white border-slate-300 dark:border-[#27272A]'
                           : isRefund
-                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                           : 'bg-[#FF6B00]/15 text-[#FF6B00] border-[#FF6B00]/30'
                       }`}
                     >
-                      {isCredit && <ArrowDownLeft className="w-4 h-4 text-[#16A34A] stroke-[2.5]" />}
-                      {isDebit && <ArrowUpRight className="w-4 h-4 text-slate-800 stroke-[2.5]" />}
+                      {isCredit && <ArrowDownLeft className="w-4 h-4 text-[#16A34A] dark:text-[#9FE870] stroke-[2.5]" />}
+                      {isDebit && <ArrowUpRight className="w-4 h-4 text-slate-800 dark:text-white stroke-[2.5]" />}
                       {isPending && <Clock className="w-4 h-4 text-[#FF6B00]" />}
-                      {isRefund && <RotateCcw className="w-4 h-4 text-rose-600" />}
+                      {isRefund && <RotateCcw className="w-4 h-4 text-rose-600 dark:text-rose-400" />}
                     </div>
 
-                    <div>
-                      <div className="font-bold text-slate-900">{entry.description}</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-slate-600 font-semibold">{entry.id}</span>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white truncate">{entry.description}</div>
+                      <div className="text-[11px] text-slate-400 dark:text-[#A1A1AA] mt-0.5 flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-slate-600 dark:text-[#D4D4D8] font-semibold">{entry.id}</span>
                         <span>·</span>
-                        <span>Ref: {entry.reference}</span>
+                        <span className="truncate max-w-[140px]">Ref: {entry.reference}</span>
                         <span>·</span>
                         <span>{new Date(entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                        {entry.fee > 0 && <span className="text-amber-800">· Transfer Fee: {formatNaira(entry.fee)}</span>}
+                        {entry.fee > 0 && <span className="text-amber-800 dark:text-amber-300">· Transfer Fee: {formatNaira(entry.fee)}</span>}
                       </div>
                     </div>
                   </div>
@@ -580,18 +580,18 @@ export const SellerWalletView: React.FC = () => {
                     <div
                       className={`font-black font-mono-numbers text-sm ${
                         isCredit
-                          ? 'text-[#16A34A]'
+                          ? 'text-[#16A34A] dark:text-[#9FE870]'
                           : isDebit
-                          ? 'text-slate-900'
+                          ? 'text-slate-900 dark:text-white'
                           : isRefund
-                          ? 'text-rose-600'
+                          ? 'text-rose-600 dark:text-rose-400'
                           : 'text-[#FF6B00]'
                       }`}
                     >
                       {isDebit || isRefund ? '-' : '+'}
                       {formatNaira(entry.amount)}
                     </div>
-                    <span className="text-[10px] text-slate-400 block font-mono">
+                    <span className="text-[10px] text-slate-400 dark:text-[#A1A1AA] block font-mono">
                       {entry.balanceType === 'pending' ? 'Pending Balance' : 'Available Bal'}
                     </span>
                   </div>
@@ -600,42 +600,41 @@ export const SellerWalletView: React.FC = () => {
             })}
           </div>
         ) : (
-          <div className="p-8 text-center text-xs text-slate-400 space-y-1">
-            <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="font-bold text-slate-700">No ledger entries match this filter</p>
+          <div className="p-8 text-center text-xs text-slate-400 dark:text-[#A1A1AA] space-y-1">
+            <FileText className="w-8 h-8 text-slate-300 dark:text-[#52525B] mx-auto" />
+            <p className="font-bold text-slate-700 dark:text-white">No ledger entries match this filter</p>
             <p className="text-[11px]">When orders are paid or confirmed, immutable records appear here.</p>
           </div>
         )}
       </div>
 
-      {/* WITHDRAW MODAL (Flutterwave Transfers API, ₦1,000 min, OTP, 24-hr cooling) */}
+      {/* WITHDRAW MODAL */}
       {isWithdrawModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 space-y-5 shadow-2xl relative my-6 border-2 border-[#111111]">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-[#15161C] rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-5 sm:p-7 space-y-5 shadow-2xl relative sm:my-6 border border-slate-200 dark:border-[#27272A] max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#27272A] pb-3">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-[#FF6B00] flex items-center justify-center text-[#111111]">
+                <div className="w-8 h-8 rounded-xl bg-[#FF6B00] flex items-center justify-center text-white">
                   <ArrowUpRight className="w-4 h-4 stroke-[3]" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-slate-900">
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
                     Withdraw to Nigerian Bank
                   </h3>
-                  <span className="text-[10px] text-slate-500">Paystack Bank Transfers</span>
+                  <span className="text-[10px] text-slate-500 dark:text-[#A1A1AA]">Paystack Bank Transfers</span>
                 </div>
               </div>
               <button
                 onClick={() => setIsWithdrawModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 p-1"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100 dark:hover:bg-[#1E2028]"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleWithdrawSubmit} className="space-y-4 text-xs">
-              {/* Amount (Rule 4: Minimum ₦1,000) */}
               <div>
-                <label className="font-bold text-slate-800 block mb-1">
+                <label className="font-bold text-slate-800 dark:text-white block mb-1">
                   Withdrawal Amount (₦) *
                 </label>
                 <div className="relative">
@@ -650,12 +649,12 @@ export const SellerWalletView: React.FC = () => {
                     required
                     value={withdrawAmount}
                     onChange={e => setWithdrawAmount(Number(e.target.value))}
-                    className="w-full h-11 pl-9 pr-3 rounded-xl border-2 border-slate-200 text-sm font-bold font-mono-numbers text-slate-900 focus:outline-none focus:border-[#FF6B00]"
+                    className="w-full h-11 pl-9 pr-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-sm font-bold font-mono-numbers text-slate-900 dark:text-white focus:outline-none focus:border-[#FF6B00]"
                   />
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-[#A1A1AA] mt-1">
                   <span>Available: {formatNaira(currentWallet.availableBalance)}</span>
-                  <span className="text-slate-700 font-bold">
+                  <span className="text-slate-700 dark:text-[#D4D4D8] font-bold">
                     Min: ₦1,000 · Cap: {formatNaira(dailyWithdrawalCap)}/day · ₦0 Fee
                   </span>
                 </div>
@@ -663,14 +662,14 @@ export const SellerWalletView: React.FC = () => {
 
               {/* Select Payout Destination */}
               <div>
-                <label className="font-bold text-slate-800 block mb-1">
+                <label className="font-bold text-slate-800 dark:text-white block mb-1">
                   Select Payout Account *
                 </label>
                 {currentWallet.payoutAccounts.length > 0 ? (
                   <select
                     value={selectedAccountId}
                     onChange={e => setSelectedAccountId(e.target.value)}
-                    className="w-full h-11 px-3 rounded-xl border-2 border-slate-200 bg-white text-xs font-bold text-slate-900"
+                    className="w-full h-11 px-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-bold text-slate-900 dark:text-white"
                   >
                     {currentWallet.payoutAccounts.map(acc => {
                       const cooled = isPayoutAccountCooled(acc);
@@ -688,7 +687,7 @@ export const SellerWalletView: React.FC = () => {
                       setIsWithdrawModalOpen(false);
                       setIsAddAccountModalOpen(true);
                     }}
-                    className="w-full p-3 border-2 border-dashed border-[#FF6B00] rounded-xl text-center text-[#111111] font-bold hover:bg-[#FF6B00]/10"
+                    className="w-full p-3 border-2 border-dashed border-[#FF6B00] rounded-2xl text-center text-[#111111] dark:text-white font-bold hover:bg-[#FF6B00]/10"
                   >
                     + Add Verified Bank Account First
                   </button>
@@ -697,8 +696,8 @@ export const SellerWalletView: React.FC = () => {
 
               {/* Under-18 Guardian Approval Warning */}
               {isSelectedAccountAdminPending && (
-                <div className="p-3 bg-amber-50 rounded-xl border border-amber-300 text-amber-900 text-[11px] flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/30 rounded-2xl border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <span>
                     <strong>Pending One-Time Admin Guardian Approval: </strong>
                     Under-18 seller guardian payout accounts must be approved once by a Shop It Admin before withdrawals open.
@@ -708,8 +707,8 @@ export const SellerWalletView: React.FC = () => {
 
               {/* Cooling Period Warning */}
               {selectedAccount && !isSelectedAccountCooled.isCooled && (
-                <div className="p-3 bg-amber-50 rounded-xl border border-amber-300 text-amber-900 text-[11px] flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/30 rounded-2xl border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <span>
                     <strong>24-Hour Cooling Period: </strong>
                     This account was linked recently and cannot receive payouts until {isSelectedAccountCooled.hoursRemaining} hour(s) have passed.
@@ -717,10 +716,10 @@ export const SellerWalletView: React.FC = () => {
                 </div>
               )}
 
-              {/* Rule 4: Send an Email OTP before every withdrawal */}
-              <div className="p-3 bg-slate-50 rounded-xl border-2 border-slate-200 space-y-2">
+              {/* Email OTP before every withdrawal */}
+              <div className="p-3 bg-slate-50 dark:bg-[#1E2028] rounded-2xl border border-slate-200 dark:border-[#27272A] space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-[#FF6B00]" />
                     <span>Security Email OTP *</span>
                   </span>
@@ -748,55 +747,55 @@ export const SellerWalletView: React.FC = () => {
                     value={withdrawalOtp}
                     onChange={e => setWithdrawalOtp(e.target.value.replace(/\D/g, ''))}
                     placeholder="••••••"
-                    className="flex-1 h-10 px-3 tracking-widest text-center text-base font-black font-mono-numbers rounded-lg border-2 border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#FF6B00]"
+                    className="flex-1 h-10 px-3 tracking-widest text-center text-base font-black font-mono-numbers rounded-xl border border-slate-300 dark:border-[#27272A] bg-white dark:bg-[#15161C] text-slate-900 dark:text-white focus:outline-none focus:border-[#FF6B00]"
                   />
                   {!otpSent && (
                     <button
                       type="button"
                       onClick={handleSendOtpClick}
-                      className="px-3 h-10 bg-[#111111] text-[#9FE870] font-black rounded-lg text-xs border border-[#111111]"
+                      className="px-3.5 h-10 bg-[#111111] text-[#9FE870] font-black rounded-full text-xs shrink-0"
                     >
                       Request Code
                     </button>
                   )}
                 </div>
-                <span className="text-[10px] text-slate-500 block text-center">
-                  Rule 4: Security OTP sent to your registered email ({currentUser?.email || 'your registered email'}). Valid for 10 mins (3 attempts max).
+                <span className="text-[10px] text-slate-500 dark:text-[#A1A1AA] block text-center">
+                  Security OTP sent to your registered email ({currentUser?.email || 'your registered email'}). Valid for 10 mins.
                 </span>
               </div>
 
               {/* Fee and Payout Summary */}
-              <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 space-y-1">
+              <div className="pt-2 border-t border-slate-100 dark:border-[#27272A] text-xs text-slate-600 dark:text-[#A1A1AA] space-y-1">
                 <div className="flex justify-between">
                   <span>Transfer Amount</span>
-                  <span className="font-mono-numbers font-medium text-slate-900">{formatNaira(withdrawAmount)}</span>
+                  <span className="font-mono-numbers font-medium text-slate-900 dark:text-white">{formatNaira(withdrawAmount)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Transfer Network Fee</span>
-                  <span className="font-mono-numbers font-medium text-emerald-800">
+                  <span className="font-mono-numbers font-medium text-emerald-800 dark:text-[#9FE870]">
                     ₦0 (Covered by Shop It)
                   </span>
                 </div>
-                <div className="flex justify-between font-bold text-slate-900 pt-1 border-t border-slate-100">
+                <div className="flex justify-between font-bold text-slate-900 dark:text-white pt-1 border-t border-slate-100 dark:border-[#27272A]">
                   <span>Total Deducted from Available Balance</span>
                   <span className="font-mono-numbers text-sm">{formatNaira(totalDeducted)}</span>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsWithdrawModalOpen(false)}
-                  className="px-4 py-2 font-bold text-slate-600 hover:text-slate-900"
+                  className="px-5 py-2.5 font-bold text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white rounded-full"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isWithdrawing || !isSelectedAccountCooled.isCooled || isSelectedAccountAdminPending}
-                  className="px-6 py-2.5 bg-[#FF6B00] hover:bg-[#ff7a1a] disabled:bg-stone-300 disabled:text-stone-500 text-[#111111] font-black rounded-xl border-2 border-[#111111] shadow-[0_3px_0_#111111] active:translate-y-0.5 transition-all flex items-center gap-2 text-xs"
+                  className="px-6 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-black rounded-full shadow-md active:scale-[0.99] transition-all flex items-center justify-center gap-2 text-xs min-h-[44px]"
                 >
-                  <span className="w-2 h-2 rounded-full bg-[#9FE870] border border-[#111111]" />
+                  <span className="w-2 h-2 rounded-full bg-[#9FE870]" />
                   <span>{isWithdrawing ? 'Dispatching Bank Transfer...' : `Authorize & Withdraw ${formatNaira(withdrawAmount)}`}</span>
                 </button>
               </div>
@@ -808,22 +807,22 @@ export const SellerWalletView: React.FC = () => {
       {/* ADD PAYOUT ACCOUNT MODAL */}
       {isAddAccountModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-5 sm:p-7 space-y-5 shadow-2xl relative sm:my-6 border border-slate-200 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="bg-white dark:bg-[#15161C] rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-5 sm:p-7 space-y-5 shadow-2xl relative sm:my-6 border border-slate-200 dark:border-[#27272A] max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#27272A] pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-[#111111] flex items-center justify-center text-[#9FE870]">
                   <Building2 className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-slate-900">
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
                     Link Payout Account
                   </h3>
-                  <span className="text-[10px] text-slate-500">Nigerian Bank Account Verification</span>
+                  <span className="text-[10px] text-slate-500 dark:text-[#A1A1AA]">Nigerian Bank Account Verification</span>
                 </div>
               </div>
               <button
                 onClick={() => setIsAddAccountModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100 dark:hover:bg-[#1E2028]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -831,20 +830,20 @@ export const SellerWalletView: React.FC = () => {
 
             <form onSubmit={handleAddAccountSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="font-bold text-slate-800 block mb-1">Select Supported Nigerian Bank *</label>
+                <label className="font-bold text-slate-800 dark:text-white block mb-1">Select Supported Nigerian Bank *</label>
                 {loadingBanks ? (
-                  <div className="h-11 px-3 rounded-2xl border border-slate-200 bg-slate-50 flex items-center text-slate-500 font-semibold">
+                  <div className="h-11 px-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#1E2028] flex items-center text-slate-500 dark:text-[#A1A1AA] font-semibold">
                     Loading supported Nigerian banks...
                   </div>
                 ) : banksError || supportedBanks.length === 0 ? (
-                  <div className="p-3 rounded-2xl border border-amber-300 bg-amber-50 text-amber-900 font-medium">
+                  <div className="p-3 rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 font-medium">
                     {banksError || 'Unable to load supported banks right now. Please check payment server configuration.'}
                   </div>
                 ) : (
                   <select
                     value={selectedBankCode}
                     onChange={e => setSelectedBankCode(e.target.value)}
-                    className="w-full h-11 px-3 rounded-xl border-2 border-slate-200 bg-white text-xs font-bold text-slate-900"
+                    className="w-full h-11 px-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-bold text-slate-900 dark:text-white"
                   >
                     {supportedBanks.map(b => (
                       <option key={`${b.code}-${b.name}`} value={b.code}>
@@ -856,7 +855,7 @@ export const SellerWalletView: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-bold text-slate-800 block mb-1">
+                <label className="font-bold text-slate-800 dark:text-white block mb-1">
                   10-Digit Account Number *
                 </label>
                 <input
@@ -866,13 +865,13 @@ export const SellerWalletView: React.FC = () => {
                   value={accountNumber}
                   onChange={e => setAccountNumber(e.target.value.replace(/\D/g, ''))}
                   placeholder="e.g. 0123456789"
-                  className="w-full h-11 px-3.5 rounded-xl border-2 border-slate-200 text-sm font-bold font-mono-numbers text-slate-900 focus:outline-none focus:border-[#FF6B00]"
+                  className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-sm font-bold font-mono-numbers text-slate-900 dark:text-white focus:outline-none focus:border-[#FF6B00]"
                 />
               </div>
 
-              {/* Account Holder Name resolved live via Flutterwave */}
+              {/* Account Holder Name resolved live */}
               <div>
-                <label className="font-bold text-slate-800 block mb-1">
+                <label className="font-bold text-slate-800 dark:text-white block mb-1">
                   Verified Account Holder Name *
                 </label>
                 <input
@@ -881,14 +880,14 @@ export const SellerWalletView: React.FC = () => {
                   required
                   value={resolvingAccount ? 'VERIFYING BANK ACCOUNT...' : accountName}
                   placeholder="Enter 10-digit account number to auto-verify"
-                  className="w-full h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900 uppercase focus:outline-none"
+                  className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#1E2028] text-xs font-black text-slate-900 dark:text-white uppercase focus:outline-none"
                 />
                 {resolveError && (
-                  <span className="text-[11px] text-rose-600 font-bold mt-1 block">
+                  <span className="text-[11px] text-rose-600 dark:text-rose-400 font-bold mt-1 block">
                     {resolveError}
                   </span>
                 )}
-                <span className="text-[11px] text-slate-600 mt-1 block">
+                <span className="text-[11px] text-slate-600 dark:text-[#A1A1AA] mt-1 block">
                   {isMinorSeller ? (
                     <>
                       Under-18 rule: Must belong to &amp; match verified guardian ID:{' '}
@@ -903,9 +902,9 @@ export const SellerWalletView: React.FC = () => {
               </div>
 
               {/* Email Authorization OTP to add/change payout account */}
-              <div className="p-3 bg-slate-50 rounded-xl border-2 border-slate-200 space-y-2">
+              <div className="p-3 bg-slate-50 dark:bg-[#1E2028] rounded-2xl border border-slate-200 dark:border-[#27272A] space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-[#FF6B00]" />
                     <span>Email Authorization Code *</span>
                   </span>
@@ -933,44 +932,44 @@ export const SellerWalletView: React.FC = () => {
                     value={accountOtp}
                     onChange={e => setAccountOtp(e.target.value.replace(/\D/g, ''))}
                     placeholder="••••••"
-                    className="flex-1 h-10 px-3 tracking-widest text-center text-base font-black font-mono-numbers rounded-lg border-2 border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#FF6B00]"
+                    className="flex-1 h-10 px-3 tracking-widest text-center text-base font-black font-mono-numbers rounded-xl border border-slate-300 dark:border-[#27272A] bg-white dark:bg-[#15161C] text-slate-900 dark:text-white focus:outline-none focus:border-[#FF6B00]"
                   />
                   {!accountOtpSent && (
                     <button
                       type="button"
                       onClick={handleSendAccountOtpClick}
-                      className="px-3 h-10 bg-[#111111] text-[#9FE870] font-black rounded-lg text-xs border border-[#111111]"
+                      className="px-3.5 h-10 bg-[#111111] text-[#9FE870] font-black rounded-full text-xs shrink-0"
                     >
                       Send Code
                     </button>
                   )}
                 </div>
-                <span className="text-[10px] text-slate-500 block text-center">
-                  Security authorization code sent to your registered email ({currentUser?.email || 'your registered email'}). Valid for 10 mins (3 attempts max).
+                <span className="text-[10px] text-slate-500 dark:text-[#A1A1AA] block text-center">
+                  Security authorization code sent to your registered email ({currentUser?.email || 'your registered email'}). Valid for 10 mins.
                 </span>
               </div>
 
               {/* 24-Hour Cooling Period Notice */}
-              <div className="p-3 bg-amber-50 rounded-xl border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/30 rounded-2xl border border-amber-300 dark:border-amber-700 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span>
                   <strong>24-Hour Security Cooling Period: </strong>
                   Newly added accounts wait 24 hours before withdrawals can be initiated, preventing unauthorized drain in case of compromised credentials.
                 </span>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsAddAccountModalOpen(false)}
-                  className="px-4 py-2 font-bold text-slate-600 hover:text-slate-900"
+                  className="px-5 py-2.5 font-bold text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white rounded-full"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={supportedBanks.length === 0 || resolvingAccount || !accountName}
-                  className="px-5 py-2.5 bg-[#FF6B00] hover:bg-[#ff7a1a] disabled:bg-stone-300 disabled:text-stone-500 text-[#111111] font-black rounded-xl border-2 border-[#111111] shadow-[0_3px_0_#111111] active:translate-y-0.5 transition-all text-xs"
+                  className="px-5 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-black rounded-full shadow-md active:scale-[0.99] transition-all text-xs min-h-[44px]"
                 >
                   Verify &amp; Link Account
                 </button>

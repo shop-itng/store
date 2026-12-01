@@ -64,6 +64,8 @@ export const OrdersView: React.FC = () => {
   } | null>(null);
   const [paymentVerifyError, setPaymentVerifyError] = useState<string | null>(null);
 
+  const verifiedRefHandled = React.useRef<string | null>(null);
+
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const urlParams = new URLSearchParams(window.location.search);
@@ -73,9 +75,9 @@ export const OrdersView: React.FC = () => {
       urlParams.get('ref') ||
       urlParams.get('reference');
     const transactionId = urlParams.get('transaction_id');
-    const trackId = urlParams.get('track') || urlParams.get('trackOrder');
 
-    if (ref) {
+    if (ref && verifiedRefHandled.current !== ref) {
+      verifiedRefHandled.current = ref;
       const token = safeStorageGet('shopit_session_token');
       const query = transactionId ? `?transaction_id=${encodeURIComponent(transactionId)}` : '';
       fetch(`/api/payments/verify/${encodeURIComponent(ref)}${query}`, {
@@ -104,7 +106,12 @@ export const OrdersView: React.FC = () => {
           setPaymentVerifyError('Could not verify payment return reference right now. Please refresh your orders.');
         });
     }
+  }, [notify, refreshOrders]);
 
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || orders.length === 0) return;
+    const urlParams = new URLSearchParams(window.location.search);
+    const trackId = urlParams.get('track') || urlParams.get('trackOrder');
     if (trackId) {
       const match = orders.find(o => o.id === trackId || o.id === `ORD-${trackId}`);
       if (match) {
@@ -183,7 +190,7 @@ export const OrdersView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 space-y-6 min-w-0">
+    <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 pb-24 md:pb-10 space-y-6 min-w-0">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -402,21 +409,21 @@ export const OrdersView: React.FC = () => {
 
                 {/* Packed Proof Photo (Seller uploaded before dispatch!) */}
                 {order.packedPhotoUrl && (
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-3 text-xs">
-                    <div className="w-12 h-12 rounded-lg bg-slate-200 overflow-hidden shrink-0 border border-slate-300">
+                  <div className="p-3 bg-slate-50 dark:bg-[#1E2028] border border-slate-200 dark:border-[#27272A] rounded-2xl flex items-center gap-3 text-xs">
+                    <div className="w-12 h-12 rounded-xl bg-slate-200 dark:bg-[#27272A] overflow-hidden shrink-0 border border-slate-300 dark:border-[#3F3F46]">
                       <img
                         src={order.packedPhotoUrl}
                         alt="Proof of packing"
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover object-center"
                       />
                     </div>
-                    <div>
-                      <span className="font-bold text-slate-900 flex items-center gap-1">
-                        <Camera className="w-3.5 h-3.5 text-slate-600" />
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                        <Camera className="w-3.5 h-3.5 text-slate-600 dark:text-[#A1A1AA] shrink-0" />
                         <span>Seller Packaging Verification</span>
                       </span>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-slate-500 dark:text-[#A1A1AA]">
                         Uploaded by seller prior to dispatch as proof of complete order.
                       </p>
                     </div>
@@ -425,7 +432,7 @@ export const OrdersView: React.FC = () => {
 
                 {/* Disputed Notice (if applicable) */}
                 {order.status === 'disputed' && (
-                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-xs text-rose-950">
+                  <div className="p-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 rounded-2xl flex items-start gap-2 text-xs text-rose-950 dark:text-rose-200">
                     <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <div>
                       <strong>Dispute Under Review: </strong>
@@ -440,39 +447,39 @@ export const OrdersView: React.FC = () => {
                 {/* Order Items */}
                 <div className="space-y-3 pt-2">
                   {order.items.map((item, idx) => (
-                    <div key={idx} className="flex gap-3 text-xs">
-                      <div className="w-16 h-16 rounded-xl bg-slate-100 overflow-hidden shrink-0 border border-slate-200">
+                    <div key={idx} className="flex gap-3 text-xs items-center">
+                      <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-[#1E2028] overflow-hidden shrink-0 border border-slate-200 dark:border-[#27272A]">
                         <img
                           src={item.image}
                           alt={item.title}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover object-center"
                         />
                       </div>
                       <div className="flex-1 min-w-0">
                         <h4
                           onClick={() => openProduct(item.productId)}
-                          className="font-bold text-slate-900 hover:underline cursor-pointer truncate"
+                          className="font-bold text-slate-900 dark:text-white hover:underline cursor-pointer truncate"
                         >
                           {item.title}
                         </h4>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-[#A1A1AA] mt-0.5 truncate">
                           Shop:{' '}
                           <span
                             onClick={() => openProfile(item.sellerId)}
-                            className="font-medium text-slate-700 hover:underline cursor-pointer"
+                            className="font-medium text-slate-700 dark:text-neutral-200 hover:underline cursor-pointer"
                           >
                             {item.sellerShopName}
                           </span>{' '}
-                          · {item.deliveryMethod === 'pickup' ? 'Pickup' : 'Hostel delivery'}
+                          · {item.deliveryMethod === 'pickup' ? 'Pickup' : 'Buyer arranged'}
                         </div>
                         {(item.selectedColor || item.customNameText) && (
-                          <div className="text-[11px] text-emerald-800 font-medium mt-0.5">
+                          <div className="text-[11px] text-emerald-800 dark:text-[#9FE870] font-medium mt-0.5">
                             {item.selectedColor && `Color: ${item.selectedColor} `}
                             {item.customNameText && `· Name: "${item.customNameText}"`}
                           </div>
                         )}
-                        <div className="text-xs font-mono-numbers font-bold text-slate-800 mt-1">
+                        <div className="text-xs font-mono-numbers font-bold text-slate-800 dark:text-white mt-1 tabular-nums">
                           {item.quantity} × {formatNaira(item.displayPrice)}
                         </div>
                       </div>
@@ -481,26 +488,26 @@ export const OrdersView: React.FC = () => {
                 </div>
 
                 {/* Delivery details and Receipt Summary */}
-                <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row justify-between gap-2 text-xs text-slate-500">
-                  <div>
+                <div className="pt-3 border-t border-slate-100 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500 dark:text-[#A1A1AA]">
+                  <div className="min-w-0">
                     <span>Delivery Location: </span>
-                    <strong className="text-slate-800">{order.deliveryArea}</strong>
+                    <strong className="text-slate-800 dark:text-white break-words">{order.deliveryArea}</strong>
                   </div>
-                  <div className="text-right">
+                  <div className="sm:text-right shrink-0">
                     <span>{paymentsEnabled ? 'Total Paid: ' : 'Order Total: '}</span>
-                    <strong className="text-base text-slate-900 font-mono-numbers">
+                    <strong className="text-base text-slate-900 dark:text-white font-mono-numbers tabular-nums">
                       {formatNaira(order.grandTotal)}
                     </strong>
                   </div>
                 </div>
 
                 {/* Action Buttons: Confirm Received, Cancel, Dispute, Review */}
-                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                <div className="pt-3 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-start sm:justify-end gap-2">
                   {/* Cancel Order (Allowed before seller packs) */}
                   {isCancellable && (
                     <button
                       onClick={() => cancelOrder(order.id)}
-                      className="px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-full transition-colors border border-rose-200 min-h-[38px]"
+                      className="px-3.5 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-full transition-colors border border-rose-200 dark:border-rose-800 min-h-[38px]"
                     >
                       Cancel Order
                     </button>
@@ -520,7 +527,7 @@ export const OrdersView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setSelectedReceiptOrder(order)}
-                    className="px-4 py-2 text-xs font-bold text-stone-900 bg-white hover:bg-stone-50 rounded-full transition-all border border-stone-200 shadow-2xs flex items-center gap-1.5 min-h-[38px]"
+                    className="px-4 py-2 text-xs font-bold text-stone-900 dark:text-white bg-white dark:bg-[#1E2028] hover:bg-stone-50 dark:hover:bg-[#27272A] rounded-full transition-all border border-stone-200 dark:border-[#27272A] shadow-2xs flex items-center gap-1.5 min-h-[38px]"
                   >
                     <FileText className="w-3.5 h-3.5 text-[#FF6B00]" />
                     <span>Order Receipt</span>
@@ -529,7 +536,7 @@ export const OrdersView: React.FC = () => {
                   {/* Chat with Seller */}
                   <button
                     onClick={() => openChat(undefined, { orderId: order.id, sellerId: order.items[0]?.sellerId })}
-                    className="px-4 py-2 text-xs font-bold text-[#111111] hover:bg-[#F4F4F5] rounded-full transition-all border border-[#E4E4E7] flex items-center gap-1.5 min-h-[38px]"
+                    className="px-4 py-2 text-xs font-bold text-[#111111] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028] rounded-full transition-all border border-[#E4E4E7] dark:border-[#27272A] flex items-center gap-1.5 min-h-[38px]"
                   >
                     <MessageSquare className="w-3.5 h-3.5 text-[#FF6B00]" />
                     <span>Chat Seller</span>
@@ -539,7 +546,7 @@ export const OrdersView: React.FC = () => {
                   {order.status !== 'cancelled' && order.status !== 'disputed' && (
                     <button
                       onClick={() => openReportProblemModal(order.id)}
-                      className="px-3.5 py-2 text-xs font-bold text-stone-600 hover:text-red-700 hover:bg-red-50 rounded-full transition-colors min-h-[38px]"
+                      className="px-3.5 py-2 text-xs font-bold text-stone-600 dark:text-[#A1A1AA] hover:text-red-700 hover:bg-red-50 dark:hover:bg-rose-950/30 rounded-full transition-colors min-h-[38px]"
                     >
                       Report Problem
                     </button>
@@ -568,8 +575,8 @@ export const OrdersView: React.FC = () => {
                   )}
 
                   {isCompleted && order.hasReview && (
-                    <span className="text-xs text-emerald-800 font-medium flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="text-xs text-emerald-800 dark:text-[#9FE870] font-medium flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
                       <span>Review Submitted</span>
                     </span>
                   )}
@@ -579,15 +586,15 @@ export const OrdersView: React.FC = () => {
           })}
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center max-w-md mx-auto space-y-4">
-          <Package className="w-12 h-12 text-slate-300 mx-auto" />
-          <h2 className="text-base font-bold text-slate-900">No orders found</h2>
-          <p className="text-xs text-slate-500">
-            You don't have any orders in this tab. Start browsing handmade waist beads and dorm fragrances!
+        <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] p-10 sm:p-12 text-center max-w-md mx-auto space-y-4">
+          <Package className="w-12 h-12 text-slate-300 dark:text-[#52525B] mx-auto" />
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">No orders found</h2>
+          <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
+            You don&apos;t have any orders in this tab. Start browsing handmade waist beads and dorm fragrances!
           </p>
           <button
             onClick={() => setActiveView('catalog')}
-            className="px-5 py-2.5 bg-slate-900 text-white text-xs font-bold rounded-xl hover:bg-slate-800 transition-colors"
+            className="px-5 py-2.5 btn-brand-dark text-xs"
           >
             Explore Marketplace
           </button>
@@ -596,19 +603,19 @@ export const OrdersView: React.FC = () => {
 
       {/* Dispute Modal */}
       {selectedDisputeOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Open Dispute on Order #{selectedDisputeOrder.id}
             </h3>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 dark:text-[#A1A1AA]">
               {paymentsEnabled
                 ? 'Held funds do not release while a dispute is open. Our moderation team will review details from both sides.'
                 : 'Our moderation team will review details from both sides.'}
             </p>
             <form onSubmit={handleDisputeSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">
+                <label className="font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
                   What is the issue with your item?
                 </label>
                 <textarea
@@ -617,7 +624,7 @@ export const OrdersView: React.FC = () => {
                   value={disputeReason}
                   onChange={e => setDisputeReason(e.target.value)}
                   placeholder="e.g. Scent oil bottle arrived leaked, or bead sizing is wrong..."
-                  className="w-full p-2.5 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
                 />
               </div>
 
@@ -625,13 +632,13 @@ export const OrdersView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSelectedDisputeOrder(null)}
-                  className="px-4 py-2 font-medium text-slate-600 hover:text-slate-900"
+                  className="px-4 py-2 font-medium text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-rose-600 text-white font-bold rounded-xl hover:bg-rose-700"
+                  className="px-4 py-2 bg-rose-600 text-white font-bold rounded-full hover:bg-rose-700"
                 >
                   Submit Dispute
                 </button>
@@ -643,17 +650,17 @@ export const OrdersView: React.FC = () => {
 
       {/* Review Modal (Strict rule: Reviews only for completed orders) */}
       {selectedReviewOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Rate Your Handmade Order
             </h3>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 dark:text-[#A1A1AA]">
               Your feedback is verified and helps other campus students discover authentic makers.
             </p>
             <form onSubmit={handleReviewSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">Rating</label>
+                <label className="font-semibold text-slate-700 dark:text-neutral-200 block mb-1">Rating</label>
                 <div className="flex items-center gap-2">
                   {[1, 2, 3, 4, 5].map(star => (
                     <button
@@ -666,20 +673,20 @@ export const OrdersView: React.FC = () => {
                         className={`w-6 h-6 ${
                           star <= reviewRating
                             ? 'text-amber-500 fill-amber-400'
-                            : 'text-slate-300'
+                            : 'text-slate-300 dark:text-neutral-600'
                         }`}
                       />
                     </button>
                   ))}
-                  <span className="text-sm font-bold font-mono-numbers text-slate-800 ml-2">
+                  <span className="text-sm font-bold font-mono-numbers text-slate-800 dark:text-white ml-2">
                     {reviewRating} of 5 stars
                   </span>
                 </div>
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">
-                  Comment on Craft Quality & Packaging
+                <label className="font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
+                  Comment on Craft Quality &amp; Packaging
                 </label>
                 <textarea
                   rows={3}
@@ -687,7 +694,7 @@ export const OrdersView: React.FC = () => {
                   value={reviewComment}
                   onChange={e => setReviewComment(e.target.value)}
                   placeholder="e.g. Beautiful waist beads! The string is strong and packaging was so cute."
-                  className="w-full p-2.5 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
               </div>
 
@@ -695,13 +702,13 @@ export const OrdersView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSelectedReviewOrder(null)}
-                  className="px-4 py-2 font-medium text-slate-600 hover:text-slate-900"
+                  className="px-4 py-2 font-medium text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800"
+                  className="px-5 py-2 btn-brand-primary font-bold"
                 >
                   Post Verified Review
                 </button>

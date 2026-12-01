@@ -315,7 +315,7 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
           shopName: currentSeller.shopName,
           ownerName: fullName.trim(),
           dateOfBirth,
-          campus: currentSeller.campus || 'UNILAG (Akoka)',
+          campus: currentSeller.campus || currentSeller.locationArea || currentSeller.location?.state || 'Nigeria',
           idType: idDocumentType,
           idNumber: data.maskedNin || `***-***-${nin.slice(-4)}`,
           fullNinLast4: nin.slice(-4),

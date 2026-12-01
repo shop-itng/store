@@ -311,24 +311,30 @@ router.get('/products', async (req, res) => {
       conditions.push(`p.seller_id = $${pIdx++}`);
       params.push(sellerId);
     }
-    if (campus && campus !== 'All Campuses') {
-      conditions.push(`p.seller_campus = $${pIdx++}`);
-      params.push(campus);
+    if (
+      campus &&
+      campus.toLowerCase() !== 'all campuses' &&
+      campus.toLowerCase() !== 'all locations' &&
+      campus.toLowerCase() !== 'all'
+    ) {
+      conditions.push(`(p.seller_campus ILIKE $${pIdx} OR p.location_area ILIKE $${pIdx} OR p.location_city ILIKE $${pIdx} OR p.location_state ILIKE $${pIdx})`);
+      params.push(`%${campus}%`);
+      pIdx++;
     }
     if (state && state !== 'all') {
-      conditions.push(`p.location_state = $${pIdx++}`);
+      conditions.push(`LOWER(COALESCE(p.location_state, '')) = LOWER($${pIdx++})`);
       params.push(state);
     }
     if (city && city !== 'all') {
-      conditions.push(`p.location_city = $${pIdx++}`);
+      conditions.push(`LOWER(COALESCE(p.location_city, '')) = LOWER($${pIdx++})`);
       params.push(city);
     }
     if (area && area !== 'all') {
-      conditions.push(`p.location_area = $${pIdx++}`);
-      params.push(area);
+      conditions.push(`p.location_area ILIKE $${pIdx++}`);
+      params.push(`%${area}%`);
     }
     if (search) {
-      conditions.push(`(p.title ILIKE $${pIdx} OR p.description ILIKE $${pIdx} OR p.seller_shop_name ILIKE $${pIdx})`);
+      conditions.push(`(p.title ILIKE $${pIdx} OR p.description ILIKE $${pIdx} OR p.seller_shop_name ILIKE $${pIdx} OR p.seller_campus ILIKE $${pIdx} OR p.location_area ILIKE $${pIdx} OR p.location_city ILIKE $${pIdx} OR p.location_state ILIKE $${pIdx})`);
       params.push(`%${search}%`);
       pIdx++;
     }
@@ -374,13 +380,13 @@ router.get('/products', async (req, res) => {
       sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || row.seller_shop_name || 'Artisan'),
       sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || undefined,
       sellerProfileSlug: row.u_profile_slug || undefined,
-      sellerCampus: row.seller_campus || 'Lagos Mainland',
+      sellerCampus: row.seller_campus || '',
       location: {
         state: row.location_state || 'Lagos',
-        city: row.location_city || 'Lagos Mainland',
-        area: row.location_area || 'Yaba',
+        city: row.location_city || row.location_state || '',
+        area: row.location_area || '',
       },
-      locationArea: row.location_area || 'Yaba',
+      locationArea: row.location_area || '',
       sellerBadges: row.seller_badges || [],
       title: row.title,
       description: row.description || '',
@@ -399,7 +405,7 @@ router.get('/products', async (req, res) => {
       reviews: (Array.isArray(row.reviews) ? row.reviews : []).map((rv: any) => mapReviewWithUsers(rv, reviewerMap)),
       delivery: {
         allowsPickup: true,
-        pickupLocation: `${row.location_area || 'Hub'} Campus Pickup Spot`,
+        pickupLocation: `${row.location_area || row.seller_campus || 'Nigeria'} Pickup`,
         pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
         allowsLocalDelivery: true,
         localDeliveryFee:
@@ -453,13 +459,13 @@ router.get('/products/mine', requireAuth, async (req: AuthenticatedRequest, res:
       sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || 'Artisan'),
       sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || undefined,
       sellerProfileSlug: row.u_profile_slug || undefined,
-      sellerCampus: row.seller_campus || 'Lagos Mainland',
+      sellerCampus: row.seller_campus || '',
       location: {
         state: row.location_state || 'Lagos',
-        city: row.location_city || 'Lagos Mainland',
-        area: row.location_area || 'Yaba',
+        city: row.location_city || row.location_state || '',
+        area: row.location_area || '',
       },
-      locationArea: row.location_area || 'Yaba',
+      locationArea: row.location_area || '',
       sellerBadges: row.seller_badges || [],
       title: row.title,
       description: row.description || '',
@@ -478,7 +484,7 @@ router.get('/products/mine', requireAuth, async (req: AuthenticatedRequest, res:
       reviews: Array.isArray(row.reviews) ? row.reviews : [],
       delivery: {
         allowsPickup: true,
-        pickupLocation: `${row.location_area || 'Hub'} Campus Pickup Spot`,
+        pickupLocation: `${row.location_area || row.seller_campus || 'Nigeria'} Pickup`,
         pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
         allowsLocalDelivery: true,
         localDeliveryFee:
@@ -531,13 +537,13 @@ router.get('/products/:id', async (req, res) => {
         sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || row.seller_shop_name || 'Artisan'),
         sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || undefined,
         sellerProfileSlug: row.u_profile_slug || undefined,
-        sellerCampus: row.seller_campus,
+        sellerCampus: row.seller_campus || '',
         location: {
-          state: row.location_state,
-          city: row.location_city,
-          area: row.location_area,
+          state: row.location_state || 'Lagos',
+          city: row.location_city || row.location_state || '',
+          area: row.location_area || '',
         },
-        locationArea: row.location_area,
+        locationArea: row.location_area || '',
         sellerBadges: row.seller_badges || [],
         title: row.title,
         description: row.description,
@@ -556,7 +562,7 @@ router.get('/products/:id', async (req, res) => {
         reviews: rawReviews.map((rv: any) => mapReviewWithUsers(rv, reviewerMap)),
         delivery: {
           allowsPickup: true,
-          pickupLocation: `${row.location_area || 'Hub'} Campus Pickup Spot`,
+          pickupLocation: `${row.location_area || row.seller_campus || 'Nigeria'} Pickup`,
           pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
           allowsLocalDelivery: true,
           localDeliveryFee:
@@ -653,7 +659,7 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
           user.email,
           false,
           'not_started',
-          req.body.sellerCampus || 'Lagos Mainland',
+          req.body.sellerCampus !== undefined ? String(req.body.sellerCampus).trim() : '',
         ]
       );
       seller = {
@@ -669,7 +675,10 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
     }
 
     const shopName = seller?.shop_name || req.body.sellerShopName || `${user.name}'s Shop`;
-    const campus = seller?.campus || req.body.sellerCampus || 'Lagos Mainland';
+    const campus =
+      req.body.sellerCampus !== undefined
+        ? String(req.body.sellerCampus).trim()
+        : (seller?.campus || '');
     const isVerified = Boolean(seller?.is_verified_seller || seller?.verification_status === 'verified');
 
     const badges: string[] = Array.isArray(req.body.sellerBadges)
@@ -727,9 +736,9 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
         JSON.stringify(customizationObj),
         pickupFeeKobo,
         localDeliveryFeeKobo,
-        location?.state || 'Lagos',
-        location?.city || 'Lagos Mainland',
-        location?.area || 'Yaba',
+        String(location?.state || seller?.location_state || 'Lagos').trim(),
+        String(location?.city || seller?.location_city || location?.state || seller?.location_state || 'Lagos').trim(),
+        String(req.body.locationArea || location?.area || seller?.location_area || campus || '').trim(),
         JSON.stringify(badges),
         parsedStock <= 0,
         isPaused,
@@ -854,12 +863,27 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
         ? JSON.stringify(sanitizeProductCustomization(updates.customization))
         : JSON.stringify(parseJsonCol(row.customization, {}));
 
+    const nextSellerCampus =
+      updates.sellerCampus !== undefined ? String(updates.sellerCampus).trim() : (row.seller_campus ?? '');
+    const nextLocState =
+      updates.location?.state !== undefined ? String(updates.location.state).trim() : (row.location_state || 'Lagos');
+    const nextLocCity =
+      updates.location?.city !== undefined
+        ? String(updates.location.city).trim()
+        : (updates.location?.state !== undefined ? nextLocState : (row.location_city || nextLocState));
+    const nextLocArea =
+      updates.locationArea !== undefined
+        ? String(updates.locationArea).trim()
+        : (updates.location?.area !== undefined ? String(updates.location.area).trim() : (row.location_area ?? ''));
+
     await dbQuery(
       `UPDATE shopit_products
        SET title = $1, description = $2, category = $3, seller_price_kobo = $4, service_fee_kobo = $5, display_price_kobo = $6,
            compare_at_price_kobo = $7, stock = $8, is_sold_out = $9, images = $10, customization = $11, is_paused = $12, is_draft = $13,
-           delivery_pickup_fee_kobo = $14, delivery_local_fee_kobo = $15, updated_at = NOW()
-       WHERE id = $16`,
+           delivery_pickup_fee_kobo = $14, delivery_local_fee_kobo = $15,
+           seller_campus = $16, location_state = $17, location_city = $18, location_area = $19,
+           updated_at = NOW()
+       WHERE id = $20`,
       [
         title,
         description,
@@ -876,6 +900,10 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
         isDraft,
         deliveryPickupFeeKobo,
         deliveryLocalFeeKobo,
+        nextSellerCampus,
+        nextLocState,
+        nextLocCity,
+        nextLocArea,
         id,
       ]
     );
@@ -1117,13 +1145,13 @@ router.get('/sellers', async (_req, res) => {
       bannerUrl: row.banner_url || row.u_cover_url || undefined,
       avatarUrl: row.logo_url || row.u_avatar_url || undefined,
       bio: row.bio || '',
-      campus: row.campus || 'Lagos Mainland',
+      campus: row.campus || '',
       location: {
         state: row.location_state || 'Lagos',
-        city: row.location_city || 'Lagos Mainland',
-        area: row.location_area || 'Yaba',
+        city: row.location_city || row.location_state || '',
+        area: row.location_area || '',
       },
-      locationArea: row.location_area || 'Yaba',
+      locationArea: row.location_area || '',
       isVerifiedSeller: Boolean(row.is_verified_seller),
       verificationStatus: row.verification_status || 'not_started',
       verifiedAt: row.verified_at,
@@ -1176,13 +1204,13 @@ router.get('/sellers/:id', async (req, res) => {
         logoUrl: row.logo_url || row.u_avatar_url || undefined,
         bannerUrl: row.banner_url || row.u_cover_url || undefined,
         bio: row.bio || '',
-        campus: row.campus || 'Lagos Mainland',
+        campus: row.campus || '',
         location: {
           state: row.location_state || 'Lagos',
-          city: row.location_city || 'Lagos Mainland',
-          area: row.location_area || 'Yaba',
+          city: row.location_city || row.location_state || '',
+          area: row.location_area || '',
         },
-        locationArea: row.location_area || 'Yaba',
+        locationArea: row.location_area || '',
         isVerifiedSeller: Boolean(row.is_verified_seller),
         verificationStatus: row.verification_status || 'not_started',
         verifiedAt: row.verified_at,
@@ -1273,8 +1301,10 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
       return res.status(404).json({ status: false, message: 'User account not found.' });
     }
     const uRow = userRes.rows[0];
-    const resolvedArea = locationArea || location?.area || 'Yaba';
-    const resolvedCampus = campus || 'UNILAG (Akoka)';
+    const resolvedState = String(location?.state || uRow.location_state || 'Lagos').trim();
+    const resolvedCity = String(location?.city || resolvedState || 'Lagos').trim();
+    const resolvedCampus = campus !== undefined ? String(campus).trim() : (uRow.campus || '');
+    const resolvedArea = String(locationArea || location?.area || resolvedCampus || uRow.location_area || '').trim();
     const resolvedBio = String(bio || '').trim().slice(0, 1000);
     const bc = containsForbiddenContactInfo(resolvedBio);
     if (bc.blocked) {
@@ -1305,8 +1335,8 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           cleanShopName,
           resolvedBio,
           resolvedCampus,
-          location?.state || sRow.location_state || 'Lagos',
-          location?.city || sRow.location_city || 'Lagos Mainland',
+          resolvedState || sRow.location_state || 'Lagos',
+          resolvedCity || sRow.location_city || resolvedState || 'Lagos',
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
@@ -1330,8 +1360,8 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           uRow.email,
           resolvedBio,
           resolvedCampus,
-          location?.state || 'Lagos',
-          location?.city || 'Lagos Mainland',
+          resolvedState,
+          resolvedCity,
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
@@ -1340,9 +1370,16 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
       );
     }
 
-    if (uRow.role === 'buyer') {
-      await dbQuery('UPDATE shopit_users SET role = $1, updated_at = NOW() WHERE id = $2', ['seller', authUser.userId]);
-    }
+    await dbQuery(
+      `UPDATE shopit_users
+       SET role = CASE WHEN role = 'buyer' THEN 'seller' ELSE role END,
+           location_state = $1,
+           campus = $2,
+           location_area = $3,
+           updated_at = NOW()
+       WHERE id = $4`,
+      [resolvedState, resolvedCampus, resolvedArea, authUser.userId]
+    );
 
     await dbQuery(
       `INSERT INTO shopit_wallets (seller_id, pending_balance_kobo, available_balance_kobo, total_withdrawn_kobo, created_at, updated_at)
@@ -1399,8 +1436,9 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           shopName: cleanShopName,
           ownerName: displayName,
           bio: resolvedBio,
+          locationState: resolvedState,
           campus: resolvedCampus,
-          location: location || { state: 'Lagos', city: 'Lagos Mainland', area: resolvedArea },
+          location: location || { state: resolvedState, city: resolvedCity, area: resolvedArea },
           locationArea: resolvedArea,
           isVerifiedSeller,
           verificationStatus,

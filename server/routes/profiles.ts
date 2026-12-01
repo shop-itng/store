@@ -123,13 +123,13 @@ function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: s
     sellerDisplayName: sellerDisplayName || row.seller_shop_name || 'Artisan',
     sellerAvatarUrl: sellerAvatarUrl || undefined,
     sellerProfileSlug: sellerProfileSlug || undefined,
-    sellerCampus: row.seller_campus || 'Lagos Mainland',
+    sellerCampus: row.seller_campus || '',
     location: {
       state: row.location_state || 'Lagos',
-      city: row.location_city || 'Lagos Mainland',
-      area: row.location_area || 'Yaba',
+      city: row.location_city || row.location_state || '',
+      area: row.location_area || '',
     },
-    locationArea: row.location_area || 'Yaba',
+    locationArea: row.location_area || '',
     sellerBadges: Array.isArray(row.seller_badges) ? row.seller_badges : parseJsonSafe(row.seller_badges, []),
     title: row.title,
     description: row.description || '',
@@ -146,7 +146,7 @@ function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: s
     reviews: Array.isArray(row.reviews) ? row.reviews : parseJsonSafe(row.reviews, []),
     delivery: {
       allowsPickup: true,
-      pickupLocation: `${row.location_area || 'Hub'} Campus Pickup Spot`,
+      pickupLocation: `${row.location_area || row.seller_campus || 'Nigeria'} Pickup`,
       pickupFee: Math.round(Number(row.delivery_pickup_fee_kobo || 0)) / 100,
       allowsLocalDelivery: true,
       localDeliveryFee: row.delivery_local_fee_kobo !== undefined && row.delivery_local_fee_kobo !== null
@@ -507,8 +507,8 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
               processingTime: sellerRow.processing_time || '',
               deliveryOptions: sellerRow.delivery_options,
               locationState: sellerRow.location_state || row.location_state || 'Lagos',
-              campus: sellerRow.campus || 'Lagos Mainland',
-              locationArea: sellerRow.location_area || 'Yaba',
+              campus: sellerRow.campus ?? row.campus ?? '',
+              locationArea: sellerRow.location_area ?? row.location_area ?? '',
               logoUrl: sellerRow.logo_url || row.avatar_url || null,
               bannerUrl: sellerRow.banner_url || row.cover_url || null,
               isVerifiedSeller: stats.isVerifiedSeller,
@@ -880,9 +880,9 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
           allowsLocalDelivery: currentDeliv?.allowsLocalDelivery !== false,
           pickupSpots: Array.isArray(currentDeliv?.pickupSpots) ? currentDeliv.pickupSpots : [],
         };
-        const finalSellerState = nextLocationState || sRow.location_state || 'Lagos';
-        const finalSellerCampus = nextCampus || sRow.campus;
-        const finalSellerArea = nextArea || sRow.location_area;
+        const finalSellerState = nextLocationState !== undefined ? nextLocationState : (sRow.location_state || 'Lagos');
+        const finalSellerCampus = nextCampus !== undefined ? nextCampus : (sRow.campus ?? '');
+        const finalSellerArea = nextArea !== undefined ? nextArea : (sRow.location_area ?? '');
         const finalVacationMode = nextVacationMode !== undefined ? nextVacationMode : Boolean(sRow.vacation_mode);
         const finalLogo = 'logoUrl' in body ? nextLogoUrl : ('avatarUrl' in body ? finalAvatar : sRow.logo_url);
         const finalBanner = 'bannerUrl' in body ? nextBannerUrl : ('coverUrl' in body ? finalCover : sRow.banner_url);
@@ -910,16 +910,16 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
           ]
         );
 
-        if (nextShopName || nextLocationState || nextCampus || nextArea) {
+        if (nextShopName !== undefined || nextLocationState !== undefined || nextCampus !== undefined || nextArea !== undefined) {
           await client.query(
             `UPDATE shopit_products
-             SET seller_shop_name = COALESCE($1, seller_shop_name),
-                 location_state = COALESCE($2, location_state),
-                 seller_campus = COALESCE($3, seller_campus),
-                 location_area = COALESCE($4, location_area),
+             SET seller_shop_name = $1,
+                 location_state = $2,
+                 seller_campus = $3,
+                 location_area = $4,
                  updated_at = NOW()
              WHERE seller_id = $5 OR seller_id = $6`,
-            [nextShopName || null, nextLocationState || null, nextCampus || null, nextArea || null, userId, sRow.id]
+            [finalShopName, finalSellerState, finalSellerCampus, finalSellerArea, userId, sRow.id]
           );
         }
 
@@ -1935,8 +1935,9 @@ router.get('/profiles/discover/suggested', optionalAuth, async (req: Authenticat
     }
 
     const rowsRes = await dbQuery(
-      `SELECT u.id, u.name, u.display_name, u.profile_slug, u.avatar_url, u.campus, u.age,
-              s.id as s_id, s.shop_name, s.campus as s_campus, s.bio as s_bio, u.bio as u_bio,
+      `SELECT u.id, u.name, u.display_name, u.profile_slug, u.avatar_url, u.location_state, u.campus, u.location_area, u.age,
+              s.id as s_id, s.shop_name, s.location_state as s_location_state, s.campus as s_campus, s.location_area as s_location_area,
+              s.bio as s_bio, u.bio as u_bio,
               s.logo_url as s_logo_url, s.is_verified_seller, s.verification_status,
               s.under_18 as s_under_18, s.rating as s_rating
        FROM shopit_users u
@@ -2000,7 +2001,12 @@ router.get('/profiles/discover/suggested', optionalAuth, async (req: Authenticat
     const candidates = baseCandidates
       .map((r: any) => {
         const campus = r.campus || r.s_campus || '';
-        const isSameCampus = Boolean(viewerCampus && campus.trim().toLowerCase() === viewerCampus);
+        const locationArea = r.location_area || r.s_location_area || '';
+        const locationState = r.location_state || r.s_location_state || '';
+        const isSameCampus = Boolean(
+          viewerCampus &&
+            (campus.trim().toLowerCase() === viewerCampus || locationArea.trim().toLowerCase() === viewerCampus)
+        );
         const isVerified = Boolean(
           r.is_verified_seller || r.verification_status === 'verified' || r.verification_status === 'approved'
         );
@@ -2015,7 +2021,9 @@ router.get('/profiles/discover/suggested', optionalAuth, async (req: Authenticat
           profileSlug: r.profile_slug || r.id,
           shopName: r.shop_name || 'Artisan Shop',
           avatarUrl: r.avatar_url || r.s_logo_url || null,
+          locationState,
           campus,
+          locationArea,
           bio: String(r.u_bio || r.s_bio || '').slice(0, 120),
           isVerifiedSeller: isVerified,
           productCount,
@@ -2065,8 +2073,8 @@ router.get('/profiles/search', optionalAuth, async (req: AuthenticatedRequest, r
 
     const pattern = `%${q.toLowerCase()}%`;
     const rowsRes = await dbQuery(
-      `SELECT u.id, u.name, u.display_name, u.profile_slug, u.avatar_url, u.campus, u.role, u.age,
-              s.id as s_id, s.shop_name, s.logo_url as s_logo_url, s.campus as s_campus,
+      `SELECT u.id, u.name, u.display_name, u.profile_slug, u.avatar_url, u.location_state, u.campus, u.location_area, u.role, u.age,
+              s.id as s_id, s.shop_name, s.logo_url as s_logo_url, s.location_state as s_location_state, s.campus as s_campus, s.location_area as s_location_area,
               s.is_verified_seller, s.verification_status, s.under_18 as s_under_18
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -2079,7 +2087,12 @@ router.get('/profiles/search', optionalAuth, async (req: AuthenticatedRequest, r
            OR LOWER(COALESCE(u.name, '')) LIKE $1
            OR LOWER(COALESCE(u.profile_slug, '')) LIKE $1
            OR LOWER(COALESCE(u.campus, '')) LIKE $1
+           OR LOWER(COALESCE(u.location_area, '')) LIKE $1
+           OR LOWER(COALESCE(u.location_state, '')) LIKE $1
            OR LOWER(COALESCE(s.shop_name, '')) LIKE $1
+           OR LOWER(COALESCE(s.campus, '')) LIKE $1
+           OR LOWER(COALESCE(s.location_area, '')) LIKE $1
+           OR LOWER(COALESCE(s.location_state, '')) LIKE $1
          )
        ORDER BY COALESCE(s.is_verified_seller, false) DESC, u.created_at DESC
        LIMIT 50`,
@@ -2120,7 +2133,9 @@ router.get('/profiles/search', optionalAuth, async (req: AuthenticatedRequest, r
       role: r.role,
       shopName: r.shop_name || undefined,
       avatarUrl: r.avatar_url || r.s_logo_url || null,
+      locationState: r.location_state || r.s_location_state || '',
       campus: r.campus || r.s_campus || '',
+      locationArea: r.location_area || r.s_location_area || '',
       isVerifiedSeller: Boolean(
         r.is_verified_seller || r.verification_status === 'verified' || r.verification_status === 'approved'
       ),
@@ -2518,8 +2533,8 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
               processingTime: sellerRow.processing_time || '',
               deliveryOptions: sellerRow.delivery_options,
               locationState: sellerRow.location_state || row.location_state || 'Lagos',
-              campus: sellerRow.campus || 'Lagos Mainland',
-              locationArea: sellerRow.location_area || 'Yaba',
+              campus: sellerRow.campus ?? row.campus ?? '',
+              locationArea: sellerRow.location_area ?? row.location_area ?? '',
               isVerifiedSeller: stats.isVerifiedSeller,
               verificationStatus: sellerRow.verification_status || 'not_started',
               vacationMode: Boolean(sellerRow.vacation_mode),

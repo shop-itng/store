@@ -4,17 +4,11 @@ import {
   SafePickupSpot,
 } from '../types';
 
+import { NIGERIAN_UNIVERSITIES } from './nigerianLocations';
+
 export const CAMPUSES: Campus[] = [
   'All Campuses',
-  'UNILAG (Akoka)',
-  'UNILORIN',
-  'UI (Ibadan)',
-  'OAU (Ile-Ife)',
-  'Covenant Univ',
-  'UNN (Nsukka)',
-  'LASU (Ojo)',
-  'FUTA (Akure)',
-  'ABU (Zaria)',
+  ...Array.from(new Set(NIGERIAN_UNIVERSITIES.map(u => u.shortName))),
 ];
 
 export const VALID_COUPONS: Coupon[] = [

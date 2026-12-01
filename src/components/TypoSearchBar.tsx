@@ -1,8 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { NIGERIAN_STATES } from '../data/nigerianLocations';
+import {
+  NIGERIAN_STATES,
+  NIGERIAN_UNIVERSITIES,
+  ALL_LOCATIONS_FILTER,
+  isAllLocationsFilter,
+} from '../data/nigerianLocations';
 import { ProductCategory } from '../types';
-import { Search, MapPin, SlidersHorizontal, X, Clock } from 'lucide-react';
+import {
+  Search,
+  MapPin,
+  SlidersHorizontal,
+  X,
+  Clock,
+  GraduationCap,
+  ChevronDown,
+  Check,
+} from 'lucide-react';
 
 const CATEGORIES: { id: ProductCategory; label: string }[] = [
   { id: 'all', label: 'All Items' },
@@ -19,6 +33,8 @@ export const TypoSearchBar: React.FC = () => {
     setSearchQuery,
     selectedCategory,
     setSelectedCategory,
+    selectedCampus,
+    setSelectedCampus,
     selectedState,
     setSelectedState,
     selectedCity,
@@ -30,10 +46,27 @@ export const TypoSearchBar: React.FC = () => {
     sortBy,
     setSortBy,
     resetFilters,
+    products,
+    sellers,
   } = useApp();
 
   const [showFilters, setShowFilters] = useState(false);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [isLocationOpen, setIsLocationOpen] = useState(false);
+  const [locationQuery, setLocationQuery] = useState('');
+  const locationBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (locationBoxRef.current && !locationBoxRef.current.contains(e.target as Node)) {
+        setIsLocationOpen(false);
+      }
+    };
+    if (isLocationOpen) {
+      document.addEventListener('mousedown', handleOutside);
+    }
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isLocationOpen]);
 
   // Recent Searches state: Stores the last 5 searches in localStorage
   const [recentSearches, setRecentSearches] = useState<string[]>(() => {
@@ -105,21 +138,76 @@ export const TypoSearchBar: React.FC = () => {
     setSelectedArea('all');
   };
 
+  // Custom / non-university locations dynamically gathered from active products and shops
+  const liveCustomLocations = useMemo(() => {
+    const seen = new Set<string>();
+    const uniSet = new Set(NIGERIAN_UNIVERSITIES.map(u => u.shortName.toLowerCase()));
+    const result: string[] = [];
+    const addLoc = (raw?: string) => {
+      const clean = (raw || '').trim();
+      if (!clean || isAllLocationsFilter(clean)) return;
+      const lower = clean.toLowerCase();
+      if (uniSet.has(lower) || seen.has(lower)) return;
+      seen.add(lower);
+      result.push(clean);
+    };
+    products.forEach(p => {
+      addLoc(p.locationArea);
+      addLoc(p.location?.area);
+      addLoc(p.sellerCampus);
+    });
+    sellers.forEach(s => {
+      addLoc(s.locationArea);
+      addLoc(s.location?.area);
+      addLoc(s.campus);
+    });
+    return result.sort((a, b) => a.localeCompare(b));
+  }, [products, sellers]);
+
+  const filteredCustomLocations = useMemo(() => {
+    const q = locationQuery.trim().toLowerCase();
+    if (!q) return liveCustomLocations.slice(0, 12);
+    return liveCustomLocations.filter(loc => loc.toLowerCase().includes(q));
+  }, [liveCustomLocations, locationQuery]);
+
+  const filteredUniversities = useMemo(() => {
+    const q = locationQuery.trim().toLowerCase();
+    if (!q) return NIGERIAN_UNIVERSITIES;
+    return NIGERIAN_UNIVERSITIES.filter(
+      u =>
+        u.name.toLowerCase().includes(q) ||
+        u.shortName.toLowerCase().includes(q) ||
+        u.state.toLowerCase().includes(q) ||
+        u.city.toLowerCase().includes(q) ||
+        u.type.toLowerCase().includes(q) ||
+        (u.aliases && u.aliases.some(a => a.toLowerCase().includes(q)))
+    );
+  }, [locationQuery]);
+
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     selectedCategory !== 'all' ||
+    !isAllLocationsFilter(selectedCampus) ||
     selectedState !== 'all' ||
     selectedCity !== 'all' ||
     selectedArea !== 'all' ||
     priceFilter !== 'all' ||
     sortBy !== 'newest';
 
+  const activeLocationLabel = !isAllLocationsFilter(selectedCampus)
+    ? selectedCampus
+    : selectedArea !== 'all'
+    ? selectedArea
+    : selectedState !== 'all'
+    ? selectedState
+    : 'All Locations';
+
   return (
     <div className="space-y-3.5 min-w-0 w-full">
       {/* Search Input & Location Filter Row */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-3">
         {/* Search input with Recent Searches Dropdown */}
-        <div className="relative sm:col-span-7 min-w-0">
+        <div className="relative sm:col-span-6 min-w-0">
           <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-[#A1A1AA] pointer-events-none" />
           <input
             type="text"
@@ -141,7 +229,7 @@ export const TypoSearchBar: React.FC = () => {
               }
             }}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search beads, perfume oils, crochet bags, fashion..."
+            placeholder="Search beads, perfume oils, crochet bags, locations..."
             className="w-full h-11 pl-10 pr-9 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] text-xs sm:text-sm text-[#111111] dark:text-white placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#FF6B00] focus:ring-2 focus:ring-[#FF6B00]/15 transition-all font-medium shadow-2xs"
           />
           {searchQuery && (
@@ -206,48 +294,199 @@ export const TypoSearchBar: React.FC = () => {
           )}
         </div>
 
-        {/* State + Filters Row on mobile */}
-        <div className="grid grid-cols-2 sm:contents gap-2">
-          <div className="sm:col-span-3 min-w-0">
-            <div className="relative">
-              <MapPin className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#FF6B00] pointer-events-none" />
-              <select
-                value={selectedState}
-                onChange={e => handleStateChange(e.target.value)}
-                aria-label="Filter by state"
-                className="w-full h-11 pl-9 pr-5 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] text-xs sm:text-sm font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00] cursor-pointer truncate"
-              >
-                <option value="all" className="dark:bg-[#15161C] dark:text-white">All States</option>
-                {NIGERIAN_STATES.map(s => (
-                  <option key={s.state} value={s.state} className="dark:bg-[#15161C] dark:text-white">
-                    {s.state}
-                  </option>
-                ))}
-              </select>
-            </div>
+        {/* Location Picker (All Nigerian Universities + Custom Towns/Areas) + Filters Button */}
+        <div className="grid grid-cols-12 sm:contents gap-2">
+          <div ref={locationBoxRef} className="relative col-span-8 sm:col-span-4 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsLocationOpen(prev => !prev)}
+              aria-label="Filter by university or custom location"
+              className={`w-full h-11 pl-3.5 pr-3 rounded-full border flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold transition-all shadow-2xs ${
+                !isAllLocationsFilter(selectedCampus)
+                  ? 'bg-[#FFF7F0] dark:bg-[#1E2028] border-[#FF6B00] text-[#111111] dark:text-white'
+                  : 'bg-white dark:bg-[#15161C] border-neutral-200 dark:border-[#27272A] text-[#111111] dark:text-white hover:border-[#FF6B00]'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <MapPin className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                <span className="truncate">{activeLocationLabel}</span>
+              </span>
+              <ChevronDown className="w-4 h-4 text-[#71717A] dark:text-[#A1A1AA] shrink-0" />
+            </button>
+
+            {isLocationOpen && (
+              <div className="absolute top-full left-0 mt-1.5 z-50 w-[min(calc(100vw-2rem),320px)] sm:w-full sm:min-w-[280px] bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] rounded-2xl shadow-2xl p-2.5 space-y-2 animate-modal-enter">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#A1A1AA] pointer-events-none" />
+                  <input
+                    type="text"
+                    value={locationQuery}
+                    onChange={e => setLocationQuery(e.target.value)}
+                    placeholder="Search university, town or area..."
+                    autoFocus
+                    className="w-full h-9 pl-8 pr-7 rounded-xl border border-neutral-200 dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#1E2028] text-xs font-medium text-[#111111] dark:text-white placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#FF6B00]"
+                  />
+                  {locationQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setLocationQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#A1A1AA] hover:text-[#111111] dark:hover:text-white"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-64 overflow-y-auto space-y-1 pr-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCampus(ALL_LOCATIONS_FILTER);
+                      setIsLocationOpen(false);
+                      setLocationQuery('');
+                    }}
+                    className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between transition-colors ${
+                      isAllLocationsFilter(selectedCampus)
+                        ? 'bg-[#111111] text-[#9FE870]'
+                        : 'text-[#111111] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028]'
+                    }`}
+                  >
+                    <span>All Locations (Nigeria)</span>
+                    {isAllLocationsFilter(selectedCampus) && <Check className="w-3.5 h-3.5" />}
+                  </button>
+
+                  {locationQuery.trim().length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCampus(locationQuery.trim());
+                        setIsLocationOpen(false);
+                        setLocationQuery('');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold bg-[#FFF7F0] dark:bg-[#271C14] text-[#FF6B00] hover:bg-[#FFEDE0] flex items-center gap-2"
+                    >
+                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Filter by &ldquo;{locationQuery.trim()}&rdquo;</span>
+                    </button>
+                  )}
+
+                  {filteredCustomLocations.length > 0 && (
+                    <div className="pt-1">
+                      <div className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#71717A] dark:text-[#A1A1AA]">
+                        Areas &amp; Towns
+                      </div>
+                      {filteredCustomLocations.map(areaName => {
+                        const active = selectedCampus.toLowerCase() === areaName.toLowerCase();
+                        return (
+                          <button
+                            key={areaName}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCampus(areaName);
+                              setIsLocationOpen(false);
+                              setLocationQuery('');
+                            }}
+                            className={`w-full px-3 py-1.5 rounded-xl text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                              active
+                                ? 'bg-[#111111] text-[#9FE870]'
+                                : 'text-[#111111] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028]'
+                            }`}
+                          >
+                            <span className="truncate flex items-center gap-1.5">
+                              <MapPin className="w-3 h-3 text-[#FF6B00] shrink-0" />
+                              <span className="truncate">{areaName}</span>
+                            </span>
+                            {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <div className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#71717A] dark:text-[#A1A1AA] flex items-center gap-1">
+                      <GraduationCap className="w-3 h-3 text-[#FF6B00]" />
+                      <span>Nigerian Universities ({filteredUniversities.length})</span>
+                    </div>
+                    {filteredUniversities.length > 0 ? (
+                      filteredUniversities.map(uni => {
+                        const active = selectedCampus.toLowerCase() === uni.shortName.toLowerCase();
+                        return (
+                          <button
+                            key={uni.shortName + uni.name}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCampus(uni.shortName);
+                              setIsLocationOpen(false);
+                              setLocationQuery('');
+                            }}
+                            className={`w-full px-3 py-1.5 rounded-xl text-left transition-colors flex items-center justify-between gap-2 ${
+                              active
+                                ? 'bg-[#111111] text-[#9FE870]'
+                                : 'text-[#111111] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#1E2028]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate">{uni.shortName}</div>
+                              <div className={`text-[10px] truncate ${active ? 'text-white/75' : 'text-[#71717A] dark:text-[#A1A1AA]'}`}>
+                                {uni.name} · {uni.state}
+                              </div>
+                            </div>
+                            {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <p className="px-3 py-2 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+                        No matching university. Tap &ldquo;Filter by&rdquo; above for any custom town or area.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="sm:col-span-2 min-w-0">
+          <div className="col-span-4 sm:col-span-2 min-w-0">
             <button
               type="button"
               onClick={() => setShowFilters(!showFilters)}
-              className={`w-full h-11 px-3.5 rounded-full border flex items-center justify-center gap-1.5 text-xs font-bold transition-all shadow-2xs ${
-                showFilters || selectedCity !== 'all' || selectedArea !== 'all' || priceFilter !== 'all' || sortBy !== 'newest'
+              className={`w-full h-11 px-3 rounded-full border flex items-center justify-center gap-1.5 text-xs font-bold transition-all shadow-2xs ${
+                showFilters || selectedState !== 'all' || selectedCity !== 'all' || selectedArea !== 'all' || priceFilter !== 'all' || sortBy !== 'newest'
                   ? 'bg-[#111111] dark:bg-stone-800 text-[#9FE870] border-[#111111] dark:border-stone-700'
                   : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-neutral-200 dark:border-[#27272A] hover:border-[#FF6B00]'
               }`}
             >
-              <SlidersHorizontal className="w-4 h-4 text-[#FF6B00]" />
+              <SlidersHorizontal className="w-4 h-4 text-[#FF6B00] shrink-0" />
               <span>Filters</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Expanded City > Area & Price/Sort Filter Drawer */}
+      {/* Expanded State > City > Area & Price/Sort Filter Drawer */}
       {showFilters && (
         <div className="p-4 bg-white dark:bg-[#15161C] rounded-3xl border border-neutral-200 dark:border-[#27272A] space-y-4 shadow-sm animate-modal-enter">
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
+                State
+              </label>
+              <select
+                value={selectedState}
+                onChange={e => handleStateChange(e.target.value)}
+                aria-label="Filter by state"
+                className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
+              >
+                <option value="all">All States</option>
+                {NIGERIAN_STATES.map(s => (
+                  <option key={s.state} value={s.state}>
+                    {s.state}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] uppercase tracking-wider mb-1">
                 City / District
@@ -390,8 +629,11 @@ export const TypoSearchBar: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA] pt-1 px-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold">Filtering:</span>
+            {!isAllLocationsFilter(selectedCampus) && (
+              <span className="font-bold text-[#FF6B00]">Location: {selectedCampus}</span>
+            )}
             {selectedState !== 'all' && (
-              <span className="font-bold text-[#111111] dark:text-white">State: {selectedState}</span>
+              <span className="font-bold text-[#111111] dark:text-white">· State: {selectedState}</span>
             )}
             {selectedCity !== 'all' && (
               <span className="font-bold text-[#111111] dark:text-white">· City: {selectedCity}</span>

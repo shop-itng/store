@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Product, ProductCategory, Campus, Order } from '../types';
-import { CAMPUSES } from '../data/mockData';
+import { formatLocationLabel } from '../data/nigerianLocations';
+import { LocationPicker } from './LocationPicker';
 import { getPricingBreakdown, formatNaira } from '../utils/pricing';
 import { uploadFileToServer } from '../utils/fileUpload';
 import {
@@ -91,6 +92,12 @@ export const SellerDashboard: React.FC = () => {
   const [pickupLocation, setPickupLocation] = useState('Buyer-arranged delivery');
   const [localDeliveryFee, setLocalDeliveryFee] = useState<number>(0);
   const [minOrderForDelivery, setMinOrderForDelivery] = useState<number>(1000);
+  const [formStateName, setFormStateName] = useState(currentSeller?.location?.state || 'Lagos');
+  const [formCityName, setFormCityName] = useState(currentSeller?.location?.city || '');
+  const [formCampus, setFormCampus] = useState<Campus>(currentSeller?.campus || '');
+  const [formAreaName, setFormAreaName] = useState(
+    currentSeller?.locationArea || currentSeller?.location?.area || ''
+  );
 
   // Image upload compression simulation
   const [isCompressing, setIsCompressing] = useState(false);
@@ -98,10 +105,10 @@ export const SellerDashboard: React.FC = () => {
   if (!currentSeller) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-16 text-center">
-        <Store className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-        <h2 className="text-xl font-bold text-slate-900">Seller Account Required</h2>
-        <p className="text-sm text-slate-600 mt-1">
-          Switch to Seller mode using the top role bar or sign up as a student seller.
+        <Store className="w-12 h-12 text-slate-400 dark:text-[#71717A] mx-auto mb-3" />
+        <h2 className="text-xl font-bold text-slate-900 dark:text-white">Seller Account Required</h2>
+        <p className="text-sm text-slate-600 dark:text-[#A1A1AA] mt-1">
+          Switch to Seller mode using the top role bar or sign up as a youth maker.
         </p>
       </div>
     );
@@ -160,9 +167,16 @@ export const SellerDashboard: React.FC = () => {
     setAvailableSizes('');
     setAvailableLengths('');
     setPickupFee(0);
-    setPickupLocation(`${currentSeller.campus} Area Pickup`);
+    setPickupLocation(
+      formatLocationLabel([currentSeller.locationArea, currentSeller.campus, currentSeller.location?.state]) ||
+        'Buyer-arranged delivery'
+    );
     setLocalDeliveryFee(0);
     setMinOrderForDelivery(1000);
+    setFormStateName(currentSeller.location?.state || 'Lagos');
+    setFormCityName(currentSeller.location?.city || '');
+    setFormCampus(currentSeller.campus || '');
+    setFormAreaName(currentSeller.locationArea || currentSeller.location?.area || '');
     setEditingProductId(null);
   };
 
@@ -187,6 +201,10 @@ export const SellerDashboard: React.FC = () => {
     setPickupLocation(product.delivery.pickupLocation);
     setLocalDeliveryFee(product.delivery.localDeliveryFee);
     setMinOrderForDelivery(product.delivery.minOrderForDelivery || 1000);
+    setFormStateName(product.location?.state || currentSeller.location?.state || 'Lagos');
+    setFormCityName(product.location?.city || currentSeller.location?.city || '');
+    setFormCampus(product.sellerCampus ?? currentSeller.campus ?? '');
+    setFormAreaName(product.locationArea || product.location?.area || '');
     setIsAddModalOpen(true);
   };
 
@@ -252,9 +270,21 @@ export const SellerDashboard: React.FC = () => {
         ? parsedCompareAt
         : undefined;
 
+    if (!formCampus.trim() && !formAreaName.trim()) {
+      notify('Please choose a Nigerian university or type your area/town.', 'error');
+      return;
+    }
+
+    const resolvedArea = formAreaName.trim() || formCampus.trim() || formCityName.trim() || formStateName.trim() || 'Nigeria';
+    const resolvedLocation = {
+      state: formStateName.trim() || 'Lagos',
+      city: formCityName.trim() || formStateName.trim() || 'Lagos',
+      area: resolvedArea,
+    };
+
     const deliverySetting = {
       allowsPickup: true,
-      pickupLocation,
+      pickupLocation: formatLocationLabel([resolvedArea, formCampus, formStateName]) || pickupLocation,
       pickupFee: Number(pickupFee),
       allowsLocalDelivery: true,
       localDeliveryFee: Number(localDeliveryFee),
@@ -266,6 +296,9 @@ export const SellerDashboard: React.FC = () => {
         title: formTitle,
         description: formDescription,
         category: formCategory,
+        sellerCampus: formCampus.trim(),
+        location: resolvedLocation,
+        locationArea: resolvedArea,
         sellerPrice: Number(formSellerPrice),
         compareAtPrice: validCompareAt,
         stock: Number(formStock),
@@ -282,7 +315,9 @@ export const SellerDashboard: React.FC = () => {
       addProduct({
         sellerId: currentSeller.id,
         sellerShopName: currentSeller.shopName,
-        sellerCampus: currentSeller.campus,
+        sellerCampus: formCampus.trim(),
+        location: resolvedLocation,
+        locationArea: resolvedArea,
         sellerBadges: currentSeller.badges,
         title: formTitle,
         description: formDescription,
@@ -350,7 +385,7 @@ export const SellerDashboard: React.FC = () => {
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-1 break-words">
-            Location: <strong className="text-slate-800 dark:text-white">{currentSeller.campus}</strong> · Payouts:{' '}
+            Location: <strong className="text-slate-800 dark:text-white">{formatLocationLabel([currentSeller.locationArea, currentSeller.campus, currentSeller.location?.state]) || 'Nigeria'}</strong> · Payouts:{' '}
             {isVerified ? 'Verified Account' : 'Complete NIN Verification'} ·{' '}
             {currentSeller.under18
               ? 'Guardian Consent Track'
@@ -572,7 +607,7 @@ export const SellerDashboard: React.FC = () => {
             ★ {currentSeller.rating.toFixed(1)}
           </div>
           <div className="text-[11px] text-slate-400 dark:text-[#71717A] mt-0.5">
-            {currentSeller.reviewCount} verified campus reviews
+            {currentSeller.reviewCount} verified reviews
           </div>
         </div>
       </div>
@@ -627,61 +662,61 @@ export const SellerDashboard: React.FC = () => {
         <div className="space-y-6">
           {/* Stock Alerts Warning (if any) */}
           {(lowStockCount > 0 || soldOutCount > 0) && (
-            <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-4 text-xs text-amber-900">
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>
                   <strong>Inventory Notice: </strong>
                   {soldOutCount > 0 && `${soldOutCount} item(s) sold out. `}
                   {lowStockCount > 0 && `${lowStockCount} item(s) have low stock (2 or less).`}
                 </span>
               </div>
-              <span className="text-[11px] text-amber-800 font-medium">
+              <span className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
                 Sold out items are hidden from search automatically.
               </span>
             </div>
           )}
 
           {/* Products Inventory List */}
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Active Crafts</h2>
-              <span className="text-xs text-slate-500 font-mono-numbers">
+          <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Active Crafts</h2>
+              <span className="text-xs text-slate-500 dark:text-[#A1A1AA] font-mono-numbers">
                 {sellerProducts.length} items
               </span>
             </div>
 
             {sellerProducts.length > 0 ? (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-100 dark:divide-[#27272A]">
                 {sellerProducts.map(product => (
                   <div
                     key={product.id}
-                    className="p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#1E2028]/60 transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-16 h-16 rounded-2xl bg-slate-100 overflow-hidden shrink-0 border border-slate-200">
+                      <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-[#1E2028] overflow-hidden shrink-0 border border-slate-200 dark:border-[#27272A]">
                         <img
                           src={product.images[0]}
                           alt={product.title}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover object-center"
                         />
                       </div>
                       <div className="min-w-0 flex-1">
                         <h3
                           onClick={() => openProduct(product.id)}
-                          className="text-sm font-bold text-slate-900 hover:underline cursor-pointer truncate"
+                          className="text-sm font-bold text-slate-900 dark:text-white hover:underline cursor-pointer truncate"
                         >
                           {product.title}
                         </h3>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-[#A1A1AA] mt-1">
                           <span className="capitalize">{product.category}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-slate-800 tabular-nums">
+                          <span className="font-semibold text-slate-800 dark:text-white tabular-nums">
                             You earn: {formatNaira(product.sellerPrice)}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="text-slate-500 tabular-nums">
+                          <span className="text-slate-500 dark:text-[#A1A1AA] tabular-nums">
                             Display: {formatNaira(product.displayPrice)}
                           </span>
                         </div>
@@ -693,8 +728,8 @@ export const SellerDashboard: React.FC = () => {
                         onClick={() => toggleProductStock(product.id)}
                         className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors min-h-[36px] ${
                           product.stock > 0
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                            : 'bg-rose-50 text-rose-800 border border-rose-200'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-[#9FE870] border border-emerald-200 dark:border-emerald-800'
+                            : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
                         }`}
                         title="Click to toggle quick in-stock / out-of-stock"
                       >
@@ -704,14 +739,14 @@ export const SellerDashboard: React.FC = () => {
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => openEditModal(product)}
-                          className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center"
+                          className="p-2 text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1E2028] rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center"
                           title="Edit craft"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => deleteProduct(product.id)}
-                          className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center"
+                          className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center"
                           title="Delete craft"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -722,8 +757,8 @@ export const SellerDashboard: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <div className="p-12 text-center text-slate-500">
-                <Package className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <div className="p-12 text-center text-slate-500 dark:text-[#A1A1AA]">
+                <Package className="w-8 h-8 text-slate-300 dark:text-[#52525B] mx-auto mb-2" />
                 <p className="text-sm">You haven't listed any crafts yet.</p>
               </div>
             )}
@@ -734,8 +769,8 @@ export const SellerDashboard: React.FC = () => {
       {/* TAB 2: ORDERS & ESCROW FULFILLMENT */}
       {dashboardTab === 'orders' && (
         <div className="space-y-4">
-          <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
+          <div className="p-3.5 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 rounded-2xl text-xs text-blue-900 dark:text-blue-200 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
             <span>
               <strong>Anti-Bypass Privacy Active: </strong>
               You see only the buyer&apos;s <strong>Display Name</strong>, delivery area, and custom choices.
@@ -744,7 +779,7 @@ export const SellerDashboard: React.FC = () => {
           </div>
 
           {ordersError && (
-            <div className="p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
+            <div className="p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-2xl text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                 <span>{ordersError}</span>
@@ -752,7 +787,7 @@ export const SellerDashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void refreshOrders()}
-                className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#15161C] border border-rose-300 dark:border-rose-700 font-bold shrink-0"
+                className="px-3 py-1.5 rounded-full bg-white dark:bg-[#15161C] border border-rose-300 dark:border-rose-700 font-bold shrink-0"
               >
                 Retry
               </button>
@@ -760,7 +795,7 @@ export const SellerDashboard: React.FC = () => {
           )}
 
           {isOrdersLoading && sellerOrders.length === 0 ? (
-            <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-slate-200 dark:border-[#27272A] p-5 space-y-4 animate-pulse">
+            <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] p-5 space-y-4 animate-pulse">
               <div className="h-4 w-44 rounded bg-slate-200 dark:bg-[#27272A]" />
               <OrderProgressTracker isLoading compact />
             </div>
@@ -773,11 +808,11 @@ export const SellerDashboard: React.FC = () => {
                 return (
                   <div
                     key={order.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs"
+                    className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] p-5 space-y-4 shadow-xs"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 text-xs">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <strong className="text-slate-900 font-mono">{order.id}</strong>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-[#27272A] text-xs">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <strong className="text-slate-900 dark:text-white font-mono">{order.id}</strong>
                         <span className="text-slate-400">·</span>
                         <UserIdentityBadge
                           userId={order.buyerId}
@@ -787,20 +822,20 @@ export const SellerDashboard: React.FC = () => {
                           size="xs"
                         />
                         <span className="text-slate-400">·</span>
-                        <span className="text-slate-500">{order.deliveryArea}</span>
+                        <span className="text-slate-500 dark:text-[#A1A1AA] truncate max-w-[200px]">{order.deliveryArea}</span>
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-slate-900 font-mono-numbers">
+                        <span className="font-bold text-slate-900 dark:text-white font-mono-numbers">
                           Your Earnings: {formatNaira(myEarnings)}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
                             order.status === 'completed'
-                              ? 'bg-emerald-100 text-emerald-900'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-[#9FE870]'
                               : order.status === 'paid'
-                              ? 'bg-amber-100 text-amber-900'
-                              : 'bg-slate-100 text-slate-800'
+                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300'
+                              : 'bg-slate-100 dark:bg-[#1E2028] text-slate-800 dark:text-[#D4D4D8]'
                           }`}
                         >
                           {order.status.toUpperCase()}
@@ -811,26 +846,26 @@ export const SellerDashboard: React.FC = () => {
                     {/* Items requested */}
                     <div className="space-y-2">
                       {myItems.map((item, idx) => (
-                        <div key={idx} className="flex items-center justify-between text-xs">
-                          <div className="flex items-center gap-3">
-                            <div className="w-12 h-12 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 shrink-0">
-                              <img src={item.image} alt={item.title} className="w-full h-full object-cover" />
+                        <div key={idx} className="flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-[#1E2028] overflow-hidden border border-slate-200 dark:border-[#27272A] shrink-0">
+                              <img src={item.image} alt={item.title} className="w-full h-full object-cover object-center" />
                             </div>
-                            <div>
-                              <div className="font-bold text-slate-900">{item.title}</div>
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 dark:text-white truncate">{item.title}</div>
                               {(item.selectedColor || item.customNameText) && (
-                                <div className="text-[11px] text-emerald-800 font-medium">
+                                <div className="text-[11px] text-emerald-800 dark:text-[#9FE870] font-medium">
                                   {item.selectedColor && `Color: ${item.selectedColor} `}
                                   {item.customNameText && `· Name: "${item.customNameText}"`}
                                 </div>
                               )}
-                              <div className="text-[11px] text-slate-500 font-mono-numbers">
+                              <div className="text-[11px] text-slate-500 dark:text-[#A1A1AA] font-mono-numbers">
                                 Quantity: {item.quantity} · Delivery: {item.deliveryMethod}
                               </div>
                             </div>
                           </div>
 
-                          <div className="text-right font-mono-numbers font-bold text-slate-800">
+                          <div className="text-right font-mono-numbers font-bold text-slate-800 dark:text-white shrink-0">
                             {formatNaira(item.sellerPrice * item.quantity)}
                           </div>
                         </div>
@@ -842,27 +877,27 @@ export const SellerDashboard: React.FC = () => {
 
                     {/* Packaging Proof if uploaded */}
                     {order.packedPhotoUrl && (
-                      <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-3 text-xs">
+                      <div className="p-2.5 bg-slate-50 dark:bg-[#1E2028] border border-slate-200 dark:border-[#27272A] rounded-2xl flex items-center gap-3 text-xs">
                         <img
                           src={order.packedPhotoUrl}
                           alt="Packaging proof"
-                          className="w-10 h-10 object-cover rounded-md border"
+                          className="w-10 h-10 object-cover rounded-xl border border-slate-200 dark:border-[#27272A]"
                         />
-                        <span className="text-slate-600 text-[11px]">
+                        <span className="text-slate-600 dark:text-[#A1A1AA] text-[11px]">
                           Packaging verified and attached to order receipt.
                         </span>
                       </div>
                     )}
 
                     {/* Fulfillment Buttons for Seller */}
-                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2 text-xs">
+                    <div className="pt-3 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-end gap-2 text-xs">
                       {order.status === 'paid' && (
                         <button
                           onClick={() => {
                             setPackPhotoUrl('');
                             setPackingOrder(order);
                           }}
-                          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
+                          className="px-4 py-2.5 bg-slate-900 dark:bg-[#9FE870] hover:bg-slate-800 dark:hover:bg-[#AEF083] text-white dark:text-[#111111] font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
                         >
                           <Camera className="w-3.5 h-3.5 shrink-0" />
                           <span>Upload Packing Photo &amp; Mark Packed</span>
@@ -893,14 +928,14 @@ export const SellerDashboard: React.FC = () => {
                       )}
 
                       {order.status === 'delivered' && (
-                        <span className="text-xs text-amber-800 font-medium">
+                        <span className="text-xs text-amber-800 dark:text-amber-300 font-medium">
                           Awaiting buyer confirmation (or 5-day auto-release)
                         </span>
                       )}
 
                       {order.status === 'completed' && (
-                        <span className="text-xs text-emerald-800 font-bold flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-xs text-emerald-800 dark:text-[#9FE870] font-bold flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
                           <span>Funds Released to Your Available Balance</span>
                         </span>
                       )}
@@ -910,8 +945,8 @@ export const SellerDashboard: React.FC = () => {
               })}
             </div>
           ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500">
-              <Inbox className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+            <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] p-12 text-center text-slate-500 dark:text-[#A1A1AA]">
+              <Inbox className="w-8 h-8 text-slate-300 dark:text-[#52525B] mx-auto mb-2" />
               <p className="text-sm">No incoming orders yet.</p>
             </div>
           )}
@@ -921,21 +956,21 @@ export const SellerDashboard: React.FC = () => {
       {/* Packing Photo Upload Modal */}
       {packingOrder && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900">
+          <div className="bg-white dark:bg-[#15161C] border border-slate-200 dark:border-[#27272A] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Packaging Verification for #{packingOrder.id}
             </h3>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 dark:text-[#A1A1AA]">
               Per Shop It trust guidelines, upload a quick photo of the packed handmade item before dispatch to protect yourself against disputes.
             </p>
             <form onSubmit={handlePackPhotoSubmit} className="space-y-4 text-xs">
-              <label className="block w-full h-40 rounded-xl bg-slate-100 overflow-hidden border-2 border-dashed border-slate-300 hover:border-[#FF6B00] flex items-center justify-center cursor-pointer transition-colors">
+              <label className="block w-full h-40 rounded-2xl bg-slate-100 dark:bg-[#1E2028] overflow-hidden border-2 border-dashed border-slate-300 dark:border-[#27272A] hover:border-[#FF6B00] flex items-center justify-center cursor-pointer transition-colors">
                 {packPhotoUrl ? (
                   <img src={packPhotoUrl} alt="Packed proof" className="w-full h-full object-cover" />
                 ) : (
-                  <div className="text-center text-slate-500 px-4">
+                  <div className="text-center text-slate-500 dark:text-[#A1A1AA] px-4">
                     <Upload className="w-6 h-6 mx-auto mb-1 text-slate-400" />
-                    <span className="font-bold text-slate-700 block">
+                    <span className="font-bold text-slate-700 dark:text-white block">
                       {isUploadingPackPhoto ? 'Uploading packing photo...' : 'Tap to upload packed order photo'}
                     </span>
                     <span className="text-[11px] text-slate-400">PNG, JPG, WEBP up to 10MB</span>
@@ -956,16 +991,16 @@ export const SellerDashboard: React.FC = () => {
                     setPackingOrder(null);
                     setPackPhotoUrl('');
                   }}
-                  className="px-4 py-2 font-medium text-slate-600 hover:text-slate-900"
+                  className="px-4 py-2 font-medium text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white rounded-full"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={!packPhotoUrl || isUploadingPackPhoto}
-                  className="px-4 py-2 bg-slate-900 disabled:bg-slate-400 text-white font-bold rounded-xl hover:bg-slate-800"
+                  className="px-5 py-2.5 bg-slate-900 dark:bg-[#9FE870] disabled:bg-slate-400 text-white dark:text-[#111111] font-bold rounded-full hover:bg-slate-800"
                 >
-                  Confirm & Mark as Packed
+                  Confirm &amp; Mark as Packed
                 </button>
               </div>
             </form>
@@ -976,12 +1011,12 @@ export const SellerDashboard: React.FC = () => {
       {/* Handshake OTP Delivery Confirmation Modal */}
       {handshakeOrder && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900">
+          <div className="bg-white dark:bg-[#15161C] border border-slate-200 dark:border-[#27272A] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Confirm Handshake Delivery for #{handshakeOrder.id}
             </h3>
-            <p className="text-xs text-slate-600">
-              Ask the buyer (or campus runner with the buyer) for their 4-digit Handshake PIN from their Orders tab to mark delivered and complete the order.
+            <p className="text-xs text-slate-600 dark:text-[#A1A1AA]">
+              Ask the buyer for their 4-digit Handshake PIN from their Orders tab to mark delivered and complete the order.
             </p>
             <form onSubmit={handleHandshakeSubmit} className="space-y-4 text-xs">
               <input
@@ -991,7 +1026,7 @@ export const SellerDashboard: React.FC = () => {
                 value={handshakePin}
                 onChange={e => setHandshakePin(e.target.value.replace(/\D/g, ''))}
                 placeholder="4-digit PIN (e.g. 4821)"
-                className="w-full h-11 px-4 text-center tracking-[0.4em] text-lg font-black font-mono-numbers rounded-xl border-2 border-slate-200 focus:border-emerald-600 focus:outline-none"
+                className="w-full h-11 px-4 text-center tracking-[0.4em] text-lg font-black font-mono-numbers rounded-2xl border-2 border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
               />
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -1000,15 +1035,15 @@ export const SellerDashboard: React.FC = () => {
                     setHandshakeOrder(null);
                     setHandshakePin('');
                   }}
-                  className="px-4 py-2 font-medium text-slate-600 hover:text-slate-900"
+                  className="px-4 py-2 font-medium text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white rounded-full"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-emerald-700 text-white font-bold rounded-xl hover:bg-emerald-800"
+                  className="px-5 py-2.5 bg-emerald-700 text-white font-bold rounded-full hover:bg-emerald-800"
                 >
-                  Verify PIN & Confirm Delivery
+                  Verify PIN &amp; Confirm Delivery
                 </button>
               </div>
             </form>
@@ -1019,12 +1054,12 @@ export const SellerDashboard: React.FC = () => {
       {/* Add / Edit Product Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-t-[28px] sm:rounded-3xl max-w-xl w-full p-5 sm:p-6 sm:my-8 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+          <div className="bg-white dark:bg-[#15161C] border border-slate-200 dark:border-[#27272A] rounded-t-[28px] sm:rounded-3xl max-w-xl w-full p-5 sm:p-6 sm:my-8 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="sm:hidden flex justify-center -mt-1">
-              <span className="w-10 h-1 rounded-full bg-black/15" />
+              <span className="w-10 h-1 rounded-full bg-black/15 dark:bg-white/20" />
             </div>
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-lg font-black text-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#27272A] pb-3">
+              <h3 className="text-lg font-black text-slate-900 dark:text-white">
                 {editingProductId ? 'Edit Product' : 'List a New Handmade Product'}
               </h3>
               <button
@@ -1032,7 +1067,7 @@ export const SellerDashboard: React.FC = () => {
                   setIsAddModalOpen(false);
                   resetForm();
                 }}
-                className="text-slate-400 hover:text-slate-600 w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-white w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100 dark:hover:bg-[#1E2028]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1040,7 +1075,7 @@ export const SellerDashboard: React.FC = () => {
 
             <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">
+                <label className="font-semibold text-slate-700 dark:text-[#D4D4D8] block mb-1">
                   Product Title *
                 </label>
                 <input
@@ -1049,19 +1084,19 @@ export const SellerDashboard: React.FC = () => {
                   value={formTitle}
                   onChange={e => setFormTitle(e.target.value)}
                   placeholder="e.g. Handmade Royal Crystal Waist Beads (Set of 2)"
-                  className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                  className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
+                  <label className="font-semibold text-slate-700 dark:text-[#D4D4D8] block mb-1">
                     Category *
                   </label>
                   <select
                     value={formCategory}
                     onChange={e => setFormCategory(e.target.value as ProductCategory)}
-                    className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 text-xs text-slate-900 bg-white"
+                    className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] text-xs text-slate-900 dark:text-white bg-white dark:bg-[#1E2028]"
                   >
                     <option value="beads">Waist Beads &amp; Jewelry</option>
                     <option value="fragrance">Fragrance &amp; Scents</option>
@@ -1073,7 +1108,7 @@ export const SellerDashboard: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
+                  <label className="font-semibold text-slate-700 dark:text-[#D4D4D8] block mb-1">
                     Stock Quantity *
                   </label>
                   <input
@@ -1082,15 +1117,15 @@ export const SellerDashboard: React.FC = () => {
                     required
                     value={formStock}
                     onChange={e => setFormStock(Number(e.target.value))}
-                    className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 text-xs text-slate-900 tabular-nums"
+                    className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs text-slate-900 dark:text-white tabular-nums"
                   />
-                  <span className="text-[10px] text-slate-500">Auto-hides if 0</span>
+                  <span className="text-[10px] text-slate-500 dark:text-[#A1A1AA]">Auto-hides if 0</span>
                 </div>
               </div>
 
               {/* Pricing Breakdown */}
-              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2.5">
-                <label className="font-bold text-emerald-950 block">
+              <div className="p-4 bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/50 rounded-2xl space-y-2.5">
+                <label className="font-bold text-emerald-950 dark:text-emerald-200 block">
                   Your Price (What You Earn in Naira ₦) *
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1105,7 +1140,7 @@ export const SellerDashboard: React.FC = () => {
                       required
                       value={formSellerPrice}
                       onChange={e => setFormSellerPrice(Number(e.target.value))}
-                      className="w-full h-11 pl-8 pr-3 rounded-2xl border border-emerald-300 bg-white text-xs sm:text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                      className="w-full h-11 pl-8 pr-3 rounded-2xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-[#1E2028] text-xs sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                     />
                   </div>
                   <div className="relative">
@@ -1119,21 +1154,21 @@ export const SellerDashboard: React.FC = () => {
                       value={formCompareAtPrice}
                       onChange={e => setFormCompareAtPrice(e.target.value)}
                       placeholder="Old price (optional discount)"
-                      className="w-full h-11 pl-8 pr-3 rounded-2xl border border-slate-200 bg-white text-xs font-semibold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                      className="w-full h-11 pl-8 pr-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                     />
                   </div>
                 </div>
 
-                <div className="pt-2 text-[11px] text-emerald-900 space-y-1">
+                <div className="pt-2 text-[11px] text-emerald-900 dark:text-emerald-200 space-y-1">
                   <div className="flex justify-between">
                     <span>Your earnings:</span>
                     <strong className="tabular-nums">{formatNaira(pricingBreakdown.sellerPrice)}</strong>
                   </div>
-                  <div className="flex justify-between text-emerald-700">
+                  <div className="flex justify-between text-emerald-700 dark:text-emerald-300">
                     <span>Shop It service fee (tiered):</span>
                     <span className="tabular-nums">+{formatNaira(pricingBreakdown.serviceFee)}</span>
                   </div>
-                  <div className="flex justify-between font-bold pt-1 border-t border-emerald-200/80 text-emerald-950">
+                  <div className="flex justify-between font-bold pt-1 border-t border-emerald-200/80 dark:border-emerald-800/50 text-emerald-950 dark:text-[#9FE870]">
                     <span>Buyer sees this display price:</span>
                     <span className="tabular-nums">{formatNaira(pricingBreakdown.displayPrice)}</span>
                   </div>
@@ -1142,19 +1177,19 @@ export const SellerDashboard: React.FC = () => {
 
               {/* Photo Upload */}
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">
+                <label className="font-semibold text-slate-700 dark:text-[#D4D4D8] block mb-1">
                   Product Photo (Auto-compressed for mobile networks)
                 </label>
                 <div className="flex items-center gap-3">
-                  <div className="w-14 h-14 rounded-2xl bg-slate-100 overflow-hidden border border-slate-200 shrink-0 flex items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-[#1E2028] overflow-hidden border border-slate-200 dark:border-[#27272A] shrink-0 flex items-center justify-center">
                     {formImage ? (
-                      <img src={formImage} alt="Preview" className="w-full h-full object-cover" />
+                      <img src={formImage} alt="Preview" className="w-full h-full object-cover object-center" />
                     ) : (
                       <Camera className="w-5 h-5 text-slate-400" />
                     )}
                   </div>
-                  <label className="flex-1 cursor-pointer border border-dashed border-slate-300 rounded-2xl p-3 text-center hover:bg-slate-50 transition-colors">
-                    <div className="flex items-center justify-center gap-1.5 text-slate-600 font-medium">
+                  <label className="flex-1 cursor-pointer border border-dashed border-slate-300 dark:border-[#27272A] rounded-2xl p-3 text-center hover:bg-slate-50 dark:hover:bg-[#1E2028] transition-colors">
+                    <div className="flex items-center justify-center gap-1.5 text-slate-600 dark:text-[#D4D4D8] font-medium">
                       <Upload className="w-4 h-4" />
                       <span>{isCompressing ? 'Uploading photo...' : 'Upload Product Photo'}</span>
                     </div>
@@ -1170,7 +1205,7 @@ export const SellerDashboard: React.FC = () => {
 
               {/* Description */}
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">
+                <label className="font-semibold text-slate-700 dark:text-[#D4D4D8] block mb-1">
                   Description &amp; Materials
                 </label>
                 <textarea
@@ -1179,14 +1214,34 @@ export const SellerDashboard: React.FC = () => {
                   value={formDescription}
                   onChange={e => setFormDescription(e.target.value)}
                   placeholder="Describe your handmade item, thread materials, scents, or styling tips..."
-                  className="w-full p-3 rounded-2xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                  className="w-full p-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
               </div>
 
+              {/* Item Location (Nigerian University OR Custom Area/Town) */}
+              <LocationPicker
+                compact
+                optional
+                label="Item Location (University or Town / Area)"
+                helperText="Buyers can filter by your university or custom town/area."
+                value={{
+                  state: formStateName,
+                  city: formCityName,
+                  campus: formCampus,
+                  area: formAreaName,
+                }}
+                onChange={next => {
+                  setFormStateName(next.state);
+                  setFormCityName(next.city);
+                  setFormCampus(next.campus);
+                  setFormAreaName(next.area);
+                }}
+              />
+
               {/* Customization Options */}
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
+              <div className="p-3.5 bg-slate-50 dark:bg-[#1E2028] rounded-2xl border border-slate-200 dark:border-[#27272A] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-800">Variations &amp; Customization</span>
+                  <span className="font-semibold text-slate-800 dark:text-white">Variations &amp; Customization</span>
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1194,51 +1249,51 @@ export const SellerDashboard: React.FC = () => {
                       onChange={e => setAllowsCustomName(e.target.checked)}
                       className="rounded accent-[#FF6B00]"
                     />
-                    <span className="text-[11px] text-slate-600">Custom names/initials</span>
+                    <span className="text-[11px] text-slate-600 dark:text-[#A1A1AA]">Custom names/initials</span>
                   </label>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[11px] text-slate-600 block mb-1">Colours</label>
+                    <label className="text-[11px] text-slate-600 dark:text-[#A1A1AA] block mb-1">Colours</label>
                     <input
                       type="text"
                       value={availableColors}
                       onChange={e => setAvailableColors(e.target.value)}
                       placeholder="Gold, Blue, Crystal"
-                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] text-xs bg-white dark:bg-[#15161C] text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-slate-600 block mb-1">Sizes</label>
+                    <label className="text-[11px] text-slate-600 dark:text-[#A1A1AA] block mb-1">Sizes</label>
                     <input
                       type="text"
                       value={availableSizes}
                       onChange={e => setAvailableSizes(e.target.value)}
                       placeholder="S, M, L, XL"
-                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] text-xs bg-white dark:bg-[#15161C] text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-slate-600 block mb-1">Lengths</label>
+                    <label className="text-[11px] text-slate-600 dark:text-[#A1A1AA] block mb-1">Lengths</label>
                     <input
                       type="text"
                       value={availableLengths}
                       onChange={e => setAvailableLengths(e.target.value)}
                       placeholder='30", 34", 38"'
-                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] text-xs bg-white dark:bg-[#15161C] text-slate-900 dark:text-white"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-3 border-t border-slate-100 pb-2">
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-3 border-t border-slate-100 dark:border-[#27272A] pb-2">
                 <button
                   type="button"
                   onClick={() => {
                     setIsAddModalOpen(false);
                     resetForm();
                   }}
-                  className="px-5 py-2.5 rounded-full text-slate-600 hover:bg-slate-100 font-bold min-h-[42px]"
+                  className="px-5 py-2.5 rounded-full text-slate-600 dark:text-[#A1A1AA] hover:bg-slate-100 dark:hover:bg-[#1E2028] font-bold min-h-[42px]"
                 >
                   Cancel
                 </button>

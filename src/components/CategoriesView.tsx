@@ -110,7 +110,7 @@ export const CategoriesView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-6">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-24 md:pb-10 space-y-6">
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -164,13 +164,13 @@ export const CategoriesView: React.FC = () => {
               key={cat.id}
               type="button"
               onClick={() => setSelectedCategory(isSelected ? 'all' : cat.id)}
-              className={`group text-left rounded-3xl p-3.5 sm:p-4 bg-white dark:bg-[#15161C] border transition-all shadow-xs hover:shadow-md flex flex-col gap-3 ${
+              className={`group text-left rounded-3xl p-3.5 sm:p-4 bg-white dark:bg-[#15161C] border transition-all shadow-xs hover:shadow-md flex flex-col justify-between gap-3 h-full ${
                 isSelected
                   ? 'border-[#FF6B00] ring-2 ring-[#FF6B00]/20'
                   : 'border-[#E4E4E7]/80 dark:border-[#27272A] hover:border-[#FF6B00]/60'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 w-full">
                 <div
                   className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden bg-gradient-to-br ${cat.accentGradient} flex items-center justify-center shrink-0 shadow-xs`}
                 >
@@ -178,7 +178,7 @@ export const CategoriesView: React.FC = () => {
                     <img
                       src={cat.image}
                       alt={cat.name}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
                     />
                   ) : cat.id === 'decor' ? (
                     <Lamp className="w-6 h-6 text-[#FF6B00]" />

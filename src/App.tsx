@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { Product, SuggestedSellerItem, ProfileSearchResult } from './types';
 import { getTrustCopy } from '../shared/trustAndLegalCopy';
+import { formatLocationLabel } from './data/nigerianLocations';
 
 function getGreetingLabel(): string {
   const hour = new Date().getHours();
@@ -266,7 +267,7 @@ const MarketplaceContent: React.FC = () => {
               <img
                 src="/images/promo_banner.jpg"
                 alt="Curated handmade beads, crochet and fragrances on Shop It"
-                className="absolute inset-0 w-full h-full object-cover opacity-55"
+                className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
               />
               <div className="absolute inset-0 bg-gradient-to-r from-[#111111]/90 via-[#111111]/65 to-transparent" />
               <div className="relative z-10 p-5 sm:p-8 md:p-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 min-h-[168px] sm:min-h-[200px]">
@@ -325,10 +326,10 @@ const MarketplaceContent: React.FC = () => {
                         const el = document.getElementById('marketplace-grid');
                         el?.scrollIntoView({ behavior: 'smooth' });
                       }}
-                      className="flex flex-col items-center gap-1.5 shrink-0 w-[68px] sm:w-[78px] group"
+                      className="flex flex-col items-center gap-1.5 shrink-0 w-[72px] sm:w-[82px] group"
                     >
                       <div
-                        className={`w-15 h-15 sm:w-17 sm:h-17 rounded-full overflow-hidden p-0.5 transition-all ${
+                        className={`w-16 h-16 sm:w-[68px] sm:h-[68px] rounded-full overflow-hidden p-0.5 transition-all ${
                           isActive
                             ? 'ring-2 ring-[#FF6B00] ring-offset-2 ring-offset-[#FAFAFA] dark:ring-offset-[#0D0E12]'
                             : 'ring-1 ring-neutral-200 dark:ring-[#27272A] group-hover:ring-[#FF6B00]'
@@ -341,7 +342,7 @@ const MarketplaceContent: React.FC = () => {
                             <img
                               src={cat.image}
                               alt={cat.shortName}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform"
                             />
                           ) : cat.id === 'decor' ? (
                             <Lamp className="w-6 h-6 text-[#FF6B00]" />
@@ -351,7 +352,7 @@ const MarketplaceContent: React.FC = () => {
                         </div>
                       </div>
                       <span
-                        className={`text-[11px] font-bold truncate max-w-full ${
+                        className={`text-[11px] font-bold text-center truncate w-full ${
                           isActive ? 'text-[#FF6B00]' : 'text-[#3F3F46] dark:text-[#D4D4D8]'
                         }`}
                       >
@@ -672,7 +673,7 @@ const MarketplaceContent: React.FC = () => {
                       >
                         <div className="w-10 h-10 rounded-full bg-[#FFF4EC] dark:bg-[#1E2028] border border-[#FED7AA] dark:border-[#27272A] overflow-hidden shrink-0 flex items-center justify-center font-black text-xs text-[#FF6B00]">
                           {prof.avatarUrl ? (
-                            <img src={prof.avatarUrl} alt={prof.displayName} className="w-full h-full object-cover" />
+                            <img src={prof.avatarUrl} alt={prof.displayName} className="w-full h-full object-cover object-center" />
                           ) : (
                             prof.displayName[0]?.toUpperCase() || 'M'
                           )}
@@ -686,7 +687,9 @@ const MarketplaceContent: React.FC = () => {
                           </div>
                           <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
                             {prof.displayName}
-                            {prof.campus ? ` · ${prof.campus}` : ''}
+                            {formatLocationLabel([prof.locationArea, prof.campus, prof.locationState])
+                              ? ` · ${formatLocationLabel([prof.locationArea, prof.campus, prof.locationState])}`
+                              : ''}
                             {` · ${prof.followersCount} followers`}
                           </div>
                         </div>
@@ -734,7 +737,7 @@ const MarketplaceContent: React.FC = () => {
                         <div className="flex items-center gap-2.5">
                           <div className="w-9 h-9 rounded-full bg-[#FFF4EC] dark:bg-[#1E2028] border border-[#FED7AA] dark:border-[#27272A] overflow-hidden shrink-0 flex items-center justify-center font-black text-xs text-[#FF6B00]">
                             {sel.avatarUrl ? (
-                              <img src={sel.avatarUrl} alt={sel.shopName} className="w-full h-full object-cover" />
+                              <img src={sel.avatarUrl} alt={sel.shopName} className="w-full h-full object-cover object-center" />
                             ) : (
                               sel.shopName[0]?.toUpperCase() || 'S'
                             )}
@@ -747,7 +750,7 @@ const MarketplaceContent: React.FC = () => {
                               )}
                             </div>
                             <div className="text-[10px] text-[#71717A] dark:text-[#A1A1AA] truncate">
-                              {sel.campus || sel.displayName}
+                              {formatLocationLabel([sel.locationArea, sel.campus]) || sel.displayName}
                             </div>
                           </div>
                         </div>
@@ -795,7 +798,7 @@ const MarketplaceContent: React.FC = () => {
                       key={seller.id}
                       onClick={() => openProfile(seller.profileSlug || seller.id)}
                       style={{ animationDelay: `${Math.min(idx * 50, 300)}ms` }}
-                      className="card-lift card-stagger bg-white dark:bg-[#15161C] p-4 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] dark:hover:border-[#FF6B00] transition-all cursor-pointer flex flex-col justify-between shadow-2xs hover:shadow-xs"
+                      className="card-lift card-stagger h-full bg-white dark:bg-[#15161C] p-4 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] dark:hover:border-[#FF6B00] transition-all cursor-pointer flex flex-col justify-between shadow-2xs hover:shadow-xs"
                     >
                       <div className="space-y-2.5">
                         <div className="flex items-center gap-2.5">
@@ -805,7 +808,7 @@ const MarketplaceContent: React.FC = () => {
                                 src={seller.logoUrl}
                                 alt={seller.shopName}
                                 referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-cover object-center"
                               />
                             ) : (
                               seller.shopName[0]
@@ -817,8 +820,8 @@ const MarketplaceContent: React.FC = () => {
                             </h4>
                             <div className="text-[11px] text-[#111111] font-bold truncate flex items-center gap-1">
                               <MapPin className="w-3 h-3 text-[#FF6B00] shrink-0" />
-                              <span className="bg-[#9FE870] text-[#111111] px-1.5 py-0.2 rounded text-[10px]">
-                                {seller.locationArea || seller.location?.area || 'Local Area'}
+                              <span className="bg-[#9FE870] text-[#111111] px-1.5 py-0.5 rounded-full text-[10px] truncate max-w-[160px]">
+                                {formatLocationLabel([seller.locationArea, seller.campus, seller.location?.state]) || 'Nigeria'}
                               </span>
                             </div>
                           </div>
@@ -942,7 +945,7 @@ const MarketplaceContent: React.FC = () => {
                   onChange={e => setSelectedSpotCampus(e.target.value)}
                   className="h-10 px-3 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-xs font-bold text-[#111111] dark:text-white"
                 >
-                  <option value="All">All Campuses ({safePickupSpots.length})</option>
+                  <option value="All">All Locations ({safePickupSpots.length})</option>
                   {Array.from(new Set(safePickupSpots.map(s => s.campus))).map(c => (
                     <option key={c} value={c}>{c}</option>
                   ))}

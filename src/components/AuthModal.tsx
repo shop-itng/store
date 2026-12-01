@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { UserRole } from '../types';
-import { NIGERIAN_STATES } from '../data/nigerianLocations';
+import { LocationPicker, LocationValue } from './LocationPicker';
 import { getTrustCopy } from '../../shared/trustAndLegalCopy';
 import {
   X,
@@ -80,11 +80,22 @@ export const AuthModal: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSendingResetEmail, setIsSendingResetEmail] = useState(false);
 
+  // Optional location during initial signup (buyer or prefilled for seller)
+  const [buyerLocation, setBuyerLocation] = useState<LocationValue>({
+    state: '',
+    city: '',
+    campus: '',
+    area: '',
+  });
+
   // Seller registration specifics (youth seller)
   const [shopName, setShopName] = useState('');
-  const [stateName, setStateName] = useState('Lagos');
-  const [cityName, setCityName] = useState('Lagos Mainland');
-  const [areaName, setAreaName] = useState('Yaba');
+  const [sellerLocation, setSellerLocation] = useState<LocationValue>({
+    state: 'Lagos',
+    city: 'Lagos Mainland',
+    campus: '',
+    area: '',
+  });
   const [bio, setBio] = useState('');
   const [under18, setUnder18] = useState(false);
   const [guardianName, setGuardianName] = useState('');
@@ -116,7 +127,7 @@ export const AuthModal: React.FC = () => {
     }
   }, [isAuthModalOpen, authTab, currentUser, pendingAuthData?.email, setAuthTab]);
 
-  // Sync under-18 and guardian info captured during Step 1 signup into Seller Setup step
+  // Sync under-18, guardian, and optional Step-1 location into Seller Setup step
   useEffect(() => {
     if (authTab === 'seller_register' && pendingAuthData) {
       if (typeof pendingAuthData.age === 'number' && pendingAuthData.age < 18) {
@@ -124,6 +135,18 @@ export const AuthModal: React.FC = () => {
       }
       if (pendingAuthData.guardianName && !guardianName) {
         setGuardianName(String(pendingAuthData.guardianName));
+      }
+      if (
+        pendingAuthData.locationState ||
+        pendingAuthData.campus ||
+        pendingAuthData.locationArea
+      ) {
+        setSellerLocation({
+          state: pendingAuthData.locationState || 'Lagos',
+          city: pendingAuthData.locationCity || '',
+          campus: pendingAuthData.campus || '',
+          area: pendingAuthData.locationArea || '',
+        });
       }
     }
   }, [authTab, pendingAuthData]);
@@ -481,6 +504,10 @@ export const AuthModal: React.FC = () => {
     signupLockRef.current = true;
     setIsSubmitting(true);
     try {
+      const cleanLocState = buyerLocation.state.trim();
+      const cleanLocCity = buyerLocation.city.trim();
+      const cleanLocCampus = buyerLocation.campus.trim();
+      const cleanLocArea = buyerLocation.area.trim();
       const authData = {
         id: `user_${Date.now()}`,
         name: name.trim(),
@@ -491,6 +518,19 @@ export const AuthModal: React.FC = () => {
         hasGuardianConsent: parsedAge < 18 ? guardianConsentGiven : true,
         guardianName: parsedAge < 18 ? signupGuardianName.trim() : undefined,
         agreedToTermsDate: new Date().toISOString(),
+        ...(cleanLocState ? { locationState: cleanLocState } : {}),
+        ...(cleanLocCity ? { locationCity: cleanLocCity } : {}),
+        ...(cleanLocCampus ? { campus: cleanLocCampus } : {}),
+        ...(cleanLocArea ? { locationArea: cleanLocArea } : {}),
+        ...(cleanLocState || cleanLocArea || cleanLocCampus
+          ? {
+              location: {
+                state: cleanLocState || 'Nigeria',
+                city: cleanLocCity || cleanLocArea || cleanLocCampus,
+                area: cleanLocArea || cleanLocCampus,
+              },
+            }
+          : {}),
       };
 
       const otpResult = await generateEmailOtp(cleanEmail, 'signup', { name: name.trim() });
@@ -576,24 +616,6 @@ export const AuthModal: React.FC = () => {
     }
   };
 
-  // Location Selector
-  const activeStateObj = NIGERIAN_STATES.find(s => s.state === stateName) || NIGERIAN_STATES[0];
-  const activeCityObj = activeStateObj.cities.find(c => c.city === cityName) || activeStateObj.cities[0];
-
-  const handleStateChange = (newVal: string) => {
-    setStateName(newVal);
-    const foundState = NIGERIAN_STATES.find(s => s.state === newVal) || NIGERIAN_STATES[0];
-    const defCity = foundState.cities[0]?.city || '';
-    setCityName(defCity);
-    setAreaName(foundState.cities[0]?.areas[0] || '');
-  };
-
-  const handleCityChange = (newVal: string) => {
-    setCityName(newVal);
-    const foundCity = activeStateObj.cities.find(c => c.city === newVal);
-    setAreaName(foundCity?.areas[0] || '');
-  };
-
   // 4. Seller Registration Step (Under-18 Guardian Name, no phone number field)
   const handleSellerFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -606,16 +628,27 @@ export const AuthModal: React.FC = () => {
       return;
     }
 
+    const cleanCampus = sellerLocation.campus.trim();
+    const cleanArea = sellerLocation.area.trim();
+    if (!cleanCampus && !cleanArea) {
+      const msg = 'Please select a university or enter your town / area.';
+      setModalError(msg);
+      notify(msg, 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
+      const resolvedArea = cleanArea || cleanCampus;
       const res = await submitSellerRegistration({
         shopName,
+        campus: cleanCampus,
         location: {
-          state: stateName,
-          city: cityName,
-          area: areaName,
+          state: sellerLocation.state || 'Nigeria',
+          city: sellerLocation.city || resolvedArea,
+          area: resolvedArea,
         },
-        locationArea: areaName,
+        locationArea: resolvedArea,
         bio,
         under18,
         guardianName: under18 ? guardianName.trim() : undefined,
@@ -648,14 +681,14 @@ export const AuthModal: React.FC = () => {
 
         {/* Tab Header: Sign In vs Sign Up */}
         {authTab !== 'seller_register' && authTab !== 'otp' && (authTab as any) !== 'new_device_otp' && (authTab as any) !== 'force_change_password' && (
-          <div className="flex border-b border-slate-100 pb-3 gap-6">
+          <div className="flex border-b border-slate-100 dark:border-[#27272A] pb-3 gap-6">
             <button
               type="button"
               onClick={() => setAuthTab('login')}
               className={`text-sm sm:text-base font-bold pb-1 transition-colors relative ${
                 authTab === 'login' || authTab === 'forgot_password'
-                  ? 'text-[#111111] font-black'
-                  : 'text-slate-400 hover:text-slate-600'
+                  ? 'text-[#111111] dark:text-white font-black'
+                  : 'text-slate-400 dark:text-[#A1A1AA] hover:text-slate-600 dark:hover:text-white'
               }`}
             >
               Sign In
@@ -668,8 +701,8 @@ export const AuthModal: React.FC = () => {
               onClick={() => setAuthTab('signup')}
               className={`text-sm sm:text-base font-bold pb-1 transition-colors relative ${
                 authTab === 'signup'
-                  ? 'text-[#111111] font-black'
-                  : 'text-slate-400 hover:text-slate-600'
+                  ? 'text-[#111111] dark:text-white font-black'
+                  : 'text-slate-400 dark:text-[#A1A1AA] hover:text-slate-600 dark:hover:text-white'
               }`}
             >
               Create Account
@@ -683,7 +716,7 @@ export const AuthModal: React.FC = () => {
         {modalError && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
+            className="flex items-start gap-2 rounded-xl border border-red-300 dark:border-rose-800 bg-red-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs font-semibold text-red-800 dark:text-rose-200"
           >
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
             <span>{modalError}</span>
@@ -694,27 +727,27 @@ export const AuthModal: React.FC = () => {
         {authTab === 'login' && (
           <form onSubmit={handleLoginFormSubmit} className="space-y-4">
             <div>
-              <h2 className="text-xl font-black text-[#111111]">Welcome Back</h2>
-              <p className="text-xs text-[#71717A] mt-1">
+              <h2 className="text-xl font-black text-[#111111] dark:text-white">Welcome Back</h2>
+              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
                 Enter your email address and password to sign in.
               </p>
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">Email Address</label>
+              <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 block mb-1">Email Address</label>
               <input
                 type="email"
                 required
                 value={loginEmail}
                 onChange={e => setLoginEmail(e.target.value)}
                 placeholder="name@gmail.com"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-slate-700">Password</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200">Password</label>
                 <button
                   type="button"
                   onClick={() => {
@@ -733,7 +766,7 @@ export const AuthModal: React.FC = () => {
                 value={loginPassword}
                 onChange={e => setLoginPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
@@ -970,10 +1003,10 @@ export const AuthModal: React.FC = () => {
         {authTab === 'signup' && (
           <form onSubmit={handleInitialSignup} className="space-y-4">
             <div>
-              <h2 className="text-xl font-black text-[#111111]">
+              <h2 className="text-xl font-black text-[#111111] dark:text-white">
                 {role === 'seller' ? 'Create Your Seller Account' : 'Join Shop It'}
               </h2>
-              <p className="text-xs text-[#71717A] mt-1">
+              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
                 {role === 'seller'
                   ? 'Step 1 of 3: Account details -> Step 2: Email OTP -> Step 3: Shop setup.'
                   : trustCopy.authTagline}
@@ -981,14 +1014,14 @@ export const AuthModal: React.FC = () => {
             </div>
 
             {/* Account Type Selector */}
-            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-[#1E2028] rounded-xl">
               <button
                 type="button"
                 onClick={() => setRole('buyer')}
                 className={`py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
                   role === 'buyer'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-[#15161C] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <User className="w-3.5 h-3.5" />
@@ -999,8 +1032,8 @@ export const AuthModal: React.FC = () => {
                 onClick={() => setRole('seller')}
                 className={`py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
                   role === 'seller'
-                    ? 'bg-white text-[#111111] shadow-xs font-black'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white shadow-xs font-black'
+                    : 'text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Store className="w-3.5 h-3.5 text-[#FF6B00]" />
@@ -1009,19 +1042,19 @@ export const AuthModal: React.FC = () => {
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">Full Name</label>
+              <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 block mb-1">Full Name</label>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={e => setName(e.target.value)}
                 placeholder="e.g. Damilola Adeyemi"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">Email Address</label>
+              <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 block mb-1">Email Address</label>
               <input
                 type="email"
                 required
@@ -1031,12 +1064,12 @@ export const AuthModal: React.FC = () => {
                   if (signupCooldown > 0) setSignupCooldown(0);
                 }}
                 placeholder="name@gmail.com"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
                 Create Password
               </label>
               <input
@@ -1046,14 +1079,14 @@ export const AuthModal: React.FC = () => {
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 placeholder="At least 8 characters"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-slate-700">Your Age *</label>
-                <span className="text-[11px] text-slate-500">Minimum age is 10</span>
+                <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200">Your Age *</label>
+                <span className="text-[11px] text-slate-500 dark:text-[#A1A1AA]">Minimum age is 10</span>
               </div>
               <input
                 type="number"
@@ -1063,7 +1096,7 @@ export const AuthModal: React.FC = () => {
                 value={signupAge}
                 onChange={e => setSignupAge(e.target.value)}
                 placeholder="e.g. 16"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
               {signupAge && parseInt(signupAge, 10) < 10 && (
                 <p className="text-[11px] text-red-600 font-bold mt-1">
@@ -1105,6 +1138,16 @@ export const AuthModal: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {/* Optional Location Picker for all users (University or Town / Area) */}
+            <LocationPicker
+              value={buyerLocation}
+              onChange={setBuyerLocation}
+              optional
+              compact
+              label="Your Location (University, Town or Area)"
+              areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+            />
 
             {/* Terms and Privacy Policy Agreement */}
             <div className="flex items-start gap-2 pt-1">
@@ -1234,15 +1277,15 @@ export const AuthModal: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#FF6B00]" />
-                <h2 className="text-xl font-black text-[#111111]">Artisan Shop Setup</h2>
+                <h2 className="text-xl font-black text-[#111111] dark:text-white">Artisan Shop Setup</h2>
               </div>
-              <p className="text-xs text-[#71717A] mt-1">
+              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
                 Tell buyers about your handmade crafts, beads, or fashion brand.
               </p>
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
                 Shop / Brand Name *
               </label>
               <input
@@ -1251,62 +1294,21 @@ export const AuthModal: React.FC = () => {
                 value={shopName}
                 onChange={e => setShopName(e.target.value)}
                 placeholder="e.g. Beads By Tiwa"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
-            {/* Location Selector */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">State</label>
-                <select
-                  value={stateName}
-                  onChange={e => handleStateChange(e.target.value)}
-                  className="w-full h-11 px-3 rounded-2xl border border-slate-200 text-xs text-slate-900 bg-white"
-                >
-                  {NIGERIAN_STATES.map(s => (
-                    <option key={s.state} value={s.state}>
-                      {s.state}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">City / L.G.A</label>
-                <select
-                  value={cityName}
-                  onChange={e => handleCityChange(e.target.value)}
-                  className="w-full h-11 px-3 rounded-2xl border border-slate-200 text-xs text-slate-900 bg-white"
-                >
-                  {activeStateObj.cities.map(c => (
-                    <option key={c.city} value={c.city}>
-                      {c.city}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            {/* Location Picker: All Nigerian Universities or Any Custom Area/Town */}
+            <LocationPicker
+              value={sellerLocation}
+              onChange={setSellerLocation}
+              compact
+              label="Shop Location (University or Town / Area)"
+              areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+            />
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
-                Neighborhood / Campus Area *
-              </label>
-              <div className="relative">
-                <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  required
-                  value={areaName}
-                  onChange={e => setAreaName(e.target.value)}
-                  placeholder="e.g. Akoka / UNILAG / Yaba"
-                  className="w-full h-11 pl-9 pr-3.5 rounded-2xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
                 Artisan Bio &amp; Craft Specialty *
               </label>
               <textarea
@@ -1315,7 +1317,7 @@ export const AuthModal: React.FC = () => {
                 value={bio}
                 onChange={e => setBio(e.target.value)}
                 placeholder="What handmade products do you make? (crochet, beaded bags, fragrance oils, etc.)"
-                className="w-full p-3 rounded-2xl border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+                className="w-full p-3 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
               />
             </div>
 
@@ -1365,7 +1367,7 @@ export const AuthModal: React.FC = () => {
               disabled={isSubmitting}
               className="w-full h-12 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white font-bold rounded-full text-xs sm:text-sm transition-all shadow-md shadow-[#FF6B00]/20 active:scale-[0.99] disabled:opacity-60"
             >
-              {isSubmitting ? 'Creating Seller Shop...' : 'Launch My Shop On Campus'}
+              {isSubmitting ? 'Creating Seller Shop...' : 'Launch My Shop'}
             </button>
           </form>
         )}

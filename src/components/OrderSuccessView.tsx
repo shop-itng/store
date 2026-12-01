@@ -9,27 +9,209 @@ import {
   Heart,
   Sparkles,
   ArrowRight,
+  Clock,
+  AlertTriangle,
+  RefreshCw,
+  Loader2,
+  RotateCcw,
 } from 'lucide-react';
 
 export const OrderSuccessView: React.FC = () => {
   const {
     lastCompletedOrder,
+    paymentVerification,
+    verifyPaymentReference,
     orders,
+    cart,
     setActiveView,
+    openCheckoutModal,
   } = useApp();
 
-  const latestOrder =
+  const status = paymentVerification?.status || (lastCompletedOrder ? 'paid' : 'verifying');
+  const activeRef = paymentVerification?.reference || lastCompletedOrder?.reference || '';
+
+  const matchedOrder =
     (lastCompletedOrder
       ? orders.find(o => o.id === lastCompletedOrder.orderId || o.paymentReference === lastCompletedOrder.reference)
-      : null) || orders[0] || null;
+      : paymentVerification?.orderId
+      ? orders.find(o => o.id === paymentVerification.orderId)
+      : null) || (status === 'paid' ? orders[0] : null) || null;
 
-  const orderId = lastCompletedOrder?.orderId || latestOrder?.id || 'Processing';
-  const amountPaid = lastCompletedOrder?.amountPaid || latestOrder?.grandTotal || 0;
+  const orderId =
+    paymentVerification?.orderId ||
+    lastCompletedOrder?.orderId ||
+    matchedOrder?.id ||
+    (activeRef ? activeRef.slice(-8) : 'Pending');
+
+  const amountPaid =
+    paymentVerification?.amountPaid ??
+    lastCompletedOrder?.amountPaid ??
+    matchedOrder?.grandTotal ??
+    0;
+
   const paymentMethod =
+    paymentVerification?.paymentMethod ||
     lastCompletedOrder?.paymentMethod ||
-    (latestOrder?.paymentMethod
-      ? `Paystack (${latestOrder.paymentMethod.replace('paystack_', '').replace('_', ' ').toUpperCase()})`
-      : 'Paystack');
+    (matchedOrder?.paymentMethod
+      ? `Paystack (${matchedOrder.paymentMethod.replace('paystack_', '').replace('_', ' ').toUpperCase()})`
+      : 'Paystack Checkout');
+
+  if (status === 'verifying') {
+    return (
+      <div className="max-w-lg mx-auto px-4 sm:px-6 py-8 sm:py-14">
+        <div className="rounded-[32px] bg-white dark:bg-[#15161C] border border-[#E4E4E7]/80 dark:border-[#27272A] shadow-[0_24px_60px_-20px_rgba(17,17,17,0.14)] p-6 sm:p-9 text-center space-y-6 animate-fade-in-up">
+          <div className="w-20 h-20 mx-auto rounded-full bg-[#FFF4EC] dark:bg-[#FF6B00]/15 flex items-center justify-center">
+            <Loader2 className="w-9 h-9 text-[#FF6B00] animate-spin" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-2xl font-extrabold text-[#111111] dark:text-white tracking-tight">
+              Confirming payment
+            </h1>
+            <p className="text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
+              Checking your Paystack transaction status. This takes just a moment.
+            </p>
+          </div>
+          {activeRef && (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
+              <span>Ref:</span>
+              <strong className="text-[#111111] dark:text-white">{activeRef}</strong>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'failed') {
+    return (
+      <div className="max-w-lg mx-auto px-4 sm:px-6 py-8 sm:py-14">
+        <div className="rounded-[32px] bg-white dark:bg-[#15161C] border border-rose-200/80 dark:border-rose-900/50 shadow-[0_24px_60px_-20px_rgba(17,17,17,0.14)] p-6 sm:p-9 text-center space-y-6 animate-fade-in-up">
+          <div className="w-20 h-20 mx-auto rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-200 dark:border-rose-900/60">
+            <AlertTriangle className="w-9 h-9" />
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#111111] dark:text-white tracking-tight">
+              Payment not completed
+            </h1>
+            <p className="text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
+              {paymentVerification?.message ||
+                'Your Paystack checkout did not finish. If you cancelled early, no payment was captured.'}
+            </p>
+          </div>
+
+          {activeRef && (
+            <div className="rounded-2xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] p-4 text-left space-y-2 text-xs sm:text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#71717A] dark:text-[#A1A1AA] font-medium">Reference</span>
+                <span className="font-mono font-bold text-[#111111] dark:text-white truncate">
+                  {activeRef}
+                </span>
+              </div>
+              {amountPaid > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#71717A] dark:text-[#A1A1AA] font-medium">Order amount</span>
+                  <span className="font-extrabold text-[#111111] dark:text-white tabular-nums">
+                    {formatNaira(amountPaid)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (cart.length > 0) {
+                  setActiveView('cart');
+                  openCheckoutModal();
+                } else {
+                  setActiveView('orders');
+                }
+              }}
+              className="flex-1 h-12 btn-brand-primary text-sm flex items-center justify-center gap-2"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>{cart.length > 0 ? 'Try Payment Again' : 'View My Orders'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('catalog')}
+              className="flex-1 h-12 btn-brand-dark text-sm flex items-center justify-center gap-2"
+            >
+              <ShoppingBag className="w-4 h-4 text-[#9FE870]" />
+              <span>Back to Shop</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'pending') {
+    return (
+      <div className="max-w-lg mx-auto px-4 sm:px-6 py-8 sm:py-14">
+        <div className="rounded-[32px] bg-white dark:bg-[#15161C] border border-amber-200/80 dark:border-amber-900/50 shadow-[0_24px_60px_-20px_rgba(17,17,17,0.14)] p-6 sm:p-9 text-center space-y-6 animate-fade-in-up">
+          <div className="w-20 h-20 mx-auto rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center border border-amber-200 dark:border-amber-800/60">
+            <Clock className="w-9 h-9" />
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#111111] dark:text-white tracking-tight">
+              Payment pending confirmation
+            </h1>
+            <p className="text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
+              {paymentVerification?.message ||
+                'Bank transfers and USSD payments can take a few moments to clear. Tap below to re-check status.'}
+            </p>
+          </div>
+
+          {(activeRef || orderId) && (
+            <div className="rounded-2xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] p-4 text-left space-y-2.5 text-xs sm:text-sm">
+              {paymentVerification?.orderId && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#71717A] dark:text-[#A1A1AA] font-medium">Order ID</span>
+                  <span className="font-extrabold text-[#111111] dark:text-white tabular-nums">
+                    #{paymentVerification.orderId}
+                  </span>
+                </div>
+              )}
+              {activeRef && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#71717A] dark:text-[#A1A1AA] font-medium">Reference</span>
+                  <span className="font-mono font-bold text-[#111111] dark:text-white truncate">
+                    {activeRef}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-1">
+            {activeRef && (
+              <button
+                type="button"
+                onClick={() => void verifyPaymentReference(activeRef)}
+                className="flex-1 h-12 btn-brand-primary text-sm flex items-center justify-center gap-2"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Check Payment Status</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveView('orders')}
+              className="flex-1 h-12 btn-brand-dark text-sm flex items-center justify-center gap-2"
+            >
+              <Package className="w-4 h-4 text-[#9FE870]" />
+              <span>Track Order</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-lg mx-auto px-4 sm:px-6 py-8 sm:py-14">
@@ -51,10 +233,11 @@ export const OrderSuccessView: React.FC = () => {
 
         <div className="space-y-2">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#111111] dark:text-white tracking-tight">
-            Order placed
+            Payment confirmed · Order placed
           </h1>
           <p className="text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
-            Your payment is confirmed and held safely until your handmade item arrives.
+            {paymentVerification?.message ||
+              'Your payment is confirmed and held safely until your handmade item arrives.'}
           </p>
         </div>
 

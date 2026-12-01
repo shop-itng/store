@@ -334,7 +334,7 @@ export const AccountSettingsView: React.FC = () => {
       </section>
 
       {/* Section 2: Change Email (2-step OTP) */}
-      <section className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-5 space-y-4">
+      <section className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#FFF4EC] dark:bg-[#1E2028] text-[#FF6B00] flex items-center justify-center">
             <Mail className="w-4 h-4" />
@@ -420,7 +420,7 @@ export const AccountSettingsView: React.FC = () => {
       </section>
 
       {/* Section 3: Notification Preferences */}
-      <section className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-5 space-y-4">
+      <section className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#FFF4EC] dark:bg-[#1E2028] text-[#FF6B00] flex items-center justify-center">
             <Bell className="w-4 h-4" />
@@ -472,7 +472,7 @@ export const AccountSettingsView: React.FC = () => {
       </section>
 
       {/* Section 4: Privacy Settings */}
-      <section className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-5 space-y-4">
+      <section className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#FFF4EC] dark:bg-[#1E2028] text-[#FF6B00] flex items-center justify-center">
             <Lock className="w-4 h-4" />
@@ -588,7 +588,7 @@ export const AccountSettingsView: React.FC = () => {
       </section>
 
       {/* Section 4b: Blocked Accounts */}
-      <section className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-5 space-y-4">
+      <section className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center">
             <Ban className="w-4 h-4" />
@@ -620,7 +620,7 @@ export const AccountSettingsView: React.FC = () => {
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="w-9 h-9 rounded-full overflow-hidden border border-[#E4E4E7] dark:border-[#27272A] bg-[#FFF4EC] flex items-center justify-center font-black text-xs text-[#FF6B00] shrink-0">
                     {item.avatarUrl ? (
-                      <img src={item.avatarUrl} alt={item.displayName} className="w-full h-full object-cover" />
+                      <img src={item.avatarUrl} alt={item.displayName} className="w-full h-full object-cover object-center" />
                     ) : (
                       item.displayName[0]?.toUpperCase() || 'M'
                     )}
@@ -650,7 +650,7 @@ export const AccountSettingsView: React.FC = () => {
 
       {/* Section 5: Data Portability & Delete Account */}
       <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] p-5 flex flex-col justify-between gap-4">
+        <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-[#EFEFF2] dark:border-[#27272A] shadow-sm p-5 flex flex-col justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-black text-[#111111] dark:text-white flex items-center gap-2">
               <Download className="w-4 h-4 text-[#FF6B00]" />
@@ -664,14 +664,14 @@ export const AccountSettingsView: React.FC = () => {
             type="button"
             disabled={exporting}
             onClick={handleExport}
-            className="px-4 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#FFF4EC] dark:bg-[#1E2028] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-black text-xs flex items-center justify-center gap-2"
+            className="min-h-[44px] px-4 py-2.5 rounded-full bg-[#FAFAFA] hover:bg-[#FFF4EC] dark:bg-[#1E2028] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-black text-xs flex items-center justify-center gap-2"
           >
             <Download className="w-4 h-4 text-[#FF6B00]" />
             <span>{exporting ? 'Preparing Export...' : 'Download JSON Data'}</span>
           </button>
         </div>
 
-        <div className="bg-white dark:bg-[#15161C] rounded-2xl border border-rose-200 dark:border-rose-900/50 p-5 flex flex-col justify-between gap-4">
+        <div className="bg-white dark:bg-[#15161C] rounded-3xl border border-rose-200 dark:border-rose-900/50 shadow-sm p-5 flex flex-col justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-black text-rose-700 dark:text-rose-400 flex items-center gap-2">
               <Trash2 className="w-4 h-4" />
@@ -684,7 +684,7 @@ export const AccountSettingsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsDeleteModalOpen(true)}
-            className="px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 font-black text-xs flex items-center justify-center gap-2"
+            className="min-h-[44px] px-4 py-2.5 rounded-full bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 font-black text-xs flex items-center justify-center gap-2"
           >
             <Trash2 className="w-4 h-4" />
             <span>Delete My Account</span>

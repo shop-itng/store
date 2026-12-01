@@ -36,7 +36,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
     >
       {/* Large Rounded Image */}
       <div className="p-2 pb-0">
-        <div className="relative aspect-[4/3.8] w-full rounded-2xl bg-[#F4F4F5] dark:bg-[#1E2028] overflow-hidden">
+        <div className="relative aspect-square w-full rounded-2xl bg-[#F4F4F5] dark:bg-[#1E2028] overflow-hidden">
           {!lowDataMode && !imageError && mainImage && !imageLoaded && (
             <div className="absolute inset-0 skeleton-shimmer z-0" />
           )}
@@ -54,7 +54,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
               loading="lazy"
               onLoad={() => setImageLoaded(true)}
               onError={() => setImageError(true)}
-              className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-105 ${
+              className={`w-full h-full object-cover object-center transition-all duration-300 group-hover:scale-105 ${
                 imageLoaded ? 'opacity-100' : 'opacity-0'
               }`}
             />
@@ -105,9 +105,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
       </div>
 
       {/* Card Body: Name, Seller, Price, Star Rating */}
-      <div className="p-3 sm:p-3.5 flex flex-col flex-1 justify-between gap-2 min-w-0">
+      <div className="p-3 sm:p-3.5 flex flex-col flex-1 justify-between gap-2.5 min-w-0 text-left">
         <div className="space-y-1 min-w-0">
-          <h3 className="text-xs sm:text-sm font-bold text-[#111111] dark:text-white line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors">
+          <h3 className="text-xs sm:text-sm font-bold text-[#111111] dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[40px] group-hover:text-[#FF6B00] transition-colors">
             {product.title}
           </h3>
           <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
@@ -117,17 +117,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
 
         <div className="flex items-end justify-between gap-1.5 pt-1 min-w-0">
           <div className="min-w-0">
-            <div className="text-sm sm:text-base font-extrabold text-[#111111] dark:text-white tracking-tight tabular-nums truncate">
+            <div className="text-sm sm:text-base font-extrabold text-[#111111] dark:text-white tracking-tight tabular-nums leading-tight truncate">
               {formatNaira(product.displayPrice)}
             </div>
             {hasDiscount && product.compareAtPrice && (
-              <div className="text-[11px] text-[#A1A1AA] line-through tabular-nums truncate">
+              <div className="text-[11px] text-[#A1A1AA] line-through tabular-nums leading-tight truncate mt-0.5">
                 {formatNaira(product.compareAtPrice)}
               </div>
             )}
           </div>
 
-          <div className="flex items-center gap-0.5 text-[11px] font-bold text-[#111111] dark:text-white shrink-0 tabular-nums">
+          <div className="flex items-center gap-0.5 text-[11px] font-bold text-[#111111] dark:text-white shrink-0 tabular-nums leading-none pb-0.5">
             <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
             <span>{product.rating.toFixed(1)}</span>
           </div>

@@ -463,6 +463,7 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
       shopName,
       campus,
       location,
+      locationArea,
       bio,
       signupVerificationToken,
     } = req.body;
@@ -532,8 +533,10 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
     const userId = `user_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const passwordHash = hashPassword(cleanPassword);
     const defaultDisplayName = extractFirstName(cleanName);
-    const resolvedCampus = campus ? String(campus).trim() : (userRole === 'seller' ? 'Lagos Mainland' : '');
-    const resolvedArea = location?.area ? String(location.area).trim() : (userRole === 'seller' ? 'Yaba' : '');
+    const resolvedState = location?.state ? String(location.state).trim() : (userRole === 'seller' ? 'Lagos' : '');
+    const resolvedCity = location?.city ? String(location.city).trim() : resolvedState;
+    const resolvedCampus = campus ? String(campus).trim() : '';
+    const resolvedArea = String(locationArea || location?.area || resolvedCampus || '').trim();
     const resolvedBio = bio ? String(bio).trim().slice(0, 200) : '';
     const isVerifiedEmail = true;
     const initialPrivacy = isMinorAccount({ age: parsedAge }) ? UNDER_18_PRIVACY_SETTINGS : DEFAULT_PRIVACY_SETTINGS;
@@ -557,12 +560,12 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
 
       const userInsert = await client.query(
         `INSERT INTO shopit_users (
-          id, email, name, display_name, profile_slug, bio, campus, location_area,
+          id, email, name, display_name, profile_slug, bio, location_state, campus, location_area,
           interests, notification_prefs, privacy_settings,
           password_hash, role, is_verified_email, age, has_guardian_consent, guardian_name,
           last_seen_at, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '[]'::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, NOW(), NOW(), NOW())
-        RETURNING id, email, name, display_name, profile_slug, avatar_url, cover_url, bio, campus, location_area, interests, notification_prefs, privacy_settings, role, is_verified_email, age, has_guardian_consent, guardian_name, created_at`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '[]'::jsonb, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16, $17, NOW(), NOW(), NOW())
+        RETURNING id, email, name, display_name, profile_slug, avatar_url, cover_url, bio, location_state, campus, location_area, interests, notification_prefs, privacy_settings, role, is_verified_email, age, has_guardian_consent, guardian_name, created_at`,
         [
           userId,
           cleanEmail,
@@ -570,6 +573,7 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
           defaultDisplayName,
           profileSlug,
           resolvedBio,
+          resolvedState || null,
           resolvedCampus || null,
           resolvedArea || null,
           JSON.stringify(DEFAULT_NOTIFICATION_PREFS),
@@ -599,10 +603,10 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
             defaultDisplayName,
             cleanEmail,
             bio ? String(bio).trim() : '',
-            campus ? String(campus).trim() : 'Lagos Mainland',
-            location?.state || 'Lagos',
-            location?.city || 'Lagos Mainland',
-            location?.area || 'Yaba',
+            resolvedCampus,
+            resolvedState || 'Lagos',
+            resolvedCity || resolvedState || 'Lagos',
+            resolvedArea || 'Nigeria',
             parsedAge < 18,
             Boolean(hasGuardianConsent),
             guardianName ? String(guardianName).trim() : null,
@@ -621,12 +625,12 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
       // Atomic Admin Alert & Notification inside the exact same transaction as user creation
       const roleLabel = userRole === 'seller' ? 'Seller' : 'Buyer';
       const txShopName = sellerProfile?.shop_name || (shopName ? String(shopName).trim() : null);
-      const txCampus = sellerProfile?.campus || (campus ? String(campus).trim() : null);
-      const txArea = sellerProfile?.location_area || location?.area || null;
+      const txCampus = sellerProfile?.campus || resolvedCampus || null;
+      const txArea = sellerProfile?.location_area || resolvedArea || null;
       const alertTitle = `New ${roleLabel} Registered: ${cleanName}`;
       const alertMsg =
         userRole === 'seller'
-          ? `${cleanName} (${cleanEmail}) registered Seller Shop "${txShopName || cleanName}" at ${txCampus || 'Campus'}.`
+          ? `${cleanName} (${cleanEmail}) registered Seller Shop "${txShopName || cleanName}" at ${txCampus || txArea || resolvedState || 'Nigeria'}.`
           : `${cleanName} (${cleanEmail}) joined Shop It as a Buyer (Age ${parsedAge}).`;
 
       await client.query(
@@ -761,6 +765,7 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
         avatarUrl: txResult.savedUser.avatar_url || undefined,
         coverUrl: txResult.savedUser.cover_url || undefined,
         bio: txResult.savedUser.bio || '',
+        locationState: txResult.savedUser.location_state || resolvedState || undefined,
         campus: txResult.savedUser.campus || undefined,
         locationArea: txResult.savedUser.location_area || undefined,
         interests: Array.isArray(txResult.savedUser.interests) ? txResult.savedUser.interests : [],
@@ -819,7 +824,9 @@ router.post('/auth/login', async (req, res) => {
     }
 
     const userRes = await dbQuery(
-      `SELECT u.*, s.id as seller_id, s.shop_name, s.verification_status, s.is_verified_seller, s.bio, s.campus
+      `SELECT u.*, s.id as seller_id, s.shop_name, s.verification_status, s.is_verified_seller,
+              s.bio as s_bio, s.campus as s_campus, s.location_state as s_location_state,
+              s.location_city as s_location_city, s.location_area as s_location_area
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE LOWER(u.email) = LOWER($1)`,
@@ -926,9 +933,10 @@ router.post('/auth/login', async (req, res) => {
       profileSlug: userRow.profile_slug || userRow.id,
       avatarUrl: userRow.avatar_url || undefined,
       coverUrl: userRow.cover_url || undefined,
-      bio: userRow.bio || '',
-      campus: userRow.campus || undefined,
-      locationArea: userRow.location_area || undefined,
+      bio: userRow.bio || userRow.s_bio || '',
+      locationState: userRow.location_state || userRow.s_location_state || undefined,
+      campus: userRow.campus || userRow.s_campus || undefined,
+      locationArea: userRow.location_area || userRow.s_location_area || undefined,
       interests: Array.isArray(userRow.interests) ? userRow.interests : [],
       notificationPrefs: sanitizeNotificationPrefs(userRow.notification_prefs, DEFAULT_NOTIFICATION_PREFS),
       privacySettings: sanitizePrivacySettings(
@@ -953,8 +961,10 @@ router.post('/auth/login', async (req, res) => {
         shopName: userRow.shop_name || `${sanitizedUser.displayName}'s Shop`,
         verificationStatus: userRow.verification_status || 'not_started',
         isVerifiedSeller: Boolean(userRow.is_verified_seller),
-        bio: userRow.bio || '',
-        campus: userRow.campus || 'Lagos Mainland',
+        bio: userRow.s_bio || userRow.bio || '',
+        locationState: userRow.s_location_state || userRow.location_state || 'Lagos',
+        campus: userRow.s_campus || userRow.campus || '',
+        locationArea: userRow.s_location_area || userRow.location_area || '',
       };
     }
 
@@ -1406,8 +1416,8 @@ async function loadHydratedUserProfile(userId: string): Promise<{
         pickupSpots: Array.isArray(parsedDeliveryOptions?.pickupSpots) ? parsedDeliveryOptions.pickupSpots : [],
       },
       locationState: row.s_location_state || row.location_state || 'Lagos',
-      campus: row.s_campus || row.campus || 'Lagos Mainland',
-      locationArea: row.s_area || row.location_area || 'Yaba',
+      campus: row.s_campus || row.campus || '',
+      locationArea: row.s_area || row.location_area || '',
       vacationMode: Boolean(row.vacation_mode),
       logoUrl: row.s_logo_url || row.avatar_url || undefined,
       bannerUrl: row.s_banner_url || row.cover_url || undefined,
@@ -3048,9 +3058,9 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           paymentMethod || 'paystack_card',
           reference,
           handshakeOtp,
-          campus || 'Lagos Mainland',
-          deliveryArea || campus || 'Campus Hub',
-          pickupPoint || 'Main Security Gate Hub',
+          campus || deliveryArea || '',
+          deliveryArea || campus || 'Nigeria',
+          pickupPoint || 'Buyer Arranged Delivery',
         ]
       );
 

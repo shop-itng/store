@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { NIGERIAN_STATES } from '../data/nigerianLocations';
+import { LocationPicker } from './LocationPicker';
 import { ProductCategory } from '../types';
 import { getPricingBreakdown, formatNaira } from '../utils/pricing';
 import { clientContainsForbiddenContactInfo } from '../utils/profileConstants';
@@ -65,10 +65,11 @@ export const QuickListModal: React.FC = () => {
     currentUser?.role === 'admin'
   );
 
-  // Location selector (State > City > Area)
+  // Location selector (University or State > City > Custom Area)
   const [stateName, setStateName] = useState(userLocation.state || 'Lagos');
-  const [cityName, setCityName] = useState(userLocation.city || 'Lagos Mainland');
-  const [areaName, setAreaName] = useState(userLocation.area || 'Yaba');
+  const [cityName, setCityName] = useState(userLocation.city || '');
+  const [campusName, setCampusName] = useState(currentSeller?.campus ?? '');
+  const [areaName, setAreaName] = useState(currentSeller?.locationArea || userLocation.area || '');
 
   // Craft state
   const [title, setTitle] = useState('');
@@ -109,9 +110,16 @@ export const QuickListModal: React.FC = () => {
       setAllowsCustomName(Boolean(editingProduct.customization?.allowsCustomName));
       setPickupFee(editingProduct.delivery?.pickupFee ?? 0);
       setLocalDeliveryFee(editingProduct.delivery?.localDeliveryFee ?? 0);
-      setStateName(editingProduct.location?.state || userLocation.state || 'Lagos');
-      setCityName(editingProduct.location?.city || userLocation.city || 'Lagos Mainland');
-      setAreaName(editingProduct.location?.area || editingProduct.locationArea || userLocation.area || 'Yaba');
+      setStateName(editingProduct.location?.state || currentSeller?.location?.state || userLocation.state || 'Lagos');
+      setCityName(editingProduct.location?.city || currentSeller?.location?.city || userLocation.city || '');
+      setCampusName(editingProduct.sellerCampus ?? currentSeller?.campus ?? '');
+      setAreaName(
+        editingProduct.location?.area ||
+          editingProduct.locationArea ||
+          currentSeller?.locationArea ||
+          userLocation.area ||
+          ''
+      );
     } else {
       setTitle('');
       setCategory('beads');
@@ -126,30 +134,14 @@ export const QuickListModal: React.FC = () => {
       setAllowsCustomName(false);
       setPickupFee(0);
       setLocalDeliveryFee(0);
-      setStateName(userLocation.state || 'Lagos');
-      setCityName(userLocation.city || 'Lagos Mainland');
-      setAreaName(userLocation.area || 'Yaba');
+      setStateName(currentSeller?.location?.state || currentUser?.locationState || userLocation.state || 'Lagos');
+      setCityName(currentSeller?.location?.city || userLocation.city || '');
+      setCampusName(currentSeller?.campus ?? currentUser?.campus ?? '');
+      setAreaName(currentSeller?.locationArea || currentUser?.locationArea || userLocation.area || '');
     }
-  }, [isQuickListModalOpen, editingProduct, userLocation]);
+  }, [isQuickListModalOpen, editingProduct, userLocation, currentSeller, currentUser]);
 
   if (!isQuickListModalOpen) return null;
-
-  const activeStateObj = NIGERIAN_STATES.find(s => s.state === stateName) || NIGERIAN_STATES[0];
-  const activeCityObj = activeStateObj.cities.find(c => c.city === cityName) || activeStateObj.cities[0];
-
-  const handleStateChange = (newVal: string) => {
-    setStateName(newVal);
-    const foundState = NIGERIAN_STATES.find(s => s.state === newVal) || NIGERIAN_STATES[0];
-    const defCity = foundState.cities[0]?.city || '';
-    setCityName(defCity);
-    setAreaName(foundState.cities[0]?.areas[0] || '');
-  };
-
-  const handleCityChange = (newVal: string) => {
-    setCityName(newVal);
-    const foundCity = activeStateObj.cities.find(c => c.city === newVal);
-    setAreaName(foundCity?.areas[0] || '');
-  };
 
   const pricing = getPricingBreakdown(sellerPrice);
 
@@ -225,6 +217,14 @@ export const QuickListModal: React.FC = () => {
           }
         : undefined;
 
+    const cleanCampus = campusName.trim();
+    const cleanArea = areaName.trim() || cleanCampus;
+    const displayArea = cleanArea || stateName || 'Nigeria';
+    if (!cleanCampus && !cleanArea) {
+      notify('Please pick a university or enter a town / area for this product.', 'error');
+      return;
+    }
+
     const seller = currentSeller || sellers[0];
     const sId = seller?.id || currentUser?.id || `seller_${Date.now()}`;
     const sName = seller?.shopName || currentUser?.displayName || currentUser?.name || 'Independent Maker';
@@ -234,20 +234,21 @@ export const QuickListModal: React.FC = () => {
       if (editingProduct) {
         await updateProduct(editingProduct.id, {
           title: title.trim(),
-          description: description.trim() || `${title.trim()} crafted with care in ${areaName}.`,
+          description: description.trim() || `${title.trim()} crafted with care in ${displayArea}.`,
           category,
           sellerPrice,
           compareAtPrice: validCompareAt,
           stock,
           images: [imageUrl, ...(editingProduct.images?.slice(1) || [])],
-          location: { state: stateName, city: cityName, area: areaName },
-          locationArea: areaName,
+          sellerCampus: cleanCampus,
+          location: { state: stateName || 'Nigeria', city: cityName || displayArea, area: displayArea },
+          locationArea: displayArea,
           isDraft: saveAsDraft,
           isSoldOut: stock <= 0,
           customization: customizationPayload,
           delivery: {
             allowsPickup: true,
-            pickupLocation: `${areaName} Area Pickup`,
+            pickupLocation: `${displayArea} Area Pickup`,
             pickupFee,
             allowsLocalDelivery: true,
             localDeliveryFee,
@@ -265,15 +266,16 @@ export const QuickListModal: React.FC = () => {
         await addProduct({
           sellerId: sId,
           sellerShopName: sName,
+          sellerCampus: cleanCampus,
           location: {
-            state: stateName,
-            city: cityName,
-            area: areaName,
+            state: stateName || 'Nigeria',
+            city: cityName || displayArea,
+            area: displayArea,
           },
-          locationArea: areaName,
+          locationArea: displayArea,
           sellerBadges: isSellerVerified ? ['verified'] : [],
           title: title.trim(),
-          description: description.trim() || `${title.trim()} crafted with care in ${areaName}.`,
+          description: description.trim() || `${title.trim()} crafted with care in ${displayArea}.`,
           category,
           sellerPrice,
           compareAtPrice: validCompareAt,
@@ -283,7 +285,7 @@ export const QuickListModal: React.FC = () => {
           customization: customizationPayload,
           delivery: {
             allowsPickup: true,
-            pickupLocation: `${areaName} Area Pickup`,
+            pickupLocation: `${displayArea} Area Pickup`,
             pickupFee,
             allowsLocalDelivery: true,
             localDeliveryFee,
@@ -291,7 +293,7 @@ export const QuickListModal: React.FC = () => {
           },
         });
         notify(
-          saveAsDraft ? `"${title.trim()}" saved to Drafts on your profile.` : `Your craft "${title.trim()}" was published in ${areaName}!`,
+          saveAsDraft ? `"${title.trim()}" saved to Drafts on your profile.` : `Your craft "${title.trim()}" was published in ${displayArea}!`,
           'success'
         );
       }
@@ -390,49 +392,25 @@ export const QuickListModal: React.FC = () => {
           </div>
         )}
 
-        {/* Location Selector (State > City > Area) */}
+        {/* Location Selector (University or Town / Area) */}
         <div className="px-4 py-3 bg-[#FAFAFA] dark:bg-[#1E2028] border-b border-[#E4E4E7] dark:border-[#27272A]">
-          <span className="block text-[11px] font-bold text-[#111111] dark:text-white mb-1.5 flex items-center gap-1">
-            <MapPin className="w-3.5 h-3.5 text-[#FF6B00]" />
-            <span>Product Location: State &gt; City &gt; Area (Only Area is shown publicly)</span>
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <select
-              value={stateName}
-              onChange={e => handleStateChange(e.target.value)}
-              className="px-2.5 py-1.5 bg-white dark:bg-[#15161C] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] rounded-lg text-xs font-medium focus:border-[#FF6B00] focus:outline-none"
-            >
-              {NIGERIAN_STATES.map(s => (
-                <option key={s.state} value={s.state}>
-                  {s.state}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={cityName}
-              onChange={e => handleCityChange(e.target.value)}
-              className="px-2.5 py-1.5 bg-white dark:bg-[#15161C] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] rounded-lg text-xs font-medium focus:border-[#FF6B00] focus:outline-none"
-            >
-              {activeStateObj.cities.map(c => (
-                <option key={c.city} value={c.city}>
-                  {c.city}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={areaName}
-              onChange={e => setAreaName(e.target.value)}
-              className="px-2.5 py-1.5 bg-white dark:bg-[#15161C] border border-[#E4E4E7] dark:border-[#27272A] rounded-lg text-xs font-bold text-[#FF6B00] focus:border-[#FF6B00] focus:outline-none"
-            >
-              {activeCityObj?.areas.map(a => (
-                <option key={a} value={a}>
-                  {a}
-                </option>
-              ))}
-            </select>
-          </div>
+          <LocationPicker
+            compact
+            value={{
+              state: stateName,
+              city: cityName,
+              campus: campusName,
+              area: areaName,
+            }}
+            onChange={loc => {
+              setStateName(loc.state);
+              setCityName(loc.city);
+              setCampusName(loc.campus);
+              setAreaName(loc.area);
+            }}
+            label="Product Location (University or Town / Area)"
+            areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+          />
         </div>
 
         {/* Form Body */}
@@ -671,7 +649,7 @@ export const QuickListModal: React.FC = () => {
                   ? 'Saving...'
                   : editingProduct
                   ? 'Save & Publish Listing'
-                  : `Publish Product in ${areaName}`}
+                  : `Publish Product in ${areaName.trim() || campusName.trim() || stateName || 'Shop It'}`}
               </span>
             </button>
           </div>

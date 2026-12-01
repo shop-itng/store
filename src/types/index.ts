@@ -2,17 +2,7 @@ export type UserRole = 'buyer' | 'seller' | 'admin';
 export type AdminSubRole = 'activity' | 'moderator' | 'accounts' | 'finance' | 'support' | 'emergency' | 'payments' | 'reports';
 
 
-export type Campus =
-  | 'UNILAG (Akoka)'
-  | 'UNILORIN'
-  | 'UI (Ibadan)'
-  | 'OAU (Ile-Ife)'
-  | 'Covenant Univ'
-  | 'UNN (Nsukka)'
-  | 'LASU (Ojo)'
-  | 'FUTA (Akure)'
-  | 'ABU (Zaria)'
-  | 'All Campuses';
+export type Campus = string;
 
 export interface NigerianLocation {
   state: string;
@@ -142,6 +132,16 @@ export interface OrderSuccessSummary {
   paymentMethod: string;
   reference: string;
   createdAt: string;
+}
+
+export interface PaymentReturnVerification {
+  status: 'verifying' | 'paid' | 'pending' | 'failed';
+  reference?: string;
+  orderId?: string;
+  amountPaid?: number;
+  paymentMethod?: string;
+  message?: string;
+  expired?: boolean;
 }
 
 export interface SellerProfile {
@@ -609,7 +609,9 @@ export interface SuggestedSellerItem {
   profileSlug: string;
   shopName: string;
   avatarUrl?: string | null;
+  locationState?: string;
   campus?: string;
+  locationArea?: string;
   bio?: string;
   isVerifiedSeller: boolean;
   productCount: number;
@@ -625,7 +627,9 @@ export interface ProfileSearchResult {
   role: string;
   shopName?: string;
   avatarUrl?: string | null;
+  locationState?: string;
   campus?: string;
+  locationArea?: string;
   isVerifiedSeller: boolean;
   followersCount: number;
   followStatus: 'none' | 'pending' | 'accepted';

@@ -19,8 +19,8 @@ import {
   QrCode,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { CAMPUSES } from '../data/mockData';
-import { NIGERIAN_STATES } from '../data/nigerianLocations';
+import { formatLocationLabel } from '../data/nigerianLocations';
+import { LocationPicker } from './LocationPicker';
 import {
   PROFILE_INTERESTS,
   ALLOWED_LANGUAGES,
@@ -75,6 +75,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [bio, setBio] = useState('');
   const [locationState, setLocationState] = useState('');
+  const [locationCity, setLocationCity] = useState('');
   const [campus, setCampus] = useState('');
   const [locationArea, setLocationArea] = useState('');
   const [interests, setInterests] = useState<string[]>([]);
@@ -162,14 +163,15 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
       initialProfile?.seller?.locationState ??
       currentUser?.locationState ??
       currentSeller?.locationState ??
-      'Lagos';
+      '';
+    const initCity = currentSeller?.location?.city ?? '';
     const initCampus =
-      initialProfile?.campus ?? currentUser?.campus ?? currentSeller?.campus ?? 'UNILAG (Akoka)';
+      initialProfile?.campus ?? currentUser?.campus ?? currentSeller?.campus ?? '';
     const initArea =
       initialProfile?.locationArea ??
       currentUser?.locationArea ??
       currentSeller?.locationArea ??
-      'Yaba';
+      '';
     const initInterests = initialProfile?.interests ?? currentUser?.interests ?? [];
     const initLanguages =
       (initialProfile?.languages && initialProfile.languages.length > 0
@@ -222,6 +224,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     setCoverUrl(initCover);
     setBio(initBio);
     setLocationState(initState);
+    setLocationCity(initCity);
     setCampus(initCampus);
     setLocationArea(initArea);
     setInterests(initInterests);
@@ -493,7 +496,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const activeSlug = initialProfile?.canonicalSlug || initialProfile?.profileSlug || currentUser?.profileSlug || initialProfile?.id || currentUser?.id || '';
   const profileUrl = getProfileUrl(activeSlug || 'profile');
   const previewTitle = displayName.trim() || shopName.trim() || 'Shop It Member';
-  const previewLocation = [locationState.trim(), campus.trim(), locationArea.trim()].filter(Boolean).join(' · ');
+  const previewLocation = formatLocationLabel([locationArea.trim(), campus.trim(), locationState.trim()]);
 
   const sectionLinks: Array<{ key: SectionKey; label: string }> = [
     { key: 'photos', label: 'Photos' },
@@ -989,70 +992,35 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 }}
                 className="space-y-3 scroll-mt-3"
               >
-                <div className="border-b border-[#E4E4E7] dark:border-[#27272A] pb-1.5 flex items-center justify-between gap-2">
+                <div className="border-b border-[#E4E4E7] dark:border-[#27272A] pb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-black text-[#111111] dark:text-white flex items-center gap-1.5">
                     <MapPin className="w-4 h-4 text-[#FF6B00]" />
                     <span>Location</span>
                   </h3>
                   <span className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                    State + Campus or Area only (never exact street address)
+                    University, town, or area only (never exact street address)
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1">
-                    <label className="font-bold text-[#111111] dark:text-white block">State</label>
-                    <select
-                      value={locationState}
-                      onChange={e => setLocationState(e.target.value)}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-                    >
-                      <option value="">Select state</option>
-                      {NIGERIAN_STATES.map(s => (
-                        <option key={s.state} value={s.state}>
-                          {s.state}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="font-bold text-[#111111] dark:text-white block">Campus / Hub</label>
-                    <select
-                      value={campus}
-                      onChange={e => setCampus(e.target.value)}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-                    >
-                      <option value="">Select campus (optional)</option>
-                      {CAMPUSES.filter(c => c !== 'All Campuses').map(c => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                      <option value="Lagos Mainland">Lagos Mainland</option>
-                      <option value="Off-Campus / Nationwide">Off-Campus / Nationwide</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="font-bold text-[#111111] dark:text-white block">Area / Neighborhood</label>
-                    <input
-                      ref={areaInputRef}
-                      type="text"
-                      maxLength={100}
-                      value={locationArea}
-                      onChange={e => setLocationArea(e.target.value)}
-                      placeholder="e.g. Yaba, Akoka, Bodija"
-                      className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-                    />
-                  </div>
-                </div>
-                {areaError && (
-                  <p className="text-[11px] text-rose-600 font-semibold flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{areaError}</span>
-                  </p>
-                )}
+                <LocationPicker
+                  optional
+                  value={{
+                    state: locationState,
+                    city: locationCity,
+                    campus,
+                    area: locationArea,
+                  }}
+                  onChange={loc => {
+                    setLocationState(loc.state);
+                    setLocationCity(loc.city);
+                    setCampus(loc.campus);
+                    setLocationArea(loc.area);
+                  }}
+                  label=""
+                  areaInputRef={areaInputRef}
+                  areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+                  error={areaError}
+                />
               </div>
 
               {/* Group 4: Craft Interests & Languages */}

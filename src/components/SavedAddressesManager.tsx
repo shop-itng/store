@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { MapPin, Plus, Trash2, Edit3, Check, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SavedAddress } from '../types';
-import { NIGERIAN_STATES } from '../data/nigerianLocations';
+import { formatLocationLabel } from '../data/nigerianLocations';
+import { LocationPicker } from './LocationPicker';
 
 interface SavedAddressesManagerProps {
   compact?: boolean;
@@ -18,6 +19,7 @@ export const SavedAddressesManager: React.FC<SavedAddressesManagerProps> = ({ co
   const [label, setLabel] = useState('Hostel');
   const [recipientName, setRecipientName] = useState(currentUser?.displayName || currentUser?.name || '');
   const [street, setStreet] = useState('');
+  const [city, setCity] = useState('');
   const [area, setArea] = useState('');
   const [stateName, setStateName] = useState('Lagos');
   const [campus, setCampus] = useState('');
@@ -26,12 +28,13 @@ export const SavedAddressesManager: React.FC<SavedAddressesManagerProps> = ({ co
 
   const resetForm = () => {
     setEditingId(null);
-    setLabel('Hostel');
+    setLabel('Home / Delivery');
     setRecipientName(currentUser?.displayName || currentUser?.name || '');
     setStreet('');
+    setCity('');
     setArea('');
-    setStateName('Lagos');
-    setCampus('');
+    setStateName(currentUser?.locationState || 'Lagos');
+    setCampus(currentUser?.campus || '');
     setLandmark('');
     setIsDefault(savedAddresses.length === 0);
   };
@@ -46,6 +49,7 @@ export const SavedAddressesManager: React.FC<SavedAddressesManagerProps> = ({ co
     setLabel(addr.label || 'Address');
     setRecipientName(addr.recipientName || '');
     setStreet(addr.street || '');
+    setCity('');
     setArea(addr.area || '');
     setStateName(addr.state || 'Lagos');
     setCampus(addr.campus || '');
@@ -194,60 +198,35 @@ export const SavedAddressesManager: React.FC<SavedAddressesManagerProps> = ({ co
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-bold text-[#111111] dark:text-white block">Area / Neighborhood *</label>
-              <input
-                type="text"
-                required
-                maxLength={80}
-                value={area}
-                onChange={e => setArea(e.target.value)}
-                placeholder="e.g. Akoka / Yaba"
-                className="w-full min-h-[44px] px-3.5 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-              />
-            </div>
+          <LocationPicker
+            optional
+            compact
+            value={{
+              state: stateName,
+              city,
+              campus,
+              area,
+            }}
+            onChange={loc => {
+              setStateName(loc.state);
+              setCity(loc.city);
+              setCampus(loc.campus);
+              setArea(loc.area);
+            }}
+            label="Location (University optional, State & Area / Town)"
+            areaPlaceholder="e.g. Olorunshogo, Abeokuta or Akoka, Yaba"
+          />
 
-            <div className="space-y-1">
-              <label className="font-bold text-[#111111] dark:text-white block">State *</label>
-              <select
-                value={stateName}
-                onChange={e => setStateName(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-              >
-                {NIGERIAN_STATES.map(s => (
-                  <option key={s.state} value={s.state}>
-                    {s.state}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-bold text-[#111111] dark:text-white block">Campus (Optional)</label>
-              <input
-                type="text"
-                maxLength={60}
-                value={campus}
-                onChange={e => setCampus(e.target.value)}
-                placeholder="e.g. UNILAG, OAU, UI"
-                className="w-full min-h-[44px] px-3.5 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="font-bold text-[#111111] dark:text-white block">Nearest Landmark (Optional)</label>
-              <input
-                type="text"
-                maxLength={100}
-                value={landmark}
-                onChange={e => setLandmark(e.target.value)}
-                placeholder="e.g. Beside Main Gate Bookshop"
-                className="w-full min-h-[44px] px-3.5 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
-              />
-            </div>
+          <div className="space-y-1">
+            <label className="font-bold text-[#111111] dark:text-white block">Nearest Landmark (Optional)</label>
+            <input
+              type="text"
+              maxLength={100}
+              value={landmark}
+              onChange={e => setLandmark(e.target.value)}
+              placeholder="e.g. Beside Main Gate, Market Square, or Junction"
+              className="w-full min-h-[44px] px-3.5 rounded-2xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-[#111111] dark:text-white focus:border-[#FF6B00] focus:outline-none"
+            />
           </div>
 
           <label className="flex items-center gap-2.5 cursor-pointer pt-1">
@@ -316,7 +295,7 @@ export const SavedAddressesManager: React.FC<SavedAddressesManagerProps> = ({ co
                   {addr.street}
                 </p>
                 <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] break-words">
-                  {[addr.area, addr.campus, addr.state].filter(Boolean).join(', ')}
+                  {formatLocationLabel([addr.area, addr.campus, addr.state], ', ')}
                 </p>
                 {addr.landmark && (
                   <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] italic break-words">

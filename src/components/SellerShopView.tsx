@@ -5,6 +5,7 @@ import { ProductCard } from './ProductCard';
 import { ShareButtons } from './ShareButtons';
 import { ReportModal, ReportTarget } from './ReportModal';
 import { EditProfileModal } from './EditProfileModal';
+import { formatLocationLabel } from '../data/nigerianLocations';
 import { ProfileQrCode } from './ProfileQrCode';
 import { UserIdentityBadge } from './UserIdentityBadge';
 import { getProfileUrl, formatMemberSince, formatLastSeen } from '../utils/profileConstants';
@@ -746,9 +747,7 @@ export const SellerShopView: React.FC<SellerShopViewProps> = ({ slugOrId, onBack
                   <span className="flex items-center gap-1 font-semibold text-[#111111] dark:text-slate-200">
                     <MapPin className="w-3.5 h-3.5 text-[#FF6B00]" />
                     <span>
-                      {[profile.locationState, profile.campus, profile.locationArea]
-                        .filter(Boolean)
-                        .join(' · ')}
+                      {formatLocationLabel([profile.locationArea, profile.campus, profile.locationState])}
                     </span>
                   </span>
                   <span aria-hidden="true">·</span>
@@ -1132,9 +1131,7 @@ export const SellerShopView: React.FC<SellerShopViewProps> = ({ slugOrId, onBack
                 <div className="pt-3 border-t border-[#E4E4E7] dark:border-[#27272A] text-xs space-y-1.5 text-[#52525B] dark:text-[#A1A1AA]">
                   <div>
                     <strong className="text-[#111111] dark:text-white">Location: </strong>
-                    {[profile.locationState, profile.campus, profile.locationArea]
-                      .filter(Boolean)
-                      .join(' · ') || 'Not set'}
+                    {formatLocationLabel([profile.locationArea, profile.campus, profile.locationState]) || 'Not set'}
                   </div>
                   <div>
                     <strong className="text-[#111111] dark:text-white">Languages: </strong>

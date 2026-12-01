@@ -30,7 +30,7 @@ export const CartView: React.FC = () => {
   const grandTotal = subtotalItems + totalServiceFees;
 
   return (
-    <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 space-y-5 min-w-0">
+    <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 pb-24 md:pb-10 space-y-5 min-w-0">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -61,13 +61,13 @@ export const CartView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openProduct(item.product.id)}
-                    className="w-20 h-20 sm:w-22 sm:h-22 rounded-2xl bg-neutral-100 dark:bg-[#1E2028] overflow-hidden shrink-0"
+                    className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-neutral-100 dark:bg-[#1E2028] overflow-hidden shrink-0"
                   >
                     <img
                       src={item.product.images[0]}
                       alt={item.product.title}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover object-center"
                     />
                   </button>
 
@@ -156,7 +156,7 @@ export const CartView: React.FC = () => {
           </div>
 
           {/* Order Summary (Subtotal + Service Fee = Total, NO delivery fee line) */}
-          <div className="md:col-span-5 bg-white dark:bg-[#15161C] rounded-3xl border border-neutral-200/70 dark:border-[#27272A] p-5 space-y-4 shadow-[0_12px_28px_-18px_rgba(17,17,17,0.16)] min-w-0">
+          <div className="md:col-span-5 md:sticky md:top-24 bg-white dark:bg-[#15161C] rounded-3xl border border-neutral-200/70 dark:border-[#27272A] p-5 space-y-4 shadow-[0_12px_28px_-18px_rgba(17,17,17,0.16)] min-w-0">
             <h2 className="text-sm font-extrabold text-[#111111] dark:text-white pb-2 border-b border-neutral-100 dark:border-[#27272A]">
               Order Summary
             </h2>

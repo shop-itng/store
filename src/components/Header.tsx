@@ -49,7 +49,7 @@ export const Header: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white/90 dark:bg-[#111217]/90 backdrop-blur-xl border-b border-neutral-200/70 dark:border-[#27272A] transition-all duration-200">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-16 flex items-center justify-between gap-2.5 sm:gap-4 min-w-0">
         {/* 1. Brand Logo */}
         <button
           type="button"
@@ -195,7 +195,7 @@ export const Header: React.FC = () => {
               >
                 <div className="w-8 h-8 rounded-full overflow-hidden bg-[#FFF4EC] text-[#FF6B00] font-bold flex items-center justify-center text-xs shrink-0">
                   {currentUser.avatarUrl ? (
-                    <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" />
+                    <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-full h-full object-cover object-center" />
                   ) : (
                     <span>{(currentUser.name?.[0] || 'U').toUpperCase()}</span>
                   )}

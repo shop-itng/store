@@ -37,12 +37,18 @@ import {
   DbNotificationItem,
   SavedAddress,
   OrderSuccessSummary,
+  PaymentReturnVerification,
 } from '../types';
 import { VALID_COUPONS, INITIAL_SAFE_SPOTS } from '../data/mockData';
 import { getPricingBreakdown, DEFAULT_FEE_SETTINGS } from '../utils/pricing';
 import { checkNumbersInText } from '../utils/antiBypass';
 import { NigerianLocation } from '../types';
-import { calculateDeliveryFee } from '../data/nigerianLocations';
+import {
+  calculateDeliveryFee,
+  ALL_LOCATIONS_FILTER,
+  isAllLocationsFilter,
+  formatLocationLabel,
+} from '../data/nigerianLocations';
 import {
   PAYMENT_CONFIG,
   calculateBalancesFromLedger,
@@ -234,6 +240,9 @@ interface AppContextType {
   saveDeliveryAddresses: (addresses: SavedAddress[]) => Promise<boolean>;
   lastCompletedOrder: OrderSuccessSummary | null;
   setLastCompletedOrder: (summary: OrderSuccessSummary | null) => void;
+  paymentVerification: PaymentReturnVerification | null;
+  setPaymentVerification: (state: PaymentReturnVerification | null) => void;
+  verifyPaymentReference: (ref: string, transactionId?: string | null) => Promise<void>;
 
   // Orders & Escrow
   orders: Order[];
@@ -434,7 +443,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Search and filter states
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory>('all');
-  const [selectedCampus, setSelectedCampus] = useState<Campus>('All Campuses');
+  const [selectedCampus, setSelectedCampus] = useState<Campus>(ALL_LOCATIONS_FILTER);
   const [priceFilter, setPriceFilter] = useState<'all' | 'under2k' | '2k-5k' | '5k-10k' | 'above10k'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc' | 'top_rated'>('newest');
 
@@ -480,7 +489,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (path === 'reset-password' || path === 'forgot-password' || window.location.search.includes('code=')) {
         return 'reset-password';
       }
-      if (params.get('view') === 'order_success' || params.has('payment_ref') || params.has('tx_ref')) {
+      if (
+        params.get('view') === 'order_success' ||
+        params.has('payment_ref') ||
+        params.has('tx_ref') ||
+        params.has('reference') ||
+        params.has('trxref')
+      ) {
         return 'order_success';
       }
       if (params.get('view') === 'orders') {
@@ -563,6 +578,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setActiveView = (view: AppView) => {
     _setActiveView(view);
+    if (view !== 'order_success') {
+      setPaymentVerification(null);
+    }
     trackActivity('PAGE_VIEWED', { targetType: 'view', targetId: view, details: { view } });
     if (typeof window !== 'undefined') {
       if (view === 'reset-password') {
@@ -743,6 +761,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   });
   const [lastCompletedOrder, setLastCompletedOrder] = useState<OrderSuccessSummary | null>(null);
+  const [paymentVerification, setPaymentVerification] = useState<PaymentReturnVerification | null>(null);
   const verifiedPaymentRefHandled = useRef<string | null>(null);
 
   // Hydrate authenticated user strictly from server session (/api/auth/session) on initial mount
@@ -1263,6 +1282,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       coverUrl: userData.coverUrl,
       bio: userData.bio,
       campus: userData.campus,
+      locationState: userData.locationState,
+      locationArea: userData.locationArea,
       interests: userData.interests,
       notificationPrefs: userData.notificationPrefs,
       privacySettings: userData.privacySettings,
@@ -1276,7 +1297,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       hasGuardianConsent: userData.hasGuardianConsent,
       guardianName: userData.guardianName,
       createdAt: userData.createdAt,
-      savedDeliveryArea: userData.savedDeliveryArea || userLocation.area || 'Yaba',
+      savedDeliveryArea: userData.savedDeliveryArea || userData.locationArea || userLocation.area || '',
       sellerProfile: userData.sellerProfile,
     };
     setCurrentUser(newUser);
@@ -1396,6 +1417,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             age: pendingAuthData.age,
             hasGuardianConsent: pendingAuthData.hasGuardianConsent,
             guardianName: pendingAuthData.guardianName,
+            campus: pendingAuthData.campus || '',
+            location: pendingAuthData.location,
+            locationArea: pendingAuthData.locationArea || '',
             signupVerificationToken,
           }),
         });
@@ -1444,7 +1468,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     under18: boolean;
     guardianName?: string;
   }): Promise<{ success: boolean; error?: string }> => {
-    const resolvedArea = sellerData.locationArea || sellerData.location?.area || 'Lagos Mainland';
+    const resolvedArea = (sellerData.locationArea || sellerData.location?.area || '').trim();
+    const resolvedCampus = (sellerData.campus || '').trim();
+    const displayLocation =
+      formatLocationLabel([resolvedArea, resolvedCampus, sellerData.location?.state]) || 'Nigeria';
 
     // Authenticated buyer upgrading to seller shop
     if (!pendingAuthData?.email) {
@@ -1457,7 +1484,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             body: JSON.stringify({
               shopName: sellerData.shopName,
               bio: sellerData.bio,
-              campus: sellerData.campus || 'UNILAG (Akoka)',
+              campus: resolvedCampus,
               location: sellerData.location,
               locationArea: resolvedArea,
               under18: sellerData.under18,
@@ -1517,7 +1544,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           signupVerificationToken: pendingAuthData.signupVerificationToken,
           shopName: sellerData.shopName,
           bio: sellerData.bio,
-          campus: sellerData.campus || 'UNILAG (Akoka)',
+          campus: resolvedCampus,
           location: sellerData.location,
           locationArea: resolvedArea,
         }),
@@ -1541,7 +1568,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ownerName: serverUser.name,
         email: serverUser.email,
         bio: sellerData.bio,
-        campus: sellerData.campus || 'UNILAG (Akoka)',
+        campus: resolvedCampus,
         location: sellerData.location,
         locationArea: resolvedArea,
         isVerifiedSeller: false,
@@ -1580,7 +1607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       closeAuthModal();
       setActiveView('seller_dashboard');
       fetchMarketplaceData();
-      notify(`Shop "${sellerData.shopName}" registered in ${resolvedArea} and saved to database!`, 'success');
+      notify(`Shop "${sellerData.shopName}" registered in ${displayLocation} and saved to database!`, 'success');
       return { success: true };
     } catch {
       const msg = 'Unable to reach database server. Please try again.';
@@ -3467,8 +3494,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   shopName: targetReq?.shopName || `${prev.name}'s Shop`,
                   isVerifiedSeller: true,
                   verificationStatus: 'verified' as const,
-                  bio: 'Student artisan and maker.',
-                  campus: 'UNILAG (Akoka)',
+                  bio: 'Youth maker & artisan on Shop It.',
+                  campus: prev.campus || '',
                   badges: ['verified' as any],
                   level: 1,
                   rating: 5.0,
@@ -4181,43 +4208,139 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const verifyPaymentReference = useCallback(
+    async (ref: string, transactionId?: string | null) => {
+      const cleanRef = String(ref || '').trim();
+      if (!cleanRef) return;
+      setPaymentVerification(prev => ({
+        status: 'verifying',
+        reference: cleanRef,
+        orderId: prev?.orderId,
+        amountPaid: prev?.amountPaid,
+        paymentMethod: prev?.paymentMethod,
+        message: 'Confirming your payment with Paystack...',
+      }));
+
+      try {
+        const query = transactionId ? `?transaction_id=${encodeURIComponent(transactionId)}` : '';
+        const res = await fetch(`/api/payments/verify/${encodeURIComponent(cleanRef)}${query}`, {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        });
+        const data = await res.json().catch(() => ({}));
+        const gatewayStatus = String(data?.gatewayStatus || data?.paystackStatus || '').toLowerCase();
+        const orderStatus = String(data?.orderStatus || '').toLowerCase();
+
+        if (res.ok && data?.isPaid === true) {
+          const channelText = data.channel
+            ? `Paystack (${String(data.channel).replace('_', ' ').toUpperCase()})`
+            : 'Paystack Checkout';
+          const amountNaira = Number(data.amountNaira || 0);
+          const orderId = data.orderId || cleanRef;
+
+          setLastCompletedOrder({
+            orderId,
+            amountPaid: amountNaira,
+            paymentMethod: channelText,
+            reference: cleanRef,
+            createdAt: new Date().toISOString(),
+          });
+          setPaymentVerification({
+            status: 'paid',
+            reference: cleanRef,
+            orderId,
+            amountPaid: amountNaira,
+            paymentMethod: channelText,
+            message: data.message || 'Your payment is confirmed and held safely until your item arrives.',
+          });
+          clearCart();
+          removeCoupon();
+          void refreshFinancials();
+          _setActiveView('order_success');
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({ view: 'order_success' }, '', '/?view=order_success');
+          }
+          notify('Payment confirmed via Paystack!', 'success');
+          return;
+        }
+
+        if (
+          data?.expired === true ||
+          orderStatus === 'cancelled' ||
+          ['failed', 'abandoned', 'reversed', 'cancelled'].includes(gatewayStatus) ||
+          !res.ok
+        ) {
+          const failMsg =
+            data?.message ||
+            (data?.expired
+              ? 'Your checkout session expired before payment cleared.'
+              : gatewayStatus === 'abandoned'
+              ? 'Payment was cancelled before completion. You were not charged.'
+              : 'Payment could not be confirmed. Please try again.');
+          setPaymentVerification({
+            status: 'failed',
+            reference: cleanRef,
+            orderId: data?.orderId,
+            amountPaid: data?.amountNaira ? Number(data.amountNaira) : undefined,
+            expired: Boolean(data?.expired),
+            message: failMsg,
+          });
+          _setActiveView('order_success');
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(
+              { view: 'order_success', paymentRef: cleanRef },
+              '',
+              `/?view=order_success&payment_ref=${encodeURIComponent(cleanRef)}`
+            );
+          }
+          notify(failMsg, 'error');
+          return;
+        }
+
+        const pendingMsg =
+          data?.message ||
+          'Your payment is pending confirmation from Paystack. Tap "Check Payment Status" in a few seconds.';
+        setPaymentVerification({
+          status: 'pending',
+          reference: cleanRef,
+          orderId: data?.orderId,
+          amountPaid: data?.amountNaira ? Number(data.amountNaira) : undefined,
+          message: pendingMsg,
+        });
+        _setActiveView('order_success');
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(
+            { view: 'order_success', paymentRef: cleanRef },
+            '',
+            `/?view=order_success&payment_ref=${encodeURIComponent(cleanRef)}`
+          );
+        }
+      } catch {
+        setPaymentVerification({
+          status: 'pending',
+          reference: cleanRef,
+          message: 'Could not reach Paystack right now. Tap "Check Payment Status" to retry.',
+        });
+        _setActiveView('order_success');
+      }
+    },
+    [refreshFinancials]
+  );
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const ref =
       params.get('payment_ref') ||
       params.get('tx_ref') ||
-      params.get('reference');
+      params.get('reference') ||
+      params.get('trxref');
     if (!ref || verifiedPaymentRefHandled.current === ref) return;
     verifiedPaymentRefHandled.current = ref;
 
     const txId = params.get('transaction_id');
-    const query = txId ? `?transaction_id=${encodeURIComponent(txId)}` : '';
-    fetch(`/api/payments/verify/${encodeURIComponent(ref)}${query}`, {
-      headers: getAuthHeaders(),
-      credentials: 'include',
-    })
-      .then(r => r.json())
-      .then(data => {
-        if (data?.isPaid) {
-          setLastCompletedOrder({
-            orderId: data.orderId || ref,
-            amountPaid: Number(data.amountNaira || 0),
-            paymentMethod: data.channel ? `Paystack (${String(data.channel)})` : 'Paystack Checkout',
-            reference: ref,
-            createdAt: new Date().toISOString(),
-          });
-          clearCart();
-          void refreshFinancials();
-          _setActiveView('order_success');
-          window.history.replaceState({ view: 'order_success' }, '', '/?view=order_success');
-          notify('Payment confirmed via Paystack!', 'success');
-        } else if (data?.expired) {
-          notify('Checkout window expired before payment settled.', 'error');
-        }
-      })
-      .catch(() => {});
-  }, [refreshFinancials]);
+    void verifyPaymentReference(ref, txId);
+  }, [verifyPaymentReference]);
 
   const updateMyProfile: AppContextType['updateMyProfile'] = async payload => {
     try {
@@ -4397,7 +4520,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resetFilters = () => {
     setSearchQuery('');
     setSelectedCategory('all');
-    setSelectedCampus('All Campuses');
+    setSelectedCampus(ALL_LOCATIONS_FILTER);
     setSelectedState('all');
     setSelectedCity('all');
     setSelectedArea('all');
@@ -4412,15 +4535,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (selectedCategory !== 'all' && product.category !== selectedCategory) return false;
 
-    // Nigerian State > City > Area filtering
-    if (selectedState !== 'all' && product.location?.state && product.location.state !== selectedState) return false;
-    if (selectedCity !== 'all' && product.location?.city && product.location.city !== selectedCity) return false;
-    if (selectedArea !== 'all') {
-      const prodArea = product.locationArea || product.location?.area;
-      if (prodArea && prodArea !== selectedArea) return false;
-    }
+    const prodState = (product.location?.state || '').trim().toLowerCase();
+    const prodCity = (product.location?.city || '').trim().toLowerCase();
+    const prodArea = (product.locationArea || product.location?.area || '').trim().toLowerCase();
+    const prodCampus = (product.sellerCampus || '').trim().toLowerCase();
 
-    if (selectedCampus !== 'All Campuses' && product.sellerCampus && product.sellerCampus !== selectedCampus) return false;
+    // Nigerian State > City > Area filtering
+    if (selectedState !== 'all' && prodState !== selectedState.toLowerCase()) return false;
+    if (selectedCity !== 'all' && prodCity !== selectedCity.toLowerCase()) return false;
+    if (selectedArea !== 'all' && !prodArea.includes(selectedArea.toLowerCase())) return false;
+
+    // University OR custom location filter (matches campus, area, city, or state)
+    if (!isAllLocationsFilter(selectedCampus)) {
+      const targetLoc = selectedCampus.trim().toLowerCase();
+      const locMatch =
+        prodCampus.includes(targetLoc) ||
+        prodArea.includes(targetLoc) ||
+        prodCity.includes(targetLoc) ||
+        prodState.includes(targetLoc);
+      if (!locMatch) return false;
+    }
 
     if (priceFilter === 'under2k' && product.displayPrice >= 2000) return false;
     if (priceFilter === '2k-5k' && (product.displayPrice < 2000 || product.displayPrice > 5000)) return false;
@@ -4432,11 +4566,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const title = product.title.toLowerCase();
       const desc = product.description.toLowerCase();
       const shop = product.sellerShopName.toLowerCase();
-      const campus = (product.sellerCampus || '').toLowerCase();
-      const area = (product.locationArea || '').toLowerCase();
       const cat = product.category.toLowerCase();
 
-      if (title.includes(cleanQuery) || desc.includes(cleanQuery) || shop.includes(cleanQuery) || campus.includes(cleanQuery) || area.includes(cleanQuery) || cat.includes(cleanQuery)) {
+      if (
+        title.includes(cleanQuery) ||
+        desc.includes(cleanQuery) ||
+        shop.includes(cleanQuery) ||
+        prodCampus.includes(cleanQuery) ||
+        prodArea.includes(cleanQuery) ||
+        prodCity.includes(cleanQuery) ||
+        prodState.includes(cleanQuery) ||
+        cat.includes(cleanQuery)
+      ) {
         return true;
       }
 
@@ -4627,6 +4768,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveDeliveryAddresses,
         lastCompletedOrder,
         setLastCompletedOrder,
+        paymentVerification,
+        setPaymentVerification,
+        verifyPaymentReference,
         orders,
         isOrdersLoading,
         ordersError,

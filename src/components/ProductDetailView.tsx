@@ -331,7 +331,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
               }
               touchStartXRef.current = null;
             }}
-            className="relative aspect-[4/3] sm:aspect-[4/3] w-full bg-neutral-100 dark:bg-[#1E2028] sm:rounded-3xl overflow-hidden shadow-xs"
+            className="relative aspect-square sm:aspect-[4/3] w-full bg-neutral-100 dark:bg-[#1E2028] sm:rounded-3xl overflow-hidden shadow-xs"
           >
             {/* Floating Back & Wishlist Over Image (Mobile & Desktop quick access) */}
             <button
@@ -392,7 +392,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
                     onError={() => {
                       if (idx === selectedPhotoIndex) setImageError(true);
                     }}
-                    className="w-full h-full object-cover shrink-0"
+                    className="w-full h-full object-cover object-center shrink-0"
                   />
                 ))}
               </div>
@@ -467,7 +467,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
                     src={img}
                     alt={`${product.title} thumb ${idx + 1}`}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-cover object-center"
                   />
                 </button>
               ))}
