@@ -3,6 +3,7 @@ import { Product } from '../types';
 import { useApp } from '../context/AppContext';
 import { formatNaira } from '../utils/pricing';
 import { Heart, Star, ImageOff } from 'lucide-react';
+import { VerifiedSellerBadge } from './VerifiedSellerBadge';
 
 interface ProductCardProps {
   product: Product;
@@ -15,10 +16,22 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
     wishlist,
     toggleWishlist,
     lowDataMode,
+    getSellerById,
   } = useApp();
   const [imageError, setImageError] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
   const isWishlisted = wishlist.includes(product.id);
+  const seller = getSellerById(product.sellerId);
+  const isVerified = Boolean(
+    product.sellerBadges?.includes('verified') ||
+      (product.sellerVerificationTier && product.sellerVerificationTier !== 'none') ||
+      seller?.isVerifiedSeller ||
+      seller?.badges?.includes('verified')
+  );
+  const verificationTier =
+    product.sellerVerificationTier && product.sellerVerificationTier !== 'none'
+      ? product.sellerVerificationTier
+      : seller?.verificationTier;
 
   const mainImage = product.images[0] || '';
   const hasDiscount =
@@ -104,15 +117,22 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
         </div>
       </div>
 
-      {/* Card Body: Name, Seller, Price, Star Rating */}
+      {/* Card Body: Name, Seller + Verified Badge, Price, Star Rating + Review Count */}
       <div className="p-3 sm:p-3.5 flex flex-col flex-1 justify-between gap-2.5 min-w-0 text-left">
         <div className="space-y-1 min-w-0">
           <h3 className="text-xs sm:text-sm font-bold text-[#111111] dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[40px] group-hover:text-[#FF6B00] transition-colors">
             {product.title}
           </h3>
-          <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
-            {product.sellerShopName || product.sellerDisplayName}
-          </p>
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+            <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+              {product.sellerShopName || product.sellerDisplayName}
+            </p>
+            <VerifiedSellerBadge
+              isVerified={isVerified}
+              tier={verificationTier}
+              size="xs"
+            />
+          </div>
         </div>
 
         <div className="flex items-end justify-between gap-1.5 pt-1 min-w-0">
@@ -130,6 +150,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
           <div className="flex items-center gap-0.5 text-[11px] font-bold text-[#111111] dark:text-white shrink-0 tabular-nums leading-none pb-0.5">
             <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
             <span>{product.rating.toFixed(1)}</span>
+            <span className="text-[#71717A] dark:text-[#A1A1AA] font-normal">
+              ({product.reviewCount || 0})
+            </span>
           </div>
         </div>
       </div>

@@ -112,10 +112,47 @@ function sanitizeSavedAddresses(
   return { valid: true, addresses: cleanList };
 }
 
-function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: string, sellerProfileSlug?: string) {
+function mapProductRow(
+  row: any,
+  sellerDisplayName?: string,
+  sellerAvatarUrl?: string,
+  sellerProfileSlug?: string,
+  sellerIsVerified?: boolean,
+  sellerVerificationTier?: 'none' | 'verified' | 'cac_verified'
+) {
   const displayPrice = Math.round(Number(row.display_price_kobo || 0)) / 100;
   const compareAtNaira = Math.round(Number(row.compare_at_price_kobo || 0)) / 100;
   const parsedCustom = parseJsonSafe<Record<string, any>>(row.customization, {});
+  const rawBadges = Array.isArray(row.seller_badges)
+    ? row.seller_badges
+    : parseJsonSafe<string[]>(row.seller_badges, []);
+  const effectiveTier: 'none' | 'verified' | 'cac_verified' =
+    sellerVerificationTier && sellerVerificationTier !== 'none'
+      ? sellerVerificationTier
+      : sellerIsVerified || rawBadges.includes('verified')
+      ? 'verified'
+      : 'none';
+  const sellerBadges = Array.from(
+    new Set([...rawBadges, ...(effectiveTier !== 'none' ? ['verified'] : [])])
+  );
+  const rawReviews = Array.isArray(row.reviews)
+    ? row.reviews
+    : parseJsonSafe<any[]>(row.reviews, []);
+  const publicReviews = rawReviews
+    .filter((rv: any) => rv && !rv.isHidden)
+    .map((rv: any) => {
+      const rawName = String(rv.reviewerName || '').trim();
+      const firstName = rawName ? rawName.split(/\s+/)[0] : '';
+      const safeName =
+        firstName && !firstName.includes('@') && !/\d{4,}/.test(firstName)
+          ? firstName
+          : 'Verified buyer';
+      const { reviewerId: _rid, reviewerProfileSlug: _rps, reviewerAvatarUrl: _rav, ...rest } = rv;
+      return {
+        ...rest,
+        reviewerName: safeName,
+      };
+    });
   return {
     id: row.id,
     sellerId: row.seller_id,
@@ -130,7 +167,8 @@ function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: s
       area: row.location_area || '',
     },
     locationArea: row.location_area || '',
-    sellerBadges: Array.isArray(row.seller_badges) ? row.seller_badges : parseJsonSafe(row.seller_badges, []),
+    sellerBadges,
+    sellerVerificationTier: effectiveTier,
     title: row.title,
     description: row.description || '',
     category: row.category || 'crafts',
@@ -143,7 +181,7 @@ function mapProductRow(row: any, sellerDisplayName?: string, sellerAvatarUrl?: s
     stock: parseInt(String(row.stock ?? 0), 10) || 0,
     rating: parseFloat(row.rating || 5.0),
     reviewCount: parseInt(String(row.review_count ?? 0), 10) || 0,
-    reviews: Array.isArray(row.reviews) ? row.reviews : parseJsonSafe(row.reviews, []),
+    reviews: publicReviews,
     delivery: {
       allowsPickup: true,
       pickupLocation: `${row.location_area || row.seller_campus || 'Nigeria'} Pickup`,
@@ -267,60 +305,77 @@ async function computeComputedSellerStats(userRow: any, sellerRow: any, activePr
     }
   }
 
-  // Aggregate authentic reviews from DB products
-  const rawReviews: any[] = [];
+  // Aggregate authentic, non-hidden reviews from shopit_reviews (keeping buyer identity strictly anonymous)
+  const prodTitleMap = new Map<string, string>();
   for (const p of activeProducts) {
-    const pRevs = Array.isArray(p.reviews) ? p.reviews : parseJsonSafe(p.reviews, []);
-    for (const r of pRevs) {
-      rawReviews.push({
-        ...r,
-        productId: p.id,
-        productTitle: p.title,
-      });
-    }
+    prodTitleMap.set(String(p.id), p.title);
   }
-
-  // Resolve reviewer display names, avatars, and slugs dynamically from shopit_users when reviewerId exists
-  const reviewerIds = Array.from(new Set(rawReviews.map(r => r.reviewerId).filter(Boolean)));
-  const reviewerMap = new Map<string, { displayName: string; avatarUrl?: string; profileSlug?: string }>();
-  if (reviewerIds.length > 0) {
-    const { placeholders, params } = buildInClause(reviewerIds);
-    const uRes = await dbQuery(
-      `SELECT id, name, display_name, avatar_url, profile_slug, deleted_at
-       FROM shopit_users
-       WHERE id IN (${placeholders})`,
-      params
+  const activeProdIds = activeProducts.map(p => String(p.id)).filter(Boolean);
+  let enrichedReviews: any[] = [];
+  if (activeProdIds.length > 0) {
+    const prodReviewIn = buildInClause(activeProdIds);
+    const dbRevsRes = await dbQuery(
+      `SELECT id, product_id, order_id, reviewer_display_name, rating, comment,
+              seller_reply, seller_replied_at, seller_reply_author, created_at
+       FROM shopit_reviews
+       WHERE product_id IN (${prodReviewIn.placeholders}) AND COALESCE(is_hidden, false) = false
+       ORDER BY created_at DESC`,
+      prodReviewIn.params
     ).catch(() => ({ rows: [] }));
-    for (const ur of uRes.rows) {
-      if (ur.deleted_at) {
-        reviewerMap.set(ur.id, { displayName: 'Deleted User' });
-      } else {
-        reviewerMap.set(ur.id, {
-          displayName: ur.display_name || extractFirstName(ur.name || 'Member'),
-          avatarUrl: ur.avatar_url || undefined,
-          profileSlug: ur.profile_slug || undefined,
-        });
+
+    if (dbRevsRes.rows.length > 0) {
+      enrichedReviews = dbRevsRes.rows.map((r: any) => {
+        const first = extractFirstName(String(r.reviewer_display_name || ''));
+        const safeName = first && first !== 'Member' ? first : 'Verified buyer';
+        return {
+          id: r.id,
+          productId: r.product_id,
+          productTitle: prodTitleMap.get(String(r.product_id)) || undefined,
+          orderId: r.order_id || undefined,
+          reviewerName: safeName,
+          rating: Number(r.rating || 5),
+          comment: String(r.comment || ''),
+          ...(r.seller_reply
+            ? {
+                sellerReply: String(r.seller_reply),
+                sellerRepliedAt: r.seller_replied_at ? new Date(r.seller_replied_at).toISOString() : undefined,
+                sellerReplyAuthor: r.seller_reply_author || undefined,
+              }
+            : {}),
+          date: r.created_at ? new Date(r.created_at).toISOString().split('T')[0] : '',
+          verifiedPurchase: true,
+        };
+      });
+    } else {
+      for (const p of activeProducts) {
+        const pRevs = Array.isArray(p.reviews) ? p.reviews : parseJsonSafe(p.reviews, []);
+        for (const r of pRevs) {
+          if (r?.isHidden) continue;
+          const first = extractFirstName(String(r.reviewerName || ''));
+          const safeName = first && first !== 'Member' ? first : 'Verified buyer';
+          enrichedReviews.push({
+            id: r.id,
+            productId: p.id,
+            productTitle: p.title,
+            orderId: r.orderId || undefined,
+            reviewerName: safeName,
+            rating: Number(r.rating || 5),
+            comment: String(r.comment || ''),
+            ...(r.sellerReply
+              ? {
+                  sellerReply: String(r.sellerReply),
+                  sellerRepliedAt: r.sellerRepliedAt || undefined,
+                  sellerReplyAuthor: r.sellerReplyAuthor || undefined,
+                }
+              : {}),
+            date: r.date || '',
+            verifiedPurchase: Boolean(r.verifiedPurchase ?? true),
+          });
+        }
       }
+      enrichedReviews.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
     }
   }
-
-  const enrichedReviews = rawReviews.map(r => {
-    const revInfo = r.reviewerId ? reviewerMap.get(r.reviewerId) : undefined;
-    const displayName = revInfo?.displayName || r.reviewerName || 'Verified Shopper';
-    return {
-      id: r.id,
-      productId: r.productId,
-      productTitle: r.productTitle,
-      reviewerId: r.reviewerId || undefined,
-      reviewerName: displayName,
-      reviewerAvatarUrl: revInfo?.avatarUrl || r.reviewerAvatarUrl || undefined,
-      reviewerProfileSlug: revInfo?.profileSlug || r.reviewerProfileSlug || undefined,
-      rating: Number(r.rating || 5),
-      comment: String(r.comment || ''),
-      date: r.date || '',
-      verifiedPurchase: Boolean(r.verifiedPurchase ?? true),
-    };
-  });
 
   const reviewCount = enrichedReviews.length;
   const averageRating =
@@ -333,6 +388,11 @@ async function computeComputedSellerStats(userRow: any, sellerRow: any, activePr
   const isVerifiedSeller = Boolean(
     sellerRow && (sellerRow.is_verified_seller || sellerRow.verification_status === 'verified' || sellerRow.verification_status === 'approved')
   );
+  const verificationTier: 'none' | 'verified' | 'cac_verified' = !isVerifiedSeller
+    ? 'none'
+    : sellerRow?.verification_tier === 'cac_verified'
+    ? 'cac_verified'
+    : 'verified';
 
   // Real DB-computed badges
   const computedBadges: Array<{ id: string; label: string }> = [];
@@ -362,6 +422,7 @@ async function computeComputedSellerStats(userRow: any, sellerRow: any, activePr
     averageRating,
     reviews: enrichedReviews,
     isVerifiedSeller,
+    verificationTier,
     badges: computedBadges,
   };
 }
@@ -377,7 +438,8 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
               s.processing_time, s.delivery_options, s.campus as s_campus, s.location_area as s_area,
               s.location_state as s_state, s.location_city as s_city,
               s.logo_url as s_logo_url, s.banner_url as s_banner_url,
-              s.is_verified_seller, s.verification_status, s.under_18 as s_under_18,
+              s.is_verified_seller, s.verification_status, s.verification_tier,
+              s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
               s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -427,6 +489,9 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
           banner_url: row.s_banner_url,
           is_verified_seller: row.is_verified_seller,
           verification_status: row.verification_status,
+          verification_tier: row.verification_tier,
+          is_suspended: Boolean(row.is_suspended),
+          suspension_reason: row.suspension_reason || undefined,
           vacation_mode: row.vacation_mode,
           created_at: row.s_created_at,
           rating: row.s_rating,
@@ -495,7 +560,7 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
         pendingFollowRequestsCount,
         ...stats,
         products: pRes.rows.map((p: any) =>
-          mapProductRow(p, displayName, row.avatar_url || sellerRow?.logo_url, row.profile_slug)
+          mapProductRow(p, displayName, row.avatar_url || sellerRow?.logo_url, row.profile_slug, stats.isVerifiedSeller, stats.verificationTier)
         ),
         seller: sellerRow
           ? {
@@ -513,6 +578,9 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
               bannerUrl: sellerRow.banner_url || row.cover_url || null,
               isVerifiedSeller: stats.isVerifiedSeller,
               verificationStatus: sellerRow.verification_status || 'not_started',
+              verificationTier: stats.verificationTier,
+              isSuspended: Boolean(sellerRow.is_suspended),
+              suspensionReason: sellerRow.suspension_reason || undefined,
               vacationMode: Boolean(sellerRow.vacation_mode),
             }
           : null,
@@ -1597,6 +1665,7 @@ router.get('/feed/following', requireAuth, async (req: AuthenticatedRequest, res
        WHERE p.seller_id IN (${pIn.placeholders})
          AND (p.is_paused IS NOT TRUE)
          AND (p.is_draft IS NOT TRUE)
+         AND COALESCE(s.is_suspended, false) IS NOT TRUE
          AND (u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))`,
       pIn.params
     );
@@ -1604,27 +1673,34 @@ router.get('/feed/following', requireAuth, async (req: AuthenticatedRequest, res
 
     const rowsRes = await dbQuery(
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
-              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url
+              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
+              s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
+              s.verification_tier as s_verif_tier
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
        WHERE p.seller_id IN (${pIn.placeholders})
          AND (p.is_paused IS NOT TRUE)
          AND (p.is_draft IS NOT TRUE)
+         AND COALESCE(s.is_suspended, false) IS NOT TRUE
          AND (u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))
        ORDER BY p.created_at DESC
        LIMIT $${pIn.params.length + 1} OFFSET $${pIn.params.length + 2}`,
       [...pIn.params, limit, offset]
     );
 
-    const products = rowsRes.rows.map((r: any) =>
-      mapProductRow(
+    const products = rowsRes.rows.map((r: any) => {
+      const isV = Boolean(r.s_is_verified || r.s_verif_status === 'verified' || r.s_verif_status === 'approved');
+      const vTier = !isV ? 'none' : r.s_verif_tier === 'cac_verified' ? 'cac_verified' : 'verified';
+      return mapProductRow(
         r,
         r.u_display_name || extractFirstName(r.u_name || r.seller_shop_name || 'Artisan'),
         r.s_logo_url || r.u_avatar_url || undefined,
-        r.u_profile_slug || undefined
-      )
-    );
+        r.u_profile_slug || undefined,
+        isV,
+        vTier
+      );
+    });
 
     return res.json({
       status: true,
@@ -1944,6 +2020,7 @@ router.get('/profiles/discover/suggested', optionalAuth, async (req: Authenticat
        JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE u.deleted_at IS NULL
          AND u.is_banned IS NOT TRUE
+         AND COALESCE(s.is_suspended, false) = false
          AND COALESCE(s.vacation_mode, false) = false
          AND COALESCE(s.under_18, false) = false
          AND (u.age IS NULL OR u.age >= 18)
@@ -2080,6 +2157,7 @@ router.get('/profiles/search', optionalAuth, async (req: AuthenticatedRequest, r
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE u.deleted_at IS NULL
          AND u.is_banned IS NOT TRUE
+         AND COALESCE(s.is_suspended, false) = false
          AND COALESCE(s.under_18, false) = false
          AND (u.age IS NULL OR u.age >= 18)
          AND (
@@ -2253,7 +2331,8 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
               s.processing_time, s.delivery_options, s.campus as s_campus,
               s.location_area as s_area, s.location_state as s_state, s.location_city as s_city,
               s.logo_url as s_logo_url, s.banner_url as s_banner_url,
-              s.is_verified_seller, s.verification_status, s.under_18 as s_under_18,
+              s.is_verified_seller, s.verification_status, s.verification_tier,
+              s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
               s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -2274,7 +2353,8 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
                   s.processing_time, s.delivery_options, s.campus as s_campus,
                   s.location_area as s_area, s.location_state as s_state, s.location_city as s_city,
                   s.logo_url as s_logo_url, s.banner_url as s_banner_url,
-                  s.is_verified_seller, s.verification_status, s.under_18 as s_under_18,
+                  s.is_verified_seller, s.verification_status, s.verification_tier,
+                  s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
                   s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
            FROM shopit_users u
            LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -2375,6 +2455,9 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
           banner_url: row.s_banner_url,
           is_verified_seller: row.is_verified_seller,
           verification_status: row.verification_status,
+          verification_tier: row.verification_tier,
+          is_suspended: Boolean(row.is_suspended),
+          suspension_reason: row.suspension_reason || undefined,
           vacation_mode: row.vacation_mode,
           created_at: row.s_created_at,
           rating: row.s_rating,
@@ -2438,7 +2521,7 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
     const coverUrl = row.cover_url || sellerRow?.banner_url || null;
 
     const mappedProducts = visibleProds.map((p: any) =>
-      mapProductRow(p, displayName, avatarUrl || undefined, row.profile_slug)
+      mapProductRow(p, displayName, avatarUrl || undefined, row.profile_slug, stats.isVerifiedSeller, stats.verificationTier)
     );
 
     let ownerWishlist: any[] = [];
@@ -2537,6 +2620,9 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
               locationArea: sellerRow.location_area ?? row.location_area ?? '',
               isVerifiedSeller: stats.isVerifiedSeller,
               verificationStatus: sellerRow.verification_status || 'not_started',
+              verificationTier: stats.verificationTier,
+              isSuspended: Boolean(sellerRow.is_suspended),
+              suspensionReason: sellerRow.suspension_reason || undefined,
               vacationMode: Boolean(sellerRow.vacation_mode),
             }
           : null,

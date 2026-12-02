@@ -17,6 +17,7 @@ import {
   GraduationCap,
   ChevronDown,
   Check,
+  ShieldCheck,
 } from 'lucide-react';
 
 const CATEGORIES: { id: ProductCategory; label: string }[] = [
@@ -46,6 +47,8 @@ export const TypoSearchBar: React.FC = () => {
     setPriceFilter,
     sortBy,
     setSortBy,
+    verifiedOnly,
+    setVerifiedOnly,
     resetFilters,
     products,
     sellers,
@@ -212,6 +215,7 @@ export const TypoSearchBar: React.FC = () => {
     selectedCity !== 'all' ||
     selectedArea !== 'all' ||
     priceFilter !== 'all' ||
+    verifiedOnly ||
     sortBy !== 'newest';
 
   const activeLocationLabel = !isAllLocationsFilter(selectedCampus)
@@ -508,7 +512,7 @@ export const TypoSearchBar: React.FC = () => {
               type="button"
               onClick={() => setShowFilters(!showFilters)}
               className={`w-full h-11 px-3 rounded-full border flex items-center justify-center gap-1.5 text-xs font-bold transition-all shadow-2xs ${
-                showFilters || selectedState !== 'all' || selectedCity !== 'all' || selectedArea !== 'all' || priceFilter !== 'all' || sortBy !== 'newest'
+                showFilters || verifiedOnly || selectedState !== 'all' || selectedCity !== 'all' || selectedArea !== 'all' || priceFilter !== 'all' || sortBy !== 'newest'
                   ? 'bg-[#111111] dark:bg-stone-800 text-[#9FE870] border-[#111111] dark:border-stone-700'
                   : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-neutral-200 dark:border-[#27272A] hover:border-[#FF6B00]'
               }`}
@@ -612,6 +616,7 @@ export const TypoSearchBar: React.FC = () => {
                 className="w-full h-10 px-3 rounded-2xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
               >
                 <option value="newest">Newest First</option>
+                <option value="verified_first">Verified Sellers First</option>
                 <option value="price_asc">Price: Low to High</option>
                 <option value="price_desc">Price: High to Low</option>
                 <option value="top_rated">Top Rated</option>
@@ -658,7 +663,7 @@ export const TypoSearchBar: React.FC = () => {
         </div>
       )}
 
-      {/* Soft Category Pills (wrap safely without horizontal overflow) */}
+      {/* Soft Category Pills + Verified Sellers Toggle (wrap safely without horizontal overflow) */}
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs w-full">
         {CATEGORIES.map(cat => {
           const isActive = selectedCategory === cat.id;
@@ -678,6 +683,19 @@ export const TypoSearchBar: React.FC = () => {
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setVerifiedOnly(!verifiedOnly)}
+          className={`h-9 px-3.5 rounded-full font-bold transition-all flex items-center gap-1.5 text-xs ${
+            verifiedOnly
+              ? 'bg-emerald-700 text-white shadow-xs'
+              : 'bg-white dark:bg-[#15161C] text-emerald-800 dark:text-[#9FE870] border border-emerald-200 dark:border-emerald-800 hover:border-emerald-500'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>Verified Sellers</span>
+        </button>
       </div>
 
       {/* Active filters summary */}
@@ -701,6 +719,9 @@ export const TypoSearchBar: React.FC = () => {
               <span className="font-bold text-[#111111] dark:text-white">
                 · {CATEGORIES.find(c => c.id === selectedCategory)?.label}
               </span>
+            )}
+            {verifiedOnly && (
+              <span className="font-bold text-emerald-700 dark:text-[#9FE870]">· Verified Sellers Only</span>
             )}
           </div>
           <button

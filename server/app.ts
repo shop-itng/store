@@ -825,6 +825,7 @@ router.post('/auth/login', async (req, res) => {
 
     const userRes = await dbQuery(
       `SELECT u.*, s.id as seller_id, s.shop_name, s.verification_status, s.is_verified_seller,
+              s.verification_tier, s.is_suspended, s.suspension_reason,
               s.bio as s_bio, s.campus as s_campus, s.location_state as s_location_state,
               s.location_city as s_location_city, s.location_area as s_location_area
        FROM shopit_users u
@@ -956,11 +957,15 @@ router.post('/auth/login', async (req, res) => {
     };
 
     if (userRow.role === 'seller' || userRow.seller_id) {
+      const isV = Boolean(userRow.is_verified_seller || userRow.verification_status === 'verified' || userRow.verification_status === 'approved');
       sanitizedUser.sellerProfile = {
         id: userRow.seller_id || userRow.id,
         shopName: userRow.shop_name || `${sanitizedUser.displayName}'s Shop`,
-        verificationStatus: userRow.verification_status || 'not_started',
-        isVerifiedSeller: Boolean(userRow.is_verified_seller),
+        verificationStatus: isV ? 'verified' : (userRow.verification_status || 'not_started'),
+        verificationTier: isV ? (userRow.verification_tier === 'cac_verified' ? 'cac_verified' : 'verified') : 'none',
+        isVerifiedSeller: isV,
+        isSuspended: Boolean(userRow.is_suspended),
+        suspensionReason: userRow.suspension_reason || undefined,
         bio: userRow.s_bio || userRow.bio || '',
         locationState: userRow.s_location_state || userRow.location_state || 'Lagos',
         campus: userRow.s_campus || userRow.campus || '',
@@ -1332,7 +1337,8 @@ async function loadHydratedUserProfile(userId: string): Promise<{
             s.id as seller_id, s.shop_name, s.bio as s_bio, s.shop_story, s.craft_materials, s.processing_time, s.delivery_options,
             s.location_state as s_location_state, s.campus as s_campus, s.location_area as s_area,
             s.vacation_mode, s.logo_url as s_logo_url, s.banner_url as s_banner_url, s.is_verified_seller as seller_is_verified,
-            s.verification_status as seller_verification_status,
+            s.verification_status as seller_verification_status, s.verification_tier as seller_verification_tier,
+            s.is_suspended as seller_is_suspended, s.suspension_reason as seller_suspension_reason,
             s.verified_legal_name, s.verified_nin_last4, s.verified_at
      FROM shopit_users u
      LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -1405,7 +1411,10 @@ async function loadHydratedUserProfile(userId: string): Promise<{
       shopName: row.shop_name || `${displayName}'s Shop`,
       ownerName: displayName,
       verificationStatus: currentStatus,
+      verificationTier: isVerified ? (row.seller_verification_tier === 'cac_verified' ? 'cac_verified' : 'verified') : 'none',
       isVerifiedSeller: isVerified,
+      isSuspended: Boolean(row.seller_is_suspended),
+      suspensionReason: row.seller_suspension_reason || undefined,
       bio: row.s_bio || row.bio || '',
       shopStory: row.shop_story || '',
       craftMaterials: row.craft_materials || '',
@@ -1980,30 +1989,33 @@ router.post('/admin/users/:id/reset-password', requireAdmin, async (req: Authent
 router.post('/admin/sellers/:id/verify', requireModerator, async (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
-    const { isVerified } = req.body;
+    const { isVerified, reason } = req.body;
     const status = isVerified ? 'verified' : 'rejected';
+    const nextTier = isVerified ? 'verified' : 'none';
 
     await withTransaction(async client => {
       const updateRes = await client.query(
         `UPDATE shopit_sellers
          SET is_verified_seller = $1,
              verification_status = $2,
+             verification_tier = $3,
+             verification_rejection_reason = $4,
              verified_at = CASE WHEN $1 = true THEN NOW() ELSE NULL END,
              updated_at = NOW()
-         WHERE id = $3 OR user_id = $3 OR LOWER(email) = LOWER($3)`,
-        [Boolean(isVerified), status, id]
+         WHERE id = $5 OR user_id = $5 OR LOWER(email) = LOWER($5)`,
+        [Boolean(isVerified), status, nextTier, isVerified ? null : (reason ? String(reason).trim().slice(0, 300) : null), id]
       );
 
       if (updateRes.rowCount === 0) {
         await client.query(
           `INSERT INTO shopit_sellers (
-             id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verified_at, created_at, updated_at
+             id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verification_tier, verified_at, created_at, updated_at
            )
-           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
+           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, $3, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
            FROM shopit_users u
-           WHERE u.id = $3 OR LOWER(u.email) = LOWER($3)
-           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, updated_at = NOW()`,
-          [Boolean(isVerified), status, id]
+           WHERE u.id = $4 OR LOWER(u.email) = LOWER($4)
+           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, verification_tier = $3, updated_at = NOW()`,
+          [Boolean(isVerified), status, nextTier, id]
         );
       }
 
@@ -2017,12 +2029,13 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
 
       await client.query(
         `UPDATE shopit_verifications
-         SET status = $1, reviewed_by = $2, reviewed_at = NOW(),
+         SET status = $1, verification_tier = $2, reviewed_by = $3, reviewed_at = NOW(),
+             rejection_reason = $4,
              document_url = '[Deleted after review decision]',
              selfie_url = '[Deleted after review decision]',
              updated_at = NOW()
-         WHERE seller_id = $3 OR user_id = $3 OR id = $3`,
-        [status, req.user!.email, id]
+         WHERE seller_id = $5 OR user_id = $5 OR id = $5`,
+        [status, nextTier, req.user!.email, isVerified ? null : (reason ? String(reason).trim().slice(0, 300) : null), id]
       );
 
       await client.query(
@@ -2037,6 +2050,7 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
       action: isVerified ? 'ADMIN_SELLER_VERIFIED' : 'ADMIN_SELLER_REJECTED',
       actor: { id: req.user!.userId, email: req.user!.email, role: req.user!.role },
       target: { type: 'seller', id },
+      details: { reason: reason || null, verificationTier: nextTier },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
@@ -2045,6 +2059,7 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
       status: true,
       isVerifiedSeller: Boolean(isVerified),
       verificationStatus: status,
+      verificationTier: nextTier,
       message: `Seller verification updated to ${Boolean(isVerified)}.`,
     });
   } catch (err: any) {
@@ -2947,6 +2962,14 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
         const p = pRes.rows[0];
         if (String(p.seller_id) === String(user.userId) || (user.sellerId && String(p.seller_id) === String(user.sellerId))) {
           throw Object.assign(new Error('You cannot buy your own product.'), { statusCode: 400 });
+        }
+
+        const sellerStatusRes = await client.query(
+          'SELECT is_suspended FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1',
+          [p.seller_id]
+        );
+        if (sellerStatusRes.rows[0]?.is_suspended) {
+          throw Object.assign(new Error(`"${p.title}" is currently unavailable because the seller is suspended.`), { statusCode: 403 });
         }
 
         const currentStock = Math.max(0, parseInt(String(p.stock || '0'), 10));
@@ -4186,15 +4209,38 @@ router.post('/reports', optionalAuth, async (req: AuthenticatedRequest, res) => 
     }
 
     const { targetType, targetId, targetTitle, reporterEmail, reason, details } = req.body;
-    if (!targetType || !targetId || !reason) {
-      return res.status(400).json({ status: false, message: 'targetType, targetId, and reason are required' });
+    const allowedTargetTypes = ['product', 'seller', 'review', 'chat', 'chat_message'];
+    if (!targetType || !allowedTargetTypes.includes(String(targetType)) || !targetId || !reason) {
+      return res.status(400).json({ status: false, message: 'Valid targetType, targetId, and reason are required.' });
     }
 
     const reportId = `REP_${Date.now()}_${crypto.randomInt(1000, 10000)}`;
     const resolvedEmail = req.user?.email || reporterEmail || undefined;
 
     let finalDetails = String(details || '').trim();
-    if (String(targetType) === 'chat' && req.user) {
+    if (String(targetType) === 'chat_message' && req.user) {
+      try {
+        const msgRowRes = await dbQuery(
+          `SELECT m.id, m.conversation_id, m.sender_id, m.sender_masked_name, m.sender_role, m.content, m.created_at,
+                  c.buyer_id, c.seller_id
+           FROM shopit_chat_messages m
+           JOIN shopit_chat_conversations c ON c.id = m.conversation_id
+           WHERE m.id = $1 LIMIT 1`,
+          [String(targetId).trim()]
+        );
+        const mRow = msgRowRes.rows[0];
+        const isParticipant =
+          mRow &&
+          (mRow.buyer_id === req.user.userId ||
+            mRow.seller_id === req.user.userId ||
+            (req.user.sellerId && mRow.seller_id === req.user.sellerId) ||
+            req.user.role === 'admin' ||
+            String(req.user.role) === 'moderator');
+        if (isParticipant) {
+          finalDetails = `${finalDetails ? `${finalDetails}\n\n` : ''}Flagged Message (${mRow.conversation_id}): "${String(mRow.content || '').slice(0, 300)}"`;
+        }
+      } catch {}
+    } else if (String(targetType) === 'chat' && req.user) {
       try {
         const convRes = await dbQuery(
           'SELECT id, buyer_id, seller_id FROM shopit_chat_conversations WHERE id = $1 LIMIT 1',
@@ -4263,10 +4309,11 @@ router.post('/reports', optionalAuth, async (req: AuthenticatedRequest, res) => 
       targetType: targetType as any,
       targetId: String(targetId).slice(0, 120),
       targetTitle: String(targetTitle || 'Marketplace Item / User').slice(0, 200),
+      reporterId: req.user?.userId || undefined,
       reporterEmail: resolvedEmail ? String(resolvedEmail).slice(0, 200) : undefined,
       reason: String(reason).slice(0, 200),
       details: finalDetails.slice(0, 2000),
-      status: 'open',
+      status: 'new',
       actionLogs: [
         {
           action: 'Report Submitted',
@@ -4307,7 +4354,11 @@ router.post('/reports', optionalAuth, async (req: AuthenticatedRequest, res) => 
        Reporter: ${escapeHtml(newReport.reporterEmail || 'Anonymous')}`
     );
 
-    return res.json({ status: true, reportId, message: 'Report received. Our moderation team will investigate promptly.' });
+    return res.json({
+      status: true,
+      reportId,
+      message: 'Thank you. Your report has been saved for moderation review. Your identity is kept strictly confidential.',
+    });
   } catch (err: any) {
     return res.status(500).json({ status: false, message: 'Internal server error filing report.' });
   }
@@ -4326,8 +4377,8 @@ router.patch('/reports/:id', requireModerator, async (req: AuthenticatedRequest,
   try {
     const { id } = req.params;
     const { status, actionNote } = req.body;
-    if (!['open', 'reviewing', 'resolved'].includes(status)) {
-      return res.status(400).json({ status: false, message: 'Invalid status. Must be open, reviewing, or resolved.' });
+    if (!['new', 'open', 'reviewing', 'resolved', 'dismissed'].includes(status)) {
+      return res.status(400).json({ status: false, message: 'Invalid status. Must be new, reviewing, resolved, or dismissed.' });
     }
     await updateReportStatus(id, status as any, actionNote);
     await logAuditEvent({
@@ -4339,6 +4390,165 @@ router.patch('/reports/:id', requireModerator, async (req: AuthenticatedRequest,
       userAgent: req.get('user-agent'),
     });
     return res.json({ status: true, message: `Report status updated to ${status}.` });
+  } catch (err: any) {
+    return res.status(500).json({ status: false, message: err.message });
+  }
+});
+
+router.post('/admin/reports/:id/action', requireModerator, async (req: AuthenticatedRequest, res) => {
+  try {
+    const adminUser = req.user!;
+    const { id } = req.params;
+    const action = String(req.body?.action || '').trim();
+    const note = String(req.body?.note || '').trim().slice(0, 400);
+
+    if (!['warn', 'suspend_seller', 'unsuspend_seller', 'remove_product', 'dismiss'].includes(action)) {
+      return res.status(400).json({ status: false, message: 'Invalid moderation action.' });
+    }
+
+    const repRes = await dbQuery('SELECT * FROM shopit_reports WHERE id = $1 LIMIT 1', [id]);
+    if (repRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: 'Report not found.' });
+    }
+    const report = repRes.rows[0];
+
+    let targetSellerId: string | null = null;
+    let targetUserId: string | null = null;
+    let targetProductId: string | null = null;
+
+    if (report.target_type === 'product') {
+      targetProductId = report.target_id;
+      const pRes = await dbQuery('SELECT seller_id FROM shopit_products WHERE id = $1 LIMIT 1', [targetProductId]);
+      targetSellerId = pRes.rows[0]?.seller_id || null;
+    } else if (report.target_type === 'seller') {
+      targetSellerId = report.target_id;
+    } else if (report.target_type === 'review') {
+      const rRes = await dbQuery('SELECT seller_id, product_id, reviewer_id FROM shopit_reviews WHERE id = $1 LIMIT 1', [report.target_id]);
+      targetSellerId = rRes.rows[0]?.seller_id || null;
+      targetProductId = rRes.rows[0]?.product_id || null;
+      targetUserId = rRes.rows[0]?.reviewer_id || null;
+    } else if (report.target_type === 'chat') {
+      const cRes = await dbQuery('SELECT buyer_id, seller_id FROM shopit_chat_conversations WHERE id = $1 LIMIT 1', [report.target_id]);
+      targetSellerId = cRes.rows[0]?.seller_id || null;
+      if (cRes.rows[0]) {
+        const repId = report.reporter_id;
+        targetUserId = repId && repId === cRes.rows[0].seller_id ? cRes.rows[0].buyer_id : (cRes.rows[0].seller_id || cRes.rows[0].buyer_id);
+      }
+    } else if (report.target_type === 'chat_message') {
+      const mRes = await dbQuery(
+        `SELECT m.sender_id, c.seller_id
+         FROM shopit_chat_messages m
+         LEFT JOIN shopit_chat_conversations c ON c.id = m.conversation_id
+         WHERE m.id = $1 LIMIT 1`,
+        [report.target_id]
+      );
+      targetUserId = mRes.rows[0]?.sender_id || null;
+      targetSellerId = mRes.rows[0]?.seller_id || mRes.rows[0]?.sender_id || null;
+    }
+
+    if (targetSellerId && !targetUserId) {
+      const sRes = await dbQuery('SELECT user_id FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1', [targetSellerId]);
+      targetUserId = sRes.rows[0]?.user_id || targetSellerId;
+    }
+
+    if (action === 'warn') {
+      const notifyUserId = targetUserId || targetSellerId;
+      if (notifyUserId) {
+        // Strictly omit reporter identity from any warning notification
+        const warningText = note
+          ? `Trust & Safety warning regarding ${report.reason}: ${note}`
+          : `You received a community safety warning regarding "${report.reason}". Please review Shop It marketplace guidelines to avoid account suspension.`;
+        await dbQuery(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+           VALUES ($1, $2, $3, $4, 'warning', false, NOW())`,
+          [
+            `notif_warn_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            notifyUserId,
+            'Safety & Policy Warning',
+            warningText,
+          ]
+        );
+      }
+      await updateReportStatus(id, 'resolved', note || 'Warning issued to reported user/seller.', 'Warning Issued');
+    } else if (action === 'suspend_seller') {
+      const suspendTarget = targetSellerId || targetUserId;
+      if (!suspendTarget) {
+        return res.status(400).json({ status: false, message: 'Could not identify a seller associated with this report.' });
+      }
+      const suspReason = note || `Suspended after report review (${report.reason})`;
+      await withTransaction(async client => {
+        await client.query(
+          `UPDATE shopit_sellers
+           SET is_suspended = true, suspension_reason = $1, suspended_at = NOW(), updated_at = NOW()
+           WHERE id = $2 OR user_id = $2`,
+          [suspReason, suspendTarget]
+        );
+        await client.query(
+          `UPDATE shopit_products
+           SET is_paused = true, updated_at = NOW()
+           WHERE seller_id = $1 OR seller_id IN (SELECT id FROM shopit_sellers WHERE user_id = $1 OR id = $1)`,
+          [suspendTarget]
+        );
+        if (targetUserId) {
+          await client.query(
+            `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+             VALUES ($1, $2, $3, $4, 'warning', false, NOW())`,
+            [
+              `notif_susp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+              targetUserId,
+              'Seller Account Suspended',
+              `Your Shop It seller privileges have been suspended (${suspReason}). You cannot list or sell items until reviewed by Trust & Safety.`,
+            ]
+          );
+        }
+      });
+      await updateReportStatus(id, 'resolved', suspReason, 'Seller Suspended');
+    } else if (action === 'unsuspend_seller') {
+      const suspendTarget = targetSellerId || targetUserId;
+      if (!suspendTarget) {
+        return res.status(400).json({ status: false, message: 'Could not identify a seller associated with this report.' });
+      }
+      await dbQuery(
+        `UPDATE shopit_sellers
+         SET is_suspended = false, suspension_reason = NULL, suspended_at = NULL, updated_at = NOW()
+         WHERE id = $1 OR user_id = $1`,
+        [suspendTarget]
+      );
+      await updateReportStatus(id, 'resolved', note || 'Seller suspension lifted.', 'Seller Unsuspended');
+    } else if (action === 'remove_product') {
+      if (!targetProductId) {
+        return res.status(400).json({ status: false, message: 'No product listing is linked to this report.' });
+      }
+      await dbQuery('DELETE FROM shopit_products WHERE id = $1', [targetProductId]);
+      if (targetUserId) {
+        await dbQuery(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+           VALUES ($1, $2, $3, $4, 'warning', false, NOW())`,
+          [
+            `notif_remprod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            targetUserId,
+            'Listing Removed by Moderation',
+            note
+              ? `A product listing was removed after a safety review: ${note}`
+              : 'A product listing was removed after a Trust & Safety review.',
+          ]
+        );
+      }
+      await updateReportStatus(id, 'resolved', note || `Removed product ${targetProductId}.`, 'Product Removed');
+    } else if (action === 'dismiss') {
+      await updateReportStatus(id, 'dismissed', note || 'Report dismissed after review.', 'Report Dismissed');
+    }
+
+    await logAuditEvent({
+      action: `ADMIN_REPORT_${action.toUpperCase()}`,
+      actor: { id: adminUser.userId, email: adminUser.email, role: adminUser.role },
+      target: { type: 'report', id },
+      details: { action, note, targetSellerId, targetProductId },
+      ip: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+
+    return res.json({ status: true, action, message: `Moderation action '${action}' applied.` });
   } catch (err: any) {
     return res.status(500).json({ status: false, message: err.message });
   }
@@ -4564,8 +4774,8 @@ router.post(
             id, seller_id, user_id, shop_name, owner_name, id_type,
             id_number_masked, full_nin_last4, nin_last4, id_hash,
             document_url, selfie_url, under_18, guardian_name,
-            status, notes, reviewed_by, reviewed_at, submitted_at, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW(), NOW(), NOW())`,
+            status, verification_tier, notes, reviewed_by, reviewed_at, submitted_at, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW(), NOW(), NOW())`,
           [
             submissionId,
             resolvedSellerId,
@@ -4582,6 +4792,7 @@ router.post(
             Boolean(under18),
             guardianFullName ? String(guardianFullName).trim() : null,
             finalStatus,
+            finalStatus === 'verified' ? 'verified' : 'none',
             `Submission via portal (${apiResult.provider}). Liveness: ${Math.round(Number(livenessScore) || 90)}%`,
             finalStatus === 'verified' ? apiResult.provider : null,
             finalStatus === 'verified' ? new Date().toISOString() : null,
@@ -4590,7 +4801,9 @@ router.post(
 
         await client.query(
           `UPDATE shopit_sellers
-           SET verification_status = $1, is_verified_seller = $2, verified_legal_name = $3,
+           SET verification_status = $1, is_verified_seller = $2,
+               verification_tier = CASE WHEN $2 = true THEN 'verified' ELSE 'none' END,
+               verified_legal_name = $3,
                verified_nin_last4 = $4,
                under_18 = COALESCE($5, under_18),
                guardian_name = COALESCE($6, guardian_name),
@@ -4631,12 +4844,13 @@ router.post(
         status: true,
         verificationId: submissionId,
         verificationStatus: finalStatus,
+        verificationTier: finalStatus === 'verified' ? 'verified' : 'none',
         maskedNin,
         ownerName: fullName,
         verifiedAt: finalStatus === 'verified' ? new Date().toISOString() : undefined,
         message:
           finalStatus === 'verified'
-            ? 'Identity verification succeeded. Your Verified Artisan badge is active!'
+            ? 'Identity verification succeeded. Your Verified badge is active!'
             : 'Verification submitted successfully. Your documents have been queued for Trust & Safety review.',
       });
     } catch (err: any) {
@@ -4654,7 +4868,7 @@ router.get(
     try {
       const { sellerId } = req.params;
       const sellerRes = await dbQuery(
-        `SELECT s.is_verified_seller, s.verification_status, s.verification_rejection_reason,
+        `SELECT s.is_verified_seller, s.verification_status, s.verification_tier, s.verification_rejection_reason,
                 s.verified_legal_name, s.verified_nin_last4, s.verified_at
          FROM shopit_sellers s
          WHERE s.id = $1 OR s.user_id = $1`,
@@ -4663,7 +4877,7 @@ router.get(
 
       const sellerRow = sellerRes.rows[0];
       const verifRes = await dbQuery(
-        'SELECT status, rejection_reason, admin_notes FROM shopit_verifications WHERE seller_id = $1 OR user_id = $1 ORDER BY submitted_at DESC LIMIT 1',
+        'SELECT status, verification_tier, rejection_reason, admin_notes FROM shopit_verifications WHERE seller_id = $1 OR user_id = $1 ORDER BY submitted_at DESC LIMIT 1',
         [sellerId]
       );
 
@@ -4678,10 +4892,14 @@ router.get(
       const verifStatus = isVerified
         ? 'verified'
         : verifRes.rows[0]?.status || sellerRow?.verification_status || 'not_started';
+      const verifTier = isVerified
+        ? (sellerRow?.verification_tier === 'cac_verified' || verifRes.rows[0]?.verification_tier === 'cac_verified' ? 'cac_verified' : 'verified')
+        : 'none';
 
       return res.json({
         status: true,
         verificationStatus: verifStatus,
+        verificationTier: verifTier,
         isVerified,
         maskedNin: sellerRow?.verified_nin_last4 ? `******${sellerRow.verified_nin_last4}` : undefined,
         ownerName: sellerRow?.verified_legal_name,
@@ -4698,7 +4916,7 @@ router.get(
 router.get('/verification/admin/queue', requireModerator, async (_req: AuthenticatedRequest, res) => {
   try {
     const dbRes = await dbQuery(`
-      SELECT v.*, s.shop_name as seller_shop_name, s.owner_name as seller_owner_name
+      SELECT v.*, s.shop_name as seller_shop_name, s.owner_name as seller_owner_name, s.verification_tier as s_verification_tier
       FROM shopit_verifications v
       LEFT JOIN shopit_sellers s ON (s.id = v.seller_id OR s.user_id = v.seller_id)
       ORDER BY v.submitted_at DESC
@@ -4720,6 +4938,7 @@ router.get('/verification/admin/queue', requireModerator, async (_req: Authentic
       under18: Boolean(row.under_18),
       guardianName: row.guardian_name,
       status: row.status,
+      verificationTier: row.status === 'verified' ? (row.s_verification_tier || row.verification_tier || 'verified') : 'none',
       rejectionReason: row.rejection_reason,
       adminNotes: row.admin_notes || row.notes,
       reviewedBy: row.reviewed_by,
@@ -4746,7 +4965,8 @@ router.post('/verification/admin/review', requireModerator, async (req: Authenti
     const user = req.user!;
     const sellerTarget = req.body.sellerId || req.body.requestId || req.body.targetId;
     const rawAction = req.body.action || req.body.decision;
-    const reason = req.body.reason || req.body.rejectionReason;
+    const rawReason = req.body.reason ?? req.body.rejectionReason;
+    const reason = rawReason ? String(rawReason).trim().slice(0, 300) : null;
     const reviewedBy = user.email; // Derived strictly from authenticated moderator session
 
     if (!sellerTarget) {
@@ -4759,52 +4979,99 @@ router.post('/verification/admin/review', requireModerator, async (req: Authenti
     }
 
     const isVerified = action === 'verified';
+    const nextTier = isVerified ? (req.body.verificationTier === 'cac_verified' ? 'cac_verified' : 'verified') : 'none';
+    let targetUserIdForNotif: string | null = null;
 
     await withTransaction(async client => {
+      const targetMatchRes = await client.query(
+        `SELECT v.seller_id, v.user_id, s.id as s_id, s.user_id as s_user_id
+         FROM shopit_verifications v
+         LEFT JOIN shopit_sellers s ON (s.id = v.seller_id OR s.user_id = v.seller_id)
+         WHERE v.id = $1 OR v.seller_id = $1 OR v.user_id = $1
+         LIMIT 1`,
+        [sellerTarget]
+      );
+      const resolvedSellerKey =
+        targetMatchRes.rows[0]?.s_id || targetMatchRes.rows[0]?.seller_id || sellerTarget;
+      targetUserIdForNotif =
+        targetMatchRes.rows[0]?.s_user_id || targetMatchRes.rows[0]?.user_id || null;
+
       const sellerUpdate = await client.query(
         `UPDATE shopit_sellers
-         SET is_verified_seller = $1, verification_status = $2,
+         SET is_verified_seller = $1, verification_status = $2, verification_tier = $3,
              verified_at = CASE WHEN $1 = true THEN NOW() ELSE NULL END,
-             verification_rejection_reason = $3, updated_at = NOW()
-         WHERE id = $4 OR user_id = $4 OR LOWER(email) = LOWER($4)`,
-        [isVerified, action, isVerified ? null : reason || null, sellerTarget]
+             verification_rejection_reason = $4, updated_at = NOW()
+         WHERE id = $5 OR user_id = $5 OR LOWER(email) = LOWER($5)`,
+        [isVerified, action, nextTier, isVerified ? null : reason, resolvedSellerKey]
       );
 
       if (sellerUpdate.rowCount === 0) {
         await client.query(
-          `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verified_at, created_at, updated_at)
-           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
-           FROM shopit_users u WHERE u.id = $3 OR LOWER(u.email) = LOWER($3)
-           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, updated_at = NOW()`,
-          [isVerified, action, sellerTarget]
+          `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verification_tier, verified_at, created_at, updated_at)
+           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, $3, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
+           FROM shopit_users u WHERE u.id = $4 OR LOWER(u.email) = LOWER($4)
+           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, verification_tier = $3, updated_at = NOW()`,
+          [isVerified, action, nextTier, resolvedSellerKey]
         );
+      }
+
+      if (!targetUserIdForNotif) {
+        const uLookup = await client.query(
+          `SELECT id FROM shopit_users WHERE id = $1 OR id IN (SELECT user_id FROM shopit_sellers WHERE id = $1) LIMIT 1`,
+          [resolvedSellerKey]
+        );
+        targetUserIdForNotif = uLookup.rows[0]?.id || null;
       }
 
       await client.query(
         `UPDATE shopit_users
          SET role = CASE WHEN $1 = true AND role = 'buyer' THEN 'seller' ELSE role END, updated_at = NOW()
          WHERE id = $2 OR LOWER(email) = LOWER($2) OR id IN (SELECT user_id FROM shopit_sellers WHERE id = $2)`,
-        [isVerified, sellerTarget]
+        [isVerified, resolvedSellerKey]
       );
 
       await client.query(
         `UPDATE shopit_verifications
-         SET status = $1, reviewed_by = $2, reviewed_at = NOW(),
-             rejection_reason = $3, admin_notes = $3, notes = $3,
+         SET status = $1, verification_tier = $2, reviewed_by = $3, reviewed_at = NOW(),
+             rejection_reason = $4, admin_notes = $4, notes = COALESCE($4, notes),
              document_url = '[Deleted after review decision]',
              selfie_url = '[Deleted after review decision]',
              updated_at = NOW()
-         WHERE seller_id = $4 OR user_id = $4 OR id = $4`,
-        [action, reviewedBy, reason || null, sellerTarget]
+         WHERE seller_id = $5 OR user_id = $5 OR id = $5 OR seller_id = $6`,
+        [action, nextTier, reviewedBy, isVerified ? null : reason, sellerTarget, resolvedSellerKey]
       );
+
+      if (targetUserIdForNotif) {
+        const notifTitle = isVerified
+          ? 'Seller Verification Approved'
+          : action === 'needs_resubmission'
+          ? 'Verification Needs Resubmission'
+          : 'Seller Verification Rejected';
+        const notifMessage = isVerified
+          ? 'Congratulations! Your seller ID has been verified and your Verified badge is now live on your shop and listings.'
+          : reason
+          ? `Your verification update (${action}): ${reason}`
+          : 'Your verification request was not approved at this time. You can review details in your Seller Dashboard.';
+        await client.query(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+           VALUES ($1, $2, $3, $4, $5, false, NOW())`,
+          [
+            `notif_verif_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            targetUserIdForNotif,
+            notifTitle,
+            notifMessage,
+            isVerified ? 'success' : 'warning',
+          ]
+        );
+      }
 
       // Rule 3: Immediately purge encrypted ID/selfie/guardian images after admin decision; retain only last 4, hash, decision, and date
       await client.query(
         `DELETE FROM shopit_verification_documents
-         WHERE seller_id = $1
+         WHERE seller_id = $1 OR seller_id = $2
             OR seller_id IN (SELECT seller_id FROM shopit_verifications WHERE id = $1 OR seller_id = $1 OR user_id = $1)
             OR seller_id IN (SELECT id FROM shopit_sellers WHERE id = $1 OR user_id = $1 OR LOWER(email) = LOWER($1))`,
-        [sellerTarget]
+        [sellerTarget, resolvedSellerKey]
       );
     });
 
@@ -4812,7 +5079,7 @@ router.post('/verification/admin/review', requireModerator, async (req: Authenti
       action: `VERIFICATION_${action.toUpperCase()}`,
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: 'seller', id: sellerTarget },
-      details: { reason, imagesPurgedImmediately: true },
+      details: { reason, verificationTier: nextTier, imagesPurgedImmediately: true },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
@@ -4822,6 +5089,7 @@ router.post('/verification/admin/review', requireModerator, async (req: Authenti
       sellerId: sellerTarget,
       isVerifiedSeller: isVerified,
       verificationStatus: action,
+      verificationTier: nextTier,
       imagesDeletedImmediately: true,
       message: `Seller verification status updated to '${action}'. Uploaded ID/selfie images have been deleted immediately.`,
     });

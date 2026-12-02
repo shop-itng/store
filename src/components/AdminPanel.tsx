@@ -43,6 +43,9 @@ import {
   Download,
   ExternalLink,
   Clock,
+  Star,
+  EyeOff,
+  MessageSquare,
 } from 'lucide-react';
 import { formatNaira, calculateServiceFee, getPricingBreakdown } from '../utils/pricing';
 import { AdminSubRole, LedgerEntryType, Order } from '../types';
@@ -122,6 +125,7 @@ export const AdminPanel: React.FC = () => {
     emergencyControls,
     updateEmergencyControls,
     adminAuditLogs,
+    retryMarketplaceLoad,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<AdminSubRole>(adminSubRole || 'activity');
@@ -282,9 +286,17 @@ export const AdminPanel: React.FC = () => {
   // User Reports queue state (Part 2 Item 4)
   const [reportsList, setReportsList] = useState<any[]>([]);
   const [loadingReports, setLoadingReports] = useState(false);
-  const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'reviewing' | 'resolved'>('all');
+  const [reportFilter, setReportFilter] = useState<'all' | 'new_open' | 'reviewing' | 'resolved' | 'dismissed'>('all');
   const [reportActionNotes, setReportActionNotes] = useState<Record<string, string>>({});
+  const [busyReportId, setBusyReportId] = useState<string | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
+
+  // Reviews moderation state
+  const [adminReviews, setAdminReviews] = useState<any[]>([]);
+  const [loadingReviews, setLoadingReviews] = useState(false);
+  const [reviewStatusFilter, setReviewStatusFilter] = useState<'all' | 'visible' | 'hidden'>('all');
+  const [reviewSearchQuery, setReviewSearchQuery] = useState('');
+  const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
 
   // Under-18 Guardian Payout Approvals & Order Admin Hold state
   const [pendingGuardianPayouts, setPendingGuardianPayouts] = useState<any[]>([]);
@@ -357,8 +369,12 @@ export const AdminPanel: React.FC = () => {
     }
   };
 
-  const handleUpdateReport = async (reportId: string, status: 'open' | 'reviewing' | 'resolved') => {
+  const handleUpdateReport = async (
+    reportId: string,
+    status: 'new' | 'open' | 'reviewing' | 'resolved' | 'dismissed'
+  ) => {
     const note = reportActionNotes[reportId] || `Status updated to ${status} by moderator`;
+    setBusyReportId(reportId);
     try {
       const res = await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
         method: 'PATCH',
@@ -368,11 +384,115 @@ export const AdminPanel: React.FC = () => {
       });
       const data = await res.json();
       if (data.status) {
-        notify(`Report Updated: Status changed to ${status}`, 'success');
+        notify(`Report updated to ${status}.`, 'success');
         await fetchReports();
+      } else {
+        notify(data.message || 'Could not update report.', 'error');
       }
     } catch (e: any) {
       notify(`Update Failed: ${e.message}`, 'error');
+    } finally {
+      setBusyReportId(null);
+    }
+  };
+
+  const handleReportAdminAction = async (
+    reportId: string,
+    action: 'warn' | 'suspend_seller' | 'unsuspend_seller' | 'remove_product' | 'dismiss'
+  ) => {
+    const note = reportActionNotes[reportId] || '';
+    setBusyReportId(reportId);
+    try {
+      const res = await fetch(`/api/admin/reports/${encodeURIComponent(reportId)}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        credentials: 'include',
+        body: JSON.stringify({ action, note }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status) {
+        notify(data.message || 'Moderation action applied.', 'success');
+        await Promise.all([fetchReports(), refreshAdminData('admin'), retryMarketplaceLoad()]);
+      } else {
+        notify(data.message || 'Failed to apply moderation action.', 'error');
+      }
+    } catch (e: any) {
+      notify(`Action Failed: ${e.message}`, 'error');
+    } finally {
+      setBusyReportId(null);
+    }
+  };
+
+  const fetchAdminReviews = async (
+    filterOverride?: 'all' | 'visible' | 'hidden',
+    qOverride?: string
+  ) => {
+    if (currentUser?.role !== 'admin') return;
+    setLoadingReviews(true);
+    try {
+      const statusParam = filterOverride ?? reviewStatusFilter;
+      const qVal = (qOverride ?? reviewSearchQuery).trim();
+      const qs = new URLSearchParams();
+      qs.set('status', statusParam);
+      if (qVal) qs.set('q', qVal);
+      const res = await fetch(`/api/admin/reviews?${qs.toString()}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status && Array.isArray(data.reviews)) {
+        setAdminReviews(data.reviews);
+      }
+    } catch (e) {
+      console.error('Failed to load admin reviews:', e);
+    } finally {
+      setLoadingReviews(false);
+    }
+  };
+
+  const handleToggleReviewHide = async (reviewId: string, currentlyHidden: boolean) => {
+    setBusyReviewId(reviewId);
+    try {
+      const res = await fetch(`/api/admin/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        credentials: 'include',
+        body: JSON.stringify({ isHidden: !currentlyHidden }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status) {
+        notify(data.message || (!currentlyHidden ? 'Review hidden.' : 'Review restored.'), 'success');
+        await Promise.all([fetchAdminReviews(), retryMarketplaceLoad()]);
+      } else {
+        notify(data.message || 'Could not update review visibility.', 'error');
+      }
+    } catch (e: any) {
+      notify(e?.message || 'Network error updating review.', 'error');
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
+  const handleDeleteAdminReview = async (reviewId: string) => {
+    setBusyReviewId(reviewId);
+    try {
+      const res = await fetch(`/api/admin/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status) {
+        notify(data.message || 'Review permanently deleted.', 'success');
+        setAdminReviews(prev => prev.filter(r => r.id !== reviewId));
+        await retryMarketplaceLoad();
+      } else {
+        notify(data.message || 'Could not delete review.', 'error');
+      }
+    } catch (e: any) {
+      notify(e?.message || 'Network error deleting review.', 'error');
+    } finally {
+      setBusyReviewId(null);
     }
   };
 
@@ -932,7 +1052,8 @@ export const AdminPanel: React.FC = () => {
               { id: 'activity', label: 'Live Activity & New Users', icon: Activity, badge: newUsersUnreadCount > 0 ? newUsersUnreadCount : (metricsData?.metrics?.newLast24Hours ?? 0) },
               { id: 'moderator', label: 'NIN & Safety', icon: ShieldCheck, badge: verificationRequests.filter(r => r.status === 'pending').length },
               { id: 'payments', label: 'Payments & Gateway', icon: CreditCard, badge: undefined },
-              { id: 'reports', label: 'Reports Queue', icon: Flag, badge: reportsList.filter(r => r.status === 'open').length },
+              { id: 'reports', label: 'Reports Queue', icon: Flag, badge: reportsList.filter(r => r.status === 'new' || r.status === 'open').length },
+              { id: 'reviews', label: 'Reviews Moderation', icon: MessageSquare, badge: undefined },
               { id: 'accounts', label: 'All Accounts & Powers', icon: Users, badge: metricsData?.metrics?.totalUsers ?? dbUsersTotal },
               { id: 'finance', label: 'Finance & Balances', icon: DollarSign, badge: undefined },
               { id: 'support', label: 'Support & Disputes', icon: Headphones, badge: disputes.filter(d => d.status === 'open').length },
@@ -958,6 +1079,7 @@ export const AdminPanel: React.FC = () => {
                     }
                     if (tab.id === 'payments') fetchPayments();
                     if (tab.id === 'reports') fetchReports();
+                    if (tab.id === 'reviews') void fetchAdminReviews();
                     if (tab.id === 'finance') fetchPendingGuardianPayouts();
                   }}
                   className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-black transition-all whitespace-nowrap shrink-0 ${
@@ -3955,25 +4077,25 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">Open / Unreviewed</span>
+              <span className="text-xs text-stone-500 font-medium">New / Open</span>
               <p className="text-2xl font-black font-mono-numbers text-red-600 mt-1">
-                {reportsList.filter(r => r.status === 'open').length}
+                {reportsList.filter(r => r.status === 'new' || r.status === 'open').length}
               </p>
-              <span className="text-[11px] text-red-700 font-semibold mt-0.5 block">Requires immediate action</span>
+              <span className="text-[11px] text-red-700 font-semibold mt-0.5 block">Requires moderation</span>
             </div>
 
             <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">In Investigation</span>
+              <span className="text-xs text-stone-500 font-medium">Reviewing</span>
               <p className="text-2xl font-black font-mono-numbers text-amber-600 mt-1">
                 {reportsList.filter(r => r.status === 'reviewing').length}
               </p>
-              <span className="text-[11px] text-amber-700 font-semibold mt-0.5 block">Moderator actively auditing</span>
+              <span className="text-[11px] text-amber-700 font-semibold mt-0.5 block">Moderator investigating</span>
             </div>
 
             <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">Resolved Cases</span>
+              <span className="text-xs text-stone-500 font-medium">Resolved / Dismissed</span>
               <p className="text-2xl font-black font-mono-numbers text-emerald-600 mt-1">
-                {reportsList.filter(r => r.status === 'resolved').length}
+                {reportsList.filter(r => r.status === 'resolved' || r.status === 'dismissed').length}
               </p>
               <span className="text-[11px] text-emerald-700 font-semibold mt-0.5 block">Closed with action logs</span>
             </div>
@@ -3983,18 +4105,24 @@ export const AdminPanel: React.FC = () => {
           <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-stone-600">Filter Reports:</span>
-              {(['all', 'open', 'reviewing', 'resolved'] as const).map(f => (
+              {([
+                { id: 'all', label: 'All', count: reportsList.length },
+                { id: 'new_open', label: 'New', count: reportsList.filter(r => r.status === 'new' || r.status === 'open').length },
+                { id: 'reviewing', label: 'Reviewing', count: reportsList.filter(r => r.status === 'reviewing').length },
+                { id: 'resolved', label: 'Resolved', count: reportsList.filter(r => r.status === 'resolved').length },
+                { id: 'dismissed', label: 'Dismissed', count: reportsList.filter(r => r.status === 'dismissed').length },
+              ] as const).map(f => (
                 <button
-                  key={f}
+                  key={f.id}
                   type="button"
-                  onClick={() => setReportFilter(f)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition-all ${
-                    reportFilter === f
+                  onClick={() => setReportFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
+                    reportFilter === f.id
                       ? 'bg-[#FF6B00] text-white shadow-xs'
                       : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                   }`}
                 >
-                  {f} {f !== 'all' && `(${reportsList.filter(r => r.status === f).length})`}
+                  {f.label} {f.id !== 'all' && `(${f.count})`}
                 </button>
               ))}
             </div>
@@ -4012,23 +4140,32 @@ export const AdminPanel: React.FC = () => {
 
           {/* Reports List */}
           {reportsList
-            .filter(r => reportFilter === 'all' || r.status === reportFilter)
+            .filter(r => {
+              if (reportFilter === 'all') return true;
+              if (reportFilter === 'new_open') return r.status === 'new' || r.status === 'open';
+              return r.status === reportFilter;
+            })
             .length === 0 ? (
             <div className="bg-white rounded-2xl border border-stone-200 p-12 text-center">
               <Flag className="w-8 h-8 text-stone-300 mx-auto mb-2" />
               <p className="font-bold text-stone-700 text-sm">No reports in this category</p>
               <p className="text-stone-400 text-xs mt-1">
-                Community submissions from products, seller shops, reviews, and chats appear here.
+                Community submissions from products, seller shops, reviews, and chat messages appear here.
               </p>
             </div>
           ) : (
             <div className="space-y-4">
               {reportsList
-                .filter(r => reportFilter === 'all' || r.status === reportFilter)
+                .filter(r => {
+                  if (reportFilter === 'all') return true;
+                  if (reportFilter === 'new_open') return r.status === 'new' || r.status === 'open';
+                  return r.status === reportFilter;
+                })
                 .map(report => {
-                  const isOpen = report.status === 'open';
+                  const isNewOrOpen = report.status === 'new' || report.status === 'open';
                   const isReviewing = report.status === 'reviewing';
-                  const isResolved = report.status === 'resolved';
+                  const isDismissed = report.status === 'dismissed';
+                  const isBusy = busyReportId === report.id;
 
                   return (
                     <div
@@ -4036,28 +4173,30 @@ export const AdminPanel: React.FC = () => {
                       className="bg-white rounded-2xl border border-stone-200 p-5 shadow-xs space-y-4 hover:border-stone-300 transition-colors"
                     >
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                        <div className="space-y-1">
+                        <div className="space-y-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="px-2.5 py-0.5 rounded-md bg-stone-900 text-white text-[10px] font-black uppercase tracking-wider">
-                              {report.targetType}
+                              {String(report.targetType || '').replace('_', ' ')}
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                isOpen
+                                isNewOrOpen
                                   ? 'bg-red-100 text-red-800'
                                   : isReviewing
                                   ? 'bg-amber-100 text-amber-800'
+                                  : isDismissed
+                                  ? 'bg-stone-100 text-stone-700'
                                   : 'bg-emerald-100 text-emerald-800'
                               }`}
                             >
-                              ● {report.status.toUpperCase()}
+                              ● {String(report.status || 'new').toUpperCase()}
                             </span>
                             <span className="text-[11px] font-mono text-stone-400">
                               #{report.id}
                             </span>
                           </div>
 
-                          <h4 className="text-sm font-black text-stone-900 mt-1">
+                          <h4 className="text-sm font-black text-stone-900 mt-1 break-words">
                             {report.targetTitle || `Target ID: ${report.targetId}`}
                           </h4>
 
@@ -4067,9 +4206,9 @@ export const AdminPanel: React.FC = () => {
                           </p>
                         </div>
 
-                        <div className="text-right text-[11px] text-stone-400 shrink-0">
+                        <div className="text-left sm:text-right text-[11px] text-stone-400 shrink-0">
                           <span className="block font-medium text-stone-600">
-                            By: {report.reporterEmail || 'Anonymous Student'}
+                            Reporter: {report.reporterEmail || report.reporterId || 'Member'}
                           </span>
                           <span>{new Date(report.createdAt).toLocaleString('en-NG')}</span>
                         </div>
@@ -4077,7 +4216,7 @@ export const AdminPanel: React.FC = () => {
 
                       {report.details && (
                         <div className="bg-stone-50 p-3 rounded-xl border border-stone-200 text-xs text-stone-700 leading-relaxed">
-                          <span className="font-bold text-stone-900 block mb-0.5">Reporter Context:</span>
+                          <span className="font-bold text-stone-900 block mb-0.5">Reporter Note:</span>
                           {report.details}
                         </div>
                       )}
@@ -4090,7 +4229,7 @@ export const AdminPanel: React.FC = () => {
                           </span>
                           <div className="space-y-1">
                             {report.actionLogs.map((log: any, idx: number) => (
-                              <div key={idx} className="text-[11px] text-stone-600 flex items-center gap-2">
+                              <div key={idx} className="text-[11px] text-stone-600 flex items-center gap-2 flex-wrap">
                                 <span className="font-bold text-stone-800">[{log.action}]</span>
                                 <span>{log.note}</span>
                                 <span className="text-stone-400 ml-auto">
@@ -4103,54 +4242,91 @@ export const AdminPanel: React.FC = () => {
                       )}
 
                       {/* Moderator Decision Action Box */}
-                      <div className="border-t border-stone-100 pt-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <div className="border-t border-stone-100 pt-3 space-y-2.5">
                         <input
                           type="text"
-                          placeholder="Add moderator action note (e.g. Warning sent, listing removed)..."
+                          placeholder="Add moderator action note or warning message..."
                           value={reportActionNotes[report.id] || ''}
                           onChange={e =>
                             setReportActionNotes({ ...reportActionNotes, [report.id]: e.target.value })
                           }
-                          className="flex-1 px-3 py-2 text-xs rounded-xl border border-stone-300 focus:outline-hidden focus:border-[#FF6B00]"
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-stone-300 focus:outline-hidden focus:border-[#FF6B00]"
                         />
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           {report.targetType === 'chat' && (
                             <button
                               type="button"
                               onClick={() => void handleOpenReportedChats(report.targetId)}
-                              className="px-3 py-2 rounded-xl bg-[#111111] text-[#9FE870] font-bold text-xs flex items-center gap-1"
+                              className="px-3 py-1.5 rounded-xl bg-[#111111] text-[#9FE870] font-bold text-xs flex items-center gap-1"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>Inspect Chat</span>
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReportAdminAction(report.id, 'warn')}
+                            className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-xs disabled:opacity-50"
+                          >
+                            Warn User
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReportAdminAction(report.id, 'suspend_seller')}
+                            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs disabled:opacity-50 flex items-center gap-1"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Suspend Seller</span>
+                          </button>
+
+                          {report.targetType === 'product' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleReportAdminAction(report.id, 'remove_product')}
+                              className="px-3 py-1.5 rounded-xl bg-red-800 hover:bg-red-900 text-white font-bold text-xs disabled:opacity-50 flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Remove Product</span>
+                            </button>
+                          )}
+
                           {report.status !== 'reviewing' && (
                             <button
                               type="button"
+                              disabled={isBusy}
                               onClick={() => handleUpdateReport(report.id, 'reviewing')}
-                              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-colors"
+                              className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-colors disabled:opacity-50"
                             >
-                              In Review
+                              Mark Reviewing
                             </button>
                           )}
+
                           {report.status !== 'resolved' && (
                             <button
                               type="button"
+                              disabled={isBusy}
                               onClick={() => handleUpdateReport(report.id, 'resolved')}
-                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors flex items-center gap-1"
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors flex items-center gap-1 disabled:opacity-50"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>Resolve</span>
                             </button>
                           )}
-                          {report.status === 'resolved' && (
+
+                          {report.status !== 'dismissed' && (
                             <button
                               type="button"
-                              onClick={() => handleUpdateReport(report.id, 'open')}
-                              className="px-3 py-2 rounded-xl border border-stone-300 text-stone-700 text-xs font-bold hover:bg-stone-50"
+                              disabled={isBusy}
+                              onClick={() => void handleReportAdminAction(report.id, 'dismiss')}
+                              className="px-3 py-1.5 rounded-xl border border-stone-300 text-stone-700 text-xs font-bold hover:bg-stone-100 disabled:opacity-50"
                             >
-                              Re-open
+                              Dismiss
                             </button>
                           )}
                         </div>
@@ -4158,6 +4334,136 @@ export const AdminPanel: React.FC = () => {
                     </div>
                   );
                 })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* 7b. REVIEWS MODERATION TAB                                */}
+      {/* ========================================================= */}
+      {activeTab === 'reviews' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-stone-600">Reviews:</span>
+              {(['all', 'visible', 'hidden'] as const).map(st => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => {
+                    setReviewStatusFilter(st);
+                    void fetchAdminReviews(st, reviewSearchQuery);
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition-all ${
+                    reviewStatusFilter === st
+                      ? 'bg-[#FF6B00] text-white shadow-xs'
+                      : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 flex-1 md:max-w-sm">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={reviewSearchQuery}
+                  onChange={e => setReviewSearchQuery(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') void fetchAdminReviews(reviewStatusFilter, reviewSearchQuery);
+                  }}
+                  placeholder="Search reviews by product or text..."
+                  className="w-full h-9 pl-8 pr-3 rounded-xl border border-stone-300 text-xs text-stone-900 focus:outline-none focus:border-[#FF6B00]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchAdminReviews(reviewStatusFilter, reviewSearchQuery)}
+                disabled={loadingReviews}
+                className="px-3 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-xs font-bold text-stone-700 flex items-center gap-1.5 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingReviews ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {adminReviews.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-stone-200 p-12 text-center">
+              <MessageSquare className="w-8 h-8 text-stone-300 mx-auto mb-2" />
+              <p className="font-bold text-stone-700 text-sm">No buyer reviews found</p>
+              <p className="text-stone-400 text-xs mt-1">
+                Verified buyer reviews appear here so moderators can hide or delete abusive content.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {adminReviews.map(rev => (
+                <div
+                  key={rev.id}
+                  className={`bg-white rounded-2xl border p-4 sm:p-5 shadow-xs space-y-3 ${
+                    rev.isHidden ? 'border-amber-300 bg-amber-50/30' : 'border-stone-200'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-black">
+                          <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                          <span>{rev.rating}/5</span>
+                        </span>
+                        <span className="text-xs font-black text-stone-900 truncate">
+                          {rev.productTitle || rev.productId}
+                        </span>
+                        {rev.isHidden && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 text-[10px] font-black uppercase">
+                            Hidden
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-stone-500">
+                        Shop: <strong className="text-stone-700">{rev.sellerShopName || rev.sellerId}</strong> · Reviewer: <strong>{rev.reviewerName || 'Verified buyer'}</strong> · Order: <span className="font-mono">{rev.orderId}</span>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyReviewId === rev.id}
+                        onClick={() => void handleToggleReviewHide(rev.id, Boolean(rev.isHidden))}
+                        className="px-3 py-1.5 rounded-xl border border-stone-300 hover:bg-stone-100 text-xs font-bold text-stone-800 flex items-center gap-1 disabled:opacity-50"
+                      >
+                        {rev.isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        <span>{rev.isHidden ? 'Unhide' : 'Hide Review'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busyReviewId === rev.id}
+                        onClick={() => void handleDeleteAdminReview(rev.id)}
+                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-stone-800 leading-relaxed bg-stone-50 p-3 rounded-xl border border-stone-200">
+                    {rev.comment}
+                  </p>
+
+                  {rev.sellerReply && (
+                    <div className="text-xs text-stone-700 bg-emerald-50/50 p-2.5 rounded-xl border border-emerald-200">
+                      <strong>Seller Reply:</strong> {rev.sellerReply}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -4693,7 +4999,7 @@ export const AdminPanel: React.FC = () => {
                     Reject Identity Verification
                   </h4>
                   <p className="text-xs text-stone-500">
-                    Specify the compliance reason for {rejectModalRequest.shopName}
+                    Optional rejection note for {rejectModalRequest.shopName}
                   </p>
                 </div>
               </div>
@@ -4706,12 +5012,13 @@ export const AdminPanel: React.FC = () => {
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="space-y-2.5 text-xs">
               <label className="font-bold text-stone-800 block">
-                Select Rejection Reason (Required)
+                Select Rejection Reason (Optional)
               </label>
 
               {[
+                'No reason specified (optional)',
                 'Document image is blurry, cropped, or unreadable',
                 'Live selfie does not match photo on identity document',
                 'NIN record name mismatch with typed legal name',
@@ -4742,7 +5049,7 @@ export const AdminPanel: React.FC = () => {
                 <textarea
                   value={customRejectReason}
                   onChange={e => setCustomRejectReason(e.target.value)}
-                  placeholder="Provide explicit explanation for rejection..."
+                  placeholder="Optional explanation for rejection..."
                   rows={3}
                   className="w-full p-2.5 rounded-xl border border-stone-300 text-xs text-stone-900 bg-stone-50 focus:bg-white focus:outline-none focus:border-red-500"
                 />
@@ -4761,8 +5068,10 @@ export const AdminPanel: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const finalReason =
-                    selectedRejectReason === 'Other reason (specify below)'
-                      ? customRejectReason.trim() || 'Verification failed compliance requirements'
+                    selectedRejectReason === 'No reason specified (optional)'
+                      ? ''
+                      : selectedRejectReason === 'Other reason (specify below)'
+                      ? customRejectReason.trim()
                       : selectedRejectReason;
                   updateVerificationRequest(rejectModalRequest.id, 'rejected', finalReason);
                   setRejectModalRequest(null);

@@ -65,6 +65,12 @@ export const QuickListModal: React.FC = () => {
     currentUser?.role === 'admin'
   );
 
+  const isSellerSuspended = Boolean(
+    currentSeller?.isSuspended || currentUser?.sellerProfile?.isSuspended
+  );
+  const sellerSuspensionReason =
+    currentSeller?.suspensionReason || currentUser?.sellerProfile?.suspensionReason;
+
   // Location selector (University or State > City > Custom Area)
   const [stateName, setStateName] = useState(userLocation.state || 'Lagos');
   const [cityName, setCityName] = useState(userLocation.city || '');
@@ -169,6 +175,15 @@ export const QuickListModal: React.FC = () => {
   };
 
   const submitListing = async (saveAsDraft: boolean) => {
+    if (isSellerSuspended) {
+      notify(
+        sellerSuspensionReason
+          ? `Your seller account is suspended (${sellerSuspensionReason}). You cannot list or sell products.`
+          : 'Your seller account is suspended. You cannot list or sell products.',
+        'error'
+      );
+      return;
+    }
     if (titleCheck.blocked) {
       notify(titleCheck.reason || 'Title contains forbidden contact details.', 'error');
       return;
@@ -346,8 +361,20 @@ export const QuickListModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Verification Alert for Unverified Sellers / Badge for Verified Sellers */}
-        {isSellerVerified ? (
+        {/* Suspension Alert or Verification Status */}
+        {isSellerSuspended ? (
+          <div className="mx-4 mt-3 p-3 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl flex items-start gap-2.5 text-xs text-rose-900 dark:text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <span className="font-bold block">Seller Account Suspended</span>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
+                {sellerSuspensionReason
+                  ? `Reason: ${sellerSuspensionReason}. Suspended sellers cannot create or update product listings.`
+                  : 'Your seller account is currently suspended and cannot create or update product listings.'}
+              </p>
+            </div>
+          </div>
+        ) : isSellerVerified ? (
           <div className="mx-4 mt-3 p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between text-xs text-emerald-900 dark:text-emerald-200">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -631,7 +658,7 @@ export const QuickListModal: React.FC = () => {
           <div className="pt-2 flex flex-col-reverse sm:flex-row gap-2.5 pb-2">
             <button
               type="button"
-              disabled={isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
+              disabled={isSellerSuspended || isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
               onClick={() => void submitListing(true)}
               className="sm:w-44 min-h-[44px] py-2.5 bg-[#FAFAFA] dark:bg-[#1E2028] hover:bg-[#F4F4F5] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-bold text-xs rounded-full transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
@@ -640,7 +667,7 @@ export const QuickListModal: React.FC = () => {
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
+              disabled={isSellerSuspended || isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
               className="flex-1 min-h-[46px] py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-black text-xs sm:text-sm rounded-full shadow-md transition-all flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4 text-[#9FE870]" />

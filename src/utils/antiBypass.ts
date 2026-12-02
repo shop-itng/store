@@ -161,3 +161,49 @@ export function filterAntiBypass(text: string): AntiBypassResult {
     violationCount: violations.length,
   };
 }
+
+/**
+ * Checks reviews and seller replies for external links, phone numbers, email addresses,
+ * and social handles without blocking benign numbers like "5 stars" or "size 38".
+ */
+export function checkLinksAndPhones(text: string): { blocked: boolean; reason?: string } {
+  if (!text || typeof text !== 'string') {
+    return { blocked: false };
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed) return { blocked: false };
+
+  const emailRegex = new RegExp(EMAIL_PATTERN.source, 'i');
+  if (emailRegex.test(trimmed)) {
+    return { blocked: true, reason: 'Email addresses are not allowed in reviews or replies.' };
+  }
+
+  for (const pattern of URL_PATTERNS) {
+    const r = new RegExp(pattern.source, 'i');
+    if (r.test(trimmed)) {
+      return { blocked: true, reason: 'Links and website URLs are not allowed in reviews or replies.' };
+    }
+  }
+
+  for (const pattern of PHONE_PATTERNS) {
+    const r = new RegExp(pattern.source, 'i');
+    if (r.test(trimmed)) {
+      return { blocked: true, reason: 'Phone or account numbers are not allowed in reviews or replies.' };
+    }
+  }
+
+  // Catch any 7+ digits separated by spaces/dashes/dots
+  if (/(?:\d[\s.-]*){7,}/.test(trimmed)) {
+    return { blocked: true, reason: 'Phone or account numbers are not allowed in reviews or replies.' };
+  }
+
+  for (const pattern of OFF_PLATFORM_KEYWORDS) {
+    const r = new RegExp(pattern.source, 'i');
+    if (r.test(trimmed)) {
+      return { blocked: true, reason: 'Social handles, bank details, and off-platform contact terms are not allowed.' };
+    }
+  }
+
+  return { blocked: false };
+}

@@ -593,30 +593,32 @@ export async function getAllPaymentRecords(): Promise<PaymentRecord[]> {
 
 export interface ReportRecord {
   id: string;
-  targetType: 'product' | 'seller' | 'review' | 'chat';
+  targetType: 'product' | 'seller' | 'review' | 'chat' | 'chat_message';
   targetId: string;
   targetTitle: string;
+  reporterId?: string;
   reporterEmail?: string;
   reason: string;
   details: string;
-  status: 'open' | 'reviewing' | 'resolved';
+  status: 'new' | 'open' | 'reviewing' | 'resolved' | 'dismissed';
   actionLogs: Array<{ action: string; note: string; timestamp: string }>;
   createdAt: string;
 }
 
 export async function saveReportRecord(report: ReportRecord): Promise<void> {
   await dbQuery(
-    `INSERT INTO shopit_reports (id, target_type, target_id, target_title, reporter_email, reason, details, status, action_logs, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-     ON CONFLICT (id) DO UPDATE SET status = $8, action_logs = $9`,
+    `INSERT INTO shopit_reports (id, target_type, target_id, target_title, reporter_id, reporter_email, reason, details, status, action_logs, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+     ON CONFLICT (id) DO UPDATE SET status = $9, action_logs = $10, updated_at = NOW()`,
     [
       report.id,
       report.targetType,
       report.targetId,
       report.targetTitle,
+      report.reporterId || null,
       report.reporterEmail || null,
       report.reason,
-      report.details,
+      report.details || '',
       report.status,
       JSON.stringify(report.actionLogs || []),
     ]
@@ -630,10 +632,11 @@ export async function getAllReportRecords(): Promise<ReportRecord[]> {
     targetType: row.target_type,
     targetId: row.target_id,
     targetTitle: row.target_title,
+    reporterId: row.reporter_id || undefined,
     reporterEmail: row.reporter_email,
     reason: row.reason,
-    details: row.details,
-    status: row.status,
+    details: row.details || '',
+    status: row.status || 'new',
     actionLogs: parseJsonArray(row.action_logs),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
   }));
@@ -641,15 +644,20 @@ export async function getAllReportRecords(): Promise<ReportRecord[]> {
 
 export async function updateReportStatus(
   reportId: string,
-  status: 'open' | 'reviewing' | 'resolved',
-  actionNote?: string
+  status: 'new' | 'open' | 'reviewing' | 'resolved' | 'dismissed',
+  actionNote?: string,
+  actionLabel?: string
 ): Promise<void> {
   const existing = await dbQuery('SELECT action_logs FROM shopit_reports WHERE id = $1', [reportId]);
   const logs = parseJsonArray<{ action: string; note: string; timestamp: string }>(existing.rows[0]?.action_logs);
-  if (actionNote) {
-    logs.push({ action: `Status changed to ${status}`, note: actionNote, timestamp: new Date().toISOString() });
+  if (actionNote || actionLabel) {
+    logs.push({
+      action: actionLabel || `Status changed to ${status}`,
+      note: actionNote || '',
+      timestamp: new Date().toISOString(),
+    });
   }
-  await dbQuery('UPDATE shopit_reports SET status = $1, action_logs = $2 WHERE id = $3', [
+  await dbQuery('UPDATE shopit_reports SET status = $1, action_logs = $2, updated_at = NOW() WHERE id = $3', [
     status,
     JSON.stringify(logs),
     reportId,

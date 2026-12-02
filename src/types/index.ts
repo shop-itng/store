@@ -1,5 +1,6 @@
 export type UserRole = 'buyer' | 'seller' | 'admin';
-export type AdminSubRole = 'activity' | 'moderator' | 'accounts' | 'finance' | 'support' | 'emergency' | 'payments' | 'reports';
+export type AdminSubRole = 'activity' | 'moderator' | 'accounts' | 'finance' | 'support' | 'emergency' | 'payments' | 'reports' | 'reviews';
+export type VerificationTier = 'none' | 'verified' | 'cac_verified';
 
 
 export type Campus = string;
@@ -83,6 +84,8 @@ export interface PublicProfileData {
   reviewCount?: number;
   averageRating?: number;
   isVerifiedSeller?: boolean;
+  verificationTier?: VerificationTier;
+  isSuspended?: boolean;
   badges: ProfileBadge[];
   reviews: Array<ProductReview & { productTitle?: string }>;
   products: Product[];
@@ -109,6 +112,9 @@ export interface PublicProfileData {
     bannerUrl?: string | null;
     isVerifiedSeller: boolean;
     verificationStatus: SellerProfile['verificationStatus'];
+    verificationTier?: VerificationTier;
+    isSuspended?: boolean;
+    suspensionReason?: string;
     vacationMode: boolean;
     under18?: boolean;
   } | null;
@@ -162,6 +168,9 @@ export interface SellerProfile {
   bannerUrl?: string;
   isVerifiedSeller: boolean;
   verificationStatus: 'not_started' | 'pending' | 'verified' | 'rejected' | 'needs_resubmission' | 'approved'; // 'approved' retained for backward-compat
+  verificationTier?: VerificationTier;
+  isSuspended?: boolean;
+  suspensionReason?: string;
   verificationRejectionReason?: string;
   verifiedAt?: string;
   verifiedNinLast4?: string;
@@ -272,12 +281,17 @@ export interface DeliverySetting {
 export interface ProductReview {
   id: string;
   productId: string;
+  orderId?: string;
   reviewerId?: string;
   reviewerName: string;
   reviewerAvatarUrl?: string;
   reviewerProfileSlug?: string;
   rating: number;
   comment: string;
+  sellerReply?: string;
+  sellerRepliedAt?: string;
+  sellerReplyAuthor?: string;
+  isHidden?: boolean;
   date: string;
   verifiedPurchase: boolean;
 }
@@ -293,6 +307,7 @@ export interface Product {
   location?: NigerianLocation;
   locationArea?: string; // Only Area shown publicly as required
   sellerBadges: ('verified' | 'fast_responder' | 'sales_10' | 'top_rated')[];
+  sellerVerificationTier?: VerificationTier;
   title: string;
   description: string;
   category: ProductCategory;
@@ -387,6 +402,7 @@ export interface Order {
   disputeReason?: string;
   adminHold?: boolean;
   hasReview: boolean;
+  reviewedProductIds?: string[];
   // Phase 4: Campus Safe Logistics & Handshake Verification
   handshakeOtp?: string; // e.g. "4912"
   handshakeVerified?: boolean;
@@ -712,6 +728,7 @@ export interface SellerVerificationRequest {
   reviewedAt?: string;
   reviewedBy?: string;
   status: VerificationStatus;
+  verificationTier?: VerificationTier;
   rejectionReason?: string;
   adminNotes?: string;
   attemptsCount: number;

@@ -28,6 +28,8 @@ import {
 import { ShareButtons } from './ShareButtons';
 import { ReportModal, ReportTarget } from './ReportModal';
 import { UserIdentityBadge } from './UserIdentityBadge';
+import { VerifiedSellerBadge } from './VerifiedSellerBadge';
+import { checkLinksAndPhones } from '../utils/antiBypass';
 
 interface ProductDetailViewProps {
   product: Product;
@@ -55,6 +57,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
     unfollowUser,
     openAuthModal,
     paymentsEnabled,
+    replyToProductReview,
   } = useApp();
   const trustCopy = getTrustCopy(paymentsEnabled);
 
@@ -90,6 +93,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [followStatus, setFollowStatus] = useState<'none' | 'pending' | 'accepted'>('none');
   const [followBusy, setFollowBusy] = useState(false);
+  const [replyingReviewId, setReplyingReviewId] = useState<string | null>(null);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [replySubmitting, setReplySubmitting] = useState(false);
 
   useEffect(() => {
     setSelectedPhotoIndex(0);
@@ -553,19 +560,28 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
               }}
               className="text-left min-w-0 flex-1 group cursor-pointer"
             >
-              <UserIdentityBadge
-                userId={product.sellerId}
-                profileSlug={product.sellerProfileSlug || seller?.profileSlug}
-                displayName={product.sellerShopName || product.sellerDisplayName}
-                avatarUrl={product.sellerAvatarUrl || seller?.logoUrl}
-                stopPropagation={false}
-                isVerified={Boolean(
-                  (seller?.isVerifiedSeller &&
-                    (seller?.verificationStatus === 'verified' || seller?.verificationStatus === 'approved')) ||
-                    product.sellerBadges?.includes('verified')
-                )}
-                size="sm"
-              />
+              <div className="flex items-center gap-2 flex-wrap">
+                <UserIdentityBadge
+                  userId={product.sellerId}
+                  profileSlug={product.sellerProfileSlug || seller?.profileSlug}
+                  displayName={product.sellerShopName || product.sellerDisplayName}
+                  avatarUrl={product.sellerAvatarUrl || seller?.logoUrl}
+                  stopPropagation={false}
+                  isVerified={false}
+                  size="sm"
+                />
+                <VerifiedSellerBadge
+                  isVerified={Boolean(
+                    (seller?.isVerifiedSeller &&
+                      (seller?.verificationStatus === 'verified' || seller?.verificationStatus === 'approved')) ||
+                      seller?.isVerifiedSeller ||
+                      product.sellerBadges?.includes('verified') ||
+                      (product.sellerVerificationTier && product.sellerVerificationTier !== 'none')
+                  )}
+                  tier={product.sellerVerificationTier || seller?.verificationTier}
+                  size="xs"
+                />
+              </div>
               <div className="flex items-center gap-1.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-1">
                 <MapPin className="w-3 h-3 text-[#FF6B00] shrink-0" />
                 <span className="truncate">{product.locationArea || 'Nigeria'}</span>
@@ -876,70 +892,213 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
       </div>
 
       {/* Verified Reviews Section */}
-      {product.reviews && product.reviews.length > 0 && (
-        <section className="px-4 sm:px-0 pt-6 border-t border-neutral-200/80 dark:border-[#27272A] space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-base sm:text-lg font-extrabold text-[#111111] dark:text-white">
-                Buyer Reviews
-              </h3>
-              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                Only verified completed orders can submit reviews.
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-lg font-extrabold tabular-nums text-[#111111] dark:text-white">
-                {product.rating.toFixed(1)}
-              </span>
-              <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
-            </div>
-          </div>
+      {(() => {
+        const sortedReviews = [...(product.reviews || [])].sort((a, b) => {
+          const tb = Date.parse(b.date || '') || 0;
+          const ta = Date.parse(a.date || '') || 0;
+          return tb - ta;
+        });
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {product.reviews.map(rev => (
-              <div
-                key={rev.id}
-                className="p-4 bg-white dark:bg-[#15161C] rounded-2xl border border-neutral-200/70 dark:border-[#27272A] space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <UserIdentityBadge
-                    userId={rev.reviewerId}
-                    profileSlug={rev.reviewerProfileSlug}
-                    displayName={rev.reviewerName}
-                    avatarUrl={rev.reviewerAvatarUrl}
-                    size="sm"
-                  />
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-[#71717A]">{rev.date}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setReportTarget({
-                          targetType: 'review',
-                          targetId: rev.id,
-                          targetTitle: `Review by ${rev.reviewerName} on ${product.title}`,
-                        })
-                      }
-                      title="Report Review"
-                      className="text-neutral-400 hover:text-rose-600 transition-colors"
-                    >
-                      <Flag className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="flex text-amber-500 text-xs">
-                  {'★'.repeat(rev.rating)}
-                </div>
-                <p className="text-xs text-[#3F3F46] dark:text-[#D4D4D8] leading-relaxed">{rev.comment}</p>
-                <div className="text-[11px] text-emerald-700 dark:text-[#9FE870] flex items-center gap-1 font-medium">
-                  <CheckCircle2 className="w-3 h-3" />
-                  <span>Verified Purchase</span>
-                </div>
+        const handleReplySubmit = async (reviewId: string) => {
+          const check = checkLinksAndPhones(replyDraft);
+          if (check.blocked) {
+            setReplyError(check.reason || 'Links and phone numbers are not allowed in replies.');
+            return;
+          }
+          if (!replyDraft.trim()) {
+            setReplyError('Please enter a short reply.');
+            return;
+          }
+          setReplySubmitting(true);
+          setReplyError(null);
+          const res = await replyToProductReview(product.id, reviewId, replyDraft.trim());
+          setReplySubmitting(false);
+          if (res.status) {
+            setReplyingReviewId(null);
+            setReplyDraft('');
+          } else if (res.message) {
+            setReplyError(res.message);
+          }
+        };
+
+        return (
+          <section className="px-4 sm:px-0 pt-6 border-t border-neutral-200/80 dark:border-[#27272A] space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h3 className="text-base sm:text-lg font-extrabold text-[#111111] dark:text-white">
+                  Buyer Reviews ({product.reviewCount || sortedReviews.length})
+                </h3>
+                <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                  Verified purchases only. Buyer contact details are always kept private.
+                </p>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+              <div className="flex items-center gap-1.5 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 rounded-full">
+                <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+                <span className="text-base font-extrabold tabular-nums text-[#111111] dark:text-white">
+                  {product.rating.toFixed(1)}
+                </span>
+                <span className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                  ({product.reviewCount || sortedReviews.length})
+                </span>
+              </div>
+            </div>
+
+            {sortedReviews.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {sortedReviews.map(rev => {
+                  const firstToken = (rev.reviewerName || '').trim().split(/\s+/)[0] || '';
+                  const safeDisplayName =
+                    firstToken && !firstToken.includes('@') && !/\d{4,}/.test(firstToken)
+                      ? firstToken
+                      : 'Verified buyer';
+
+                  return (
+                    <div
+                      key={rev.id}
+                      className="p-4 bg-white dark:bg-[#15161C] rounded-2xl border border-neutral-200/70 dark:border-[#27272A] space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-7 h-7 rounded-full bg-[#FFF4EC] dark:bg-[#1E2028] text-[#FF6B00] border border-[#FED7AA] dark:border-[#27272A] flex items-center justify-center text-xs font-black shrink-0">
+                            {safeDisplayName[0]?.toUpperCase() || 'V'}
+                          </span>
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-[#111111] dark:text-white block truncate">
+                              {safeDisplayName}
+                            </span>
+                            <span className="text-[10px] text-emerald-700 dark:text-[#9FE870] font-semibold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Verified buyer</span>
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] text-[#71717A]">{rev.date}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReportTarget({
+                                targetType: 'review',
+                                targetId: rev.id,
+                                targetTitle: `Review by ${safeDisplayName} on ${product.title}`,
+                              })
+                            }
+                            title="Report Review"
+                            className="text-neutral-400 hover:text-rose-600 transition-colors p-1"
+                          >
+                            <Flag className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-0.5 text-amber-500 text-xs">
+                        {[1, 2, 3, 4, 5].map(n => (
+                          <Star
+                            key={n}
+                            className={`w-3.5 h-3.5 ${
+                              n <= rev.rating
+                                ? 'text-amber-500 fill-amber-400'
+                                : 'text-neutral-300 dark:text-neutral-700'
+                            }`}
+                          />
+                        ))}
+                      </div>
+
+                      <p className="text-xs text-[#3F3F46] dark:text-[#D4D4D8] leading-relaxed">
+                        {rev.comment}
+                      </p>
+
+                      {rev.sellerReply && (
+                        <div className="mt-2 p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-neutral-200/70 dark:border-[#27272A] space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-bold text-[#111111] dark:text-white">
+                              Seller Reply · {product.sellerShopName}
+                            </span>
+                            {rev.sellerRepliedAt && (
+                              <span className="text-[#71717A] dark:text-[#A1A1AA]">
+                                {String(rev.sellerRepliedAt).split('T')[0]}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#3F3F46] dark:text-[#D4D4D8] leading-relaxed">
+                            {rev.sellerReply}
+                          </p>
+                        </div>
+                      )}
+
+                      {isOwnProduct && !rev.sellerReply && (
+                        <div className="pt-1">
+                          {replyingReviewId === rev.id ? (
+                            <div className="space-y-2 p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-neutral-200 dark:border-[#27272A]">
+                              <textarea
+                                rows={2}
+                                maxLength={400}
+                                value={replyDraft}
+                                onChange={e => {
+                                  const next = e.target.value;
+                                  setReplyDraft(next);
+                                  const check = checkLinksAndPhones(next);
+                                  setReplyError(
+                                    check.blocked
+                                      ? check.reason || 'Links and phone numbers are not allowed.'
+                                      : null
+                                  );
+                                }}
+                                placeholder="Write a polite reply (you can reply once; no links or phone numbers)..."
+                                className="w-full p-2.5 rounded-xl border border-neutral-200 dark:border-[#27272A] bg-white dark:bg-[#15161C] text-xs text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
+                              />
+                              {replyError && (
+                                <p className="text-[11px] text-rose-600 font-semibold">{replyError}</p>
+                              )}
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReplyingReviewId(null);
+                                    setReplyDraft('');
+                                    setReplyError(null);
+                                  }}
+                                  className="px-3 py-1 text-xs font-semibold text-[#71717A]"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={replySubmitting || Boolean(replyError)}
+                                  onClick={() => void handleReplySubmit(rev.id)}
+                                  className="px-3.5 py-1.5 rounded-full bg-[#111111] text-[#9FE870] text-xs font-bold disabled:opacity-50"
+                                >
+                                  {replySubmitting ? 'Posting...' : 'Post Reply'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReplyingReviewId(rev.id);
+                                setReplyDraft('');
+                                setReplyError(null);
+                              }}
+                              className="text-[11px] font-bold text-[#FF6B00] hover:underline"
+                            >
+                              Reply to review (once)
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-6 rounded-2xl bg-white dark:bg-[#15161C] border border-neutral-200/70 dark:border-[#27272A] text-center text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                No reviews yet. Buyers can rate and review this item after delivery.
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       <ReportModal
         target={reportTarget}

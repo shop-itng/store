@@ -191,8 +191,10 @@ interface AppContextType {
   setSelectedCampus: (campus: Campus) => void;
   priceFilter: 'all' | 'under2k' | '2k-5k' | '5k-10k' | 'above10k';
   setPriceFilter: (p: 'all' | 'under2k' | '2k-5k' | '5k-10k' | 'above10k') => void;
-  sortBy: 'newest' | 'price_asc' | 'price_desc' | 'top_rated';
-  setSortBy: (s: 'newest' | 'price_asc' | 'price_desc' | 'top_rated') => void;
+  sortBy: 'newest' | 'price_asc' | 'price_desc' | 'top_rated' | 'verified_first';
+  setSortBy: (s: 'newest' | 'price_asc' | 'price_desc' | 'top_rated' | 'verified_first') => void;
+  verifiedOnly: boolean;
+  setVerifiedOnly: (v: boolean) => void;
   resetFilters: () => void;
 
   // Nigerian State > City > Area Location System
@@ -258,6 +260,7 @@ interface AppContextType {
   cancelOrder: (orderId: string) => void;
   openDispute: (orderId: string, reason: string, evidencePhotoUrl?: string) => void;
   submitOrderReview: (orderId: string, productId: string, rating: number, comment: string) => Promise<boolean>;
+  replyToProductReview: (productId: string, reviewId: string, reply: string) => Promise<{ status: boolean; message?: string }>;
   buyerActiveOrdersCount: number;
 
   // Phase 4: Campus Safe Logistics & Handshake OTP Verification
@@ -445,7 +448,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory>('all');
   const [selectedCampus, setSelectedCampus] = useState<Campus>(ALL_LOCATIONS_FILTER);
   const [priceFilter, setPriceFilter] = useState<'all' | 'under2k' | '2k-5k' | '5k-10k' | 'above10k'>('all');
-  const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc' | 'top_rated'>('newest');
+  const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc' | 'top_rated' | 'verified_first'>('newest');
+  const [verifiedOnly, setVerifiedOnly] = useState<boolean>(false);
 
   // Location System (State > City > Area)
   const [selectedState, setSelectedState] = useState<string>('all');
@@ -2360,7 +2364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (p.id === (data.productId || productId)) {
               return {
                 ...p,
-                reviews: [data.review, ...(p.reviews || [])],
+                reviews: Array.isArray(data.reviews) ? data.reviews : [data.review, ...(p.reviews || [])],
                 reviewCount: data.reviewCount ?? (p.reviews?.length || 0) + 1,
                 rating: data.rating ?? p.rating,
               };
@@ -2370,12 +2374,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
 
-      setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, hasReview: true } : o)));
-      notify(data.message || 'Thank you for rating your artisan!', 'success');
+      setOrders(prev =>
+        prev.map(o => {
+          if (o.id !== orderId) return o;
+          const reviewedPid = data.productId || productId;
+          const nextReviewed = Array.from(new Set([...(o.reviewedProductIds || []), reviewedPid]));
+          const distinctPids = Array.from(new Set((o.items || []).map(it => it.productId).filter(Boolean)));
+          const allReviewed =
+            typeof data.allItemsReviewed === 'boolean'
+              ? data.allItemsReviewed
+              : distinctPids.length > 0 && distinctPids.every(pid => nextReviewed.includes(pid));
+          return {
+            ...o,
+            reviewedProductIds: nextReviewed,
+            hasReview: allReviewed,
+          };
+        })
+      );
+      notify(data.message || 'Thank you for rating your item!', 'success');
       return true;
     } catch (err: any) {
       notify(err?.message || 'Unable to save review right now.', 'error');
       return false;
+    }
+  };
+
+  const replyToProductReview = async (
+    productId: string,
+    reviewId: string,
+    reply: string
+  ): Promise<{ status: boolean; message?: string }> => {
+    try {
+      const res = await fetch(
+        `/api/products/${encodeURIComponent(productId)}/reviews/${encodeURIComponent(reviewId)}/reply`,
+        {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
+          body: JSON.stringify({ reply }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status) {
+        const msg = data.message || 'Could not post reply.';
+        notify(msg, 'error');
+        return { status: false, message: msg };
+      }
+
+      setProducts(prev =>
+        prev.map(p => {
+          if (p.id !== productId) return p;
+          if (Array.isArray(data.reviews)) {
+            return { ...p, reviews: data.reviews };
+          }
+          if (data.review) {
+            return {
+              ...p,
+              reviews: (p.reviews || []).map(r => (r.id === reviewId ? data.review : r)),
+            };
+          }
+          return p;
+        })
+      );
+
+      notify(data.message || 'Reply posted!', 'success');
+      return { status: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to post reply right now.';
+      notify(msg, 'error');
+      return { status: false, message: msg };
     }
   };
 
@@ -3459,6 +3526,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...s,
               isVerifiedSeller: true,
               verificationStatus: 'verified',
+              verificationTier: 'verified',
               verifiedLegalName: targetReq?.ownerName || s.ownerName,
               verifiedNinLast4: targetReq?.fullNinLast4 || s.verifiedNinLast4,
               verifiedAt: new Date().toISOString(),
@@ -3468,6 +3536,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           return s;
         })
+      );
+
+      setProducts(prev =>
+        prev.map(p =>
+          p.sellerId === targetSellerId
+            ? {
+                ...p,
+                sellerBadges: Array.from(new Set([...(p.sellerBadges || []), 'verified'])),
+                sellerVerificationTier: 'verified',
+              }
+            : p
+        )
       );
 
       // Immediately sync currentUser state
@@ -3520,9 +3600,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       notify(`Seller "${sellerName}" verified! Verified badge granted.`, 'success');
     } else if (canonicalStatus === 'rejected') {
+      const optionalReason = notes?.trim() || '';
       sendTransactionalEmail(sellerEmail, 'verification_not_approved', {
         name: sellerName,
-        reason: notes || 'Document or selfie did not match identity verification criteria.',
+        reason: optionalReason || 'Your verification request was not approved.',
       });
 
       setSellers(prev =>
@@ -3532,19 +3613,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...s,
               isVerifiedSeller: false,
               verificationStatus: 'rejected',
-              verificationRejectionReason: notes || 'Document or selfie did not match identity verification criteria.',
+              verificationTier: 'none',
+              verificationRejectionReason: optionalReason || undefined,
               badges: s.badges.filter(b => b !== 'verified'),
             };
           }
           return s;
         })
       );
+      setProducts(prev =>
+        prev.map(p =>
+          p.sellerId === targetSellerId
+            ? {
+                ...p,
+                sellerBadges: (p.sellerBadges || []).filter(b => b !== 'verified'),
+                sellerVerificationTier: 'none',
+              }
+            : p
+        )
+      );
       addAdminAuditLog(
         'SELLER_IDENTITY_REJECTED',
-        `Rejected identity verification for "${sellerName}". Reason: ${notes || 'Verification failed'}`,
+        `Rejected identity verification for "${sellerName}".${optionalReason ? ` Reason: ${optionalReason}` : ''}`,
         targetSellerId
       );
-      notify(`Verification for "${sellerName}" rejected. Reason: ${notes || 'Failed criteria'}`, 'error');
+      notify(
+        optionalReason
+          ? `Verification for "${sellerName}" rejected. Reason: ${optionalReason}`
+          : `Verification for "${sellerName}" rejected.`,
+        'info'
+      );
     } else if (canonicalStatus === 'needs_resubmission') {
       // 14. VERIFICATION NOT APPROVED
       sendTransactionalEmail(sellerEmail, 'verification_not_approved', {
@@ -4525,13 +4623,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSelectedCity('all');
     setSelectedArea('all');
     setPriceFilter('all');
+    setVerifiedOnly(false);
     setSortBy('newest');
+  };
+
+  const isProductSellerVerified = (product: Product) => {
+    const seller = getSellerById(product.sellerId);
+    return Boolean(
+      product.sellerBadges?.includes('verified') ||
+        (product.sellerVerificationTier && product.sellerVerificationTier !== 'none') ||
+        seller?.isVerifiedSeller ||
+        seller?.badges?.includes('verified')
+    );
   };
 
   // Typo-tolerant and flexible search & filter logic
   const filteredProducts = products.filter(product => {
     const seller = getSellerById(product.sellerId);
-    if (seller?.vacationMode) return false;
+    if (seller?.vacationMode || seller?.isSuspended) return false;
+    if (verifiedOnly && !isProductSellerVerified(product)) return false;
 
     if (selectedCategory !== 'all' && product.category !== selectedCategory) return false;
 
@@ -4611,6 +4721,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return true;
   }).sort((a, b) => {
+    if (sortBy === 'verified_first') {
+      const diff = Number(isProductSellerVerified(b)) - Number(isProductSellerVerified(a));
+      if (diff !== 0) return diff;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    }
     if (sortBy === 'newest') {
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     }
@@ -4745,6 +4860,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPriceFilter,
         sortBy,
         setSortBy,
+        verifiedOnly,
+        setVerifiedOnly,
         resetFilters,
         activeView,
         setActiveView,
@@ -4787,6 +4904,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cancelOrder,
         openDispute,
         submitOrderReview,
+        replyToProductReview,
         buyerActiveOrdersCount,
         // Phase 3: Locked Chat
         conversations,

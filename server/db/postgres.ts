@@ -8,7 +8,7 @@ if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
 
 // The exact pooled connection variable name added by Vercel for Neon PostgreSQL
 export const DATABASE_URL_ENV_NAME = 'DATABASE_URL';
-export const EXPECTED_SCHEMA_VERSION = '20261121_01';
+export const EXPECTED_SCHEMA_VERSION = '20261202_01';
 
 export interface MigrationQuarantineCounts {
   payments: number;
@@ -119,6 +119,7 @@ export const CORE_SCHEMA_TABLES = [
   'shopit_files',
   'shopit_mutes',
   'shopit_profile_slug_history',
+  'shopit_reviews',
 ] as const;
 
 export function getDatabaseUrlSource(): string | null {
@@ -624,6 +625,10 @@ export async function runMigration(): Promise<MigrationResult> {
       location_area VARCHAR(100),
       is_verified_seller BOOLEAN NOT NULL DEFAULT false,
       verification_status VARCHAR(50) NOT NULL DEFAULT 'not_started',
+      verification_tier VARCHAR(32) NOT NULL DEFAULT 'none',
+      is_suspended BOOLEAN NOT NULL DEFAULT false,
+      suspension_reason TEXT,
+      suspended_at TIMESTAMPTZ,
       under_18 BOOLEAN DEFAULT false,
       guardian_consent BOOLEAN DEFAULT false,
       guardian_name VARCHAR(255),
@@ -661,6 +666,7 @@ export async function runMigration(): Promise<MigrationResult> {
       guardian_name VARCHAR(255),
       guardian_phone VARCHAR(50),
       status VARCHAR(50) NOT NULL DEFAULT 'pending',
+      verification_tier VARCHAR(32) NOT NULL DEFAULT 'verified',
       notes TEXT,
       rejection_reason TEXT,
       admin_notes TEXT,
@@ -750,6 +756,7 @@ export async function runMigration(): Promise<MigrationResult> {
       delivered_at TIMESTAMPTZ,
       completed_at TIMESTAMPTZ,
       has_review BOOLEAN DEFAULT false,
+      reviewed_product_ids JSONB DEFAULT '[]',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -839,10 +846,11 @@ export async function runMigration(): Promise<MigrationResult> {
       target_type VARCHAR(50) NOT NULL,
       target_id VARCHAR(64) NOT NULL,
       target_title VARCHAR(255),
+      reporter_id VARCHAR(64),
       reporter_email VARCHAR(255),
       reason VARCHAR(255) NOT NULL,
       details TEXT,
-      status VARCHAR(50) NOT NULL DEFAULT 'open',
+      status VARCHAR(50) NOT NULL DEFAULT 'new',
       action_logs JSONB DEFAULT '[]',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -1141,6 +1149,29 @@ export async function runMigration(): Promise<MigrationResult> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_shopit_slug_history_user ON shopit_profile_slug_history (user_id);
+
+    -- 33. Verified Order Reviews Table (1 review per order item, single seller reply, admin moderation)
+    CREATE TABLE IF NOT EXISTS shopit_reviews (
+      id VARCHAR(64) PRIMARY KEY,
+      product_id VARCHAR(64) NOT NULL REFERENCES shopit_products(id) ON DELETE CASCADE,
+      seller_id VARCHAR(64) NOT NULL REFERENCES shopit_sellers(id) ON DELETE CASCADE,
+      order_id VARCHAR(64) REFERENCES shopit_orders(id) ON DELETE SET NULL,
+      reviewer_id VARCHAR(64) REFERENCES shopit_users(id) ON DELETE SET NULL,
+      reviewer_display_name VARCHAR(80) NOT NULL DEFAULT 'Verified buyer',
+      rating INTEGER NOT NULL,
+      comment TEXT NOT NULL,
+      seller_reply TEXT,
+      seller_replied_at TIMESTAMPTZ,
+      seller_reply_author VARCHAR(120),
+      is_hidden BOOLEAN NOT NULL DEFAULT false,
+      hidden_reason TEXT,
+      hidden_by VARCHAR(255),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_reviews_order_product ON shopit_reviews (order_id, product_id);
+    CREATE INDEX IF NOT EXISTS idx_shopit_reviews_product ON shopit_reviews (product_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_shopit_reviews_seller ON shopit_reviews (seller_id, created_at DESC);
   `;
 
   // Comprehensive column healing: ensures every table has all required columns regardless of initial creation schema
@@ -1219,6 +1250,10 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verified_nin_last4 VARCHAR(10);',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verification_rejection_reason TEXT;',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verification_tier VARCHAR(32) DEFAULT \'none\';',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT false;',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS suspension_reason TEXT;',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();',
 
@@ -1240,6 +1275,7 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS guardian_phone VARCHAR(50);',
     'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS guardian_consent BOOLEAN DEFAULT false;',
     'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT \'pending\';',
+    'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS verification_tier VARCHAR(32) DEFAULT \'verified\';',
     'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS notes TEXT;',
     'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS rejection_reason TEXT;',
     'ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS admin_notes TEXT;',
@@ -1316,6 +1352,7 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS has_review BOOLEAN DEFAULT false;',
+    'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS reviewed_product_ids JSONB DEFAULT \'[]\'::jsonb;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_orders_ref_unique ON shopit_orders (payment_reference);',
@@ -1383,6 +1420,7 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS target_type VARCHAR(50);',
     'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS target_id VARCHAR(64);',
     'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS target_title VARCHAR(255);',
+    'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS reporter_id VARCHAR(64);',
     'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS reporter_email VARCHAR(255);',
     'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS reason VARCHAR(255);',
     'ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS details TEXT;',
@@ -1940,6 +1978,63 @@ export async function runMigration(): Promise<MigrationResult> {
     }
   } catch (alertBackfillErr: any) {
     console.warn('[Migration Admin Alert Backfill Note]:', alertBackfillErr?.message || alertBackfillErr);
+  }
+
+  // Zero-loss backfill: populate verification_tier for already-verified sellers
+  try {
+    await pool.query(
+      `UPDATE shopit_sellers
+       SET verification_tier = 'verified'
+       WHERE (is_verified_seller = true OR verification_status IN ('verified', 'approved'))
+         AND (verification_tier IS NULL OR verification_tier = 'none' OR verification_tier = '')`
+    );
+  } catch (tierBackfillErr: any) {
+    console.warn('[Migration Verification Tier Backfill Note]:', tierBackfillErr?.message || tierBackfillErr);
+  }
+
+  // Zero-loss backfill: migrate historical reviews from shopit_products.reviews JSONB into shopit_reviews
+  try {
+    const prodRes = await pool.query(`SELECT id, seller_id, reviews FROM shopit_products WHERE reviews IS NOT NULL`);
+    const { extractFirstName } = await import('../lib/validation.js');
+    for (const pRow of prodRes.rows) {
+      let revs: any[] = [];
+      try {
+        revs = Array.isArray(pRow.reviews)
+          ? pRow.reviews
+          : typeof pRow.reviews === 'string'
+          ? JSON.parse(pRow.reviews)
+          : [];
+      } catch {
+        revs = [];
+      }
+      for (const r of revs) {
+        if (!r || !r.id || !r.comment) continue;
+        const safeName = extractFirstName(String(r.reviewerName || 'Verified buyer')) || 'Verified buyer';
+        const parsedRating = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 5)));
+        await pool.query(
+          `INSERT INTO shopit_reviews (
+            id, product_id, seller_id, order_id, reviewer_id, reviewer_display_name,
+            rating, comment, seller_reply, seller_replied_at, seller_reply_author, is_hidden, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, NOW(), NOW())
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            String(r.id).slice(0, 64),
+            pRow.id,
+            pRow.seller_id,
+            r.orderId ? String(r.orderId).slice(0, 64) : null,
+            r.reviewerId ? String(r.reviewerId).slice(0, 64) : null,
+            safeName.slice(0, 80),
+            parsedRating,
+            String(r.comment).slice(0, 1000),
+            r.sellerReply ? String(r.sellerReply).slice(0, 500) : null,
+            r.sellerRepliedAt ? new Date(r.sellerRepliedAt) : null,
+            r.sellerReplyAuthor ? String(r.sellerReplyAuthor).slice(0, 120) : null,
+          ]
+        );
+      }
+    }
+  } catch (reviewBackfillErr: any) {
+    console.warn('[Migration Reviews Backfill Note]:', reviewBackfillErr?.message || reviewBackfillErr);
   }
 
     const resultSummary: MigrationResult = {

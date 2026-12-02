@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
 import { formatNaira } from '../utils/pricing';
 import { safeStorageGet } from '../utils/safeStorage';
+import { checkLinksAndPhones } from '../utils/antiBypass';
 import { getTrustCopy } from '../../shared/trustAndLegalCopy';
 import {
   Package,
@@ -51,8 +52,11 @@ export const OrdersView: React.FC = () => {
   const [selectedDisputeOrder, setSelectedDisputeOrder] = useState<Order | null>(null);
   const [disputeReason, setDisputeReason] = useState('');
   const [selectedReviewOrder, setSelectedReviewOrder] = useState<Order | null>(null);
+  const [selectedReviewProductId, setSelectedReviewProductId] = useState<string>('');
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
+  const [reviewValidationError, setReviewValidationError] = useState<string | null>(null);
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [selectedReceiptOrder, setSelectedReceiptOrder] = useState<Order | null>(null);
   const [trackingOrder, setTrackingOrder] = useState<Order | null>(null);
 
@@ -172,21 +176,50 @@ export const OrdersView: React.FC = () => {
     setDisputeReason('');
   };
 
+  const openReviewModal = (order: Order) => {
+    const reviewedSet = new Set(order.reviewedProductIds || []);
+    const firstUnreviewed =
+      order.items.find(it => !reviewedSet.has(it.productId)) || order.items[0];
+    setSelectedReviewOrder(order);
+    setSelectedReviewProductId(firstUnreviewed?.productId || '');
+    setReviewRating(5);
+    setReviewComment('');
+    setReviewValidationError(null);
+  };
+
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedReviewOrder) return;
-    const firstProduct = selectedReviewOrder.items[0];
-    if (firstProduct) {
+    const targetProductId =
+      selectedReviewProductId || selectedReviewOrder.items[0]?.productId || '';
+    if (!targetProductId) return;
+
+    const bypassCheck = checkLinksAndPhones(reviewComment);
+    if (bypassCheck.blocked) {
+      const msg =
+        bypassCheck.reason ||
+        'Reviews cannot contain links, email addresses, or phone numbers.';
+      setReviewValidationError(msg);
+      notify(msg, 'error');
+      return;
+    }
+
+    setReviewValidationError(null);
+    setIsSubmittingReview(true);
+    try {
       const ok = await submitOrderReview(
         selectedReviewOrder.id,
-        firstProduct.productId,
+        targetProductId,
         reviewRating,
-        reviewComment
+        reviewComment.trim()
       );
       if (!ok) return;
+      setSelectedReviewOrder(null);
+      setReviewComment('');
+      setSelectedReviewProductId('');
+    } finally {
+      setIsSubmittingReview(false);
     }
-    setSelectedReviewOrder(null);
-    setReviewComment('');
   };
 
   return (
@@ -353,6 +386,17 @@ export const OrdersView: React.FC = () => {
             const isCancellable = order.status === 'paid';
             const isDelivered = order.status === 'delivered';
             const isCompleted = order.status === 'completed';
+            const canReviewOrder = isDelivered || isCompleted;
+            const reviewedSet = new Set(order.reviewedProductIds || []);
+            const distinctItems = Array.from(
+              new Map(order.items.map(it => [it.productId, it])).values()
+            );
+            const unreviewedItems =
+              order.hasReview && reviewedSet.size === 0
+                ? []
+                : distinctItems.filter(it => !reviewedSet.has(it.productId));
+            const allItemsReviewed =
+              canReviewOrder && distinctItems.length > 0 && unreviewedItems.length === 0;
 
             return (
               <div
@@ -563,18 +607,23 @@ export const OrdersView: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Leave Review (Only for completed orders!) */}
-                  {isCompleted && !order.hasReview && (
+                  {/* Leave Review (Allowed once delivered or completed, once per order item) */}
+                  {canReviewOrder && unreviewedItems.length > 0 && (
                     <button
-                      onClick={() => setSelectedReviewOrder(order)}
+                      type="button"
+                      onClick={() => openReviewModal(order)}
                       className="px-4 py-2 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white text-xs font-black rounded-full transition-all shadow-sm flex items-center gap-1.5 min-h-[40px]"
                     >
                       <Star className="w-3.5 h-3.5 text-white fill-white" />
-                      <span>Leave Review</span>
+                      <span>
+                        {reviewedSet.size > 0
+                          ? `Rate Next Item (${unreviewedItems.length} left)`
+                          : 'Leave Review'}
+                      </span>
                     </button>
                   )}
 
-                  {isCompleted && order.hasReview && (
+                  {allItemsReviewed && (
                     <span className="text-xs text-emerald-800 dark:text-[#9FE870] font-medium flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
                       <span>Review Submitted</span>
@@ -648,17 +697,55 @@ export const OrdersView: React.FC = () => {
         </div>
       )}
 
-      {/* Review Modal (Strict rule: Reviews only for completed orders) */}
+      {/* Review Modal (Verified buyer only: delivered/completed, once per order item) */}
       {selectedReviewOrder && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] rounded-t-[28px] sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              Rate Your Handmade Order
+              Rate Your Delivered Item
             </h3>
             <p className="text-xs text-slate-600 dark:text-[#A1A1AA]">
-              Your feedback is verified and helps other campus students discover authentic makers.
+              Your verified rating helps buyers choose trusted shops. Links and phone numbers are blocked.
             </p>
             <form onSubmit={handleReviewSubmit} className="space-y-4 text-xs">
+              {(() => {
+                const reviewedSet = new Set(selectedReviewOrder.reviewedProductIds || []);
+                const distinctItems = Array.from(
+                  new Map(selectedReviewOrder.items.map(it => [it.productId, it])).values()
+                );
+                const unreviewedItems = distinctItems.filter(it => !reviewedSet.has(it.productId));
+                if (distinctItems.length <= 1) {
+                  const single = distinctItems[0];
+                  return single ? (
+                    <div className="p-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-neutral-200 dark:border-[#27272A] flex items-center gap-2.5">
+                      <img src={single.image} alt={single.title} className="w-10 h-10 rounded-lg object-cover shrink-0" />
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 dark:text-white truncate">{single.title}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-[#A1A1AA] truncate">{single.sellerShopName}</p>
+                      </div>
+                    </div>
+                  ) : null;
+                }
+                return (
+                  <div>
+                    <label className="font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
+                      Select item to review ({unreviewedItems.length} remaining)
+                    </label>
+                    <select
+                      value={selectedReviewProductId}
+                      onChange={e => setSelectedReviewProductId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#FF6B00]"
+                    >
+                      {unreviewedItems.map(it => (
+                        <option key={it.productId} value={it.productId}>
+                          {it.title} ({it.sellerShopName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })()}
+
               <div>
                 <label className="font-semibold text-slate-700 dark:text-neutral-200 block mb-1">Rating</label>
                 <div className="flex items-center gap-2">
@@ -686,31 +773,46 @@ export const OrdersView: React.FC = () => {
 
               <div>
                 <label className="font-semibold text-slate-700 dark:text-neutral-200 block mb-1">
-                  Comment on Craft Quality &amp; Packaging
+                  Your Review
                 </label>
                 <textarea
                   rows={3}
                   required
                   value={reviewComment}
-                  onChange={e => setReviewComment(e.target.value)}
-                  placeholder="e.g. Beautiful waist beads! The string is strong and packaging was so cute."
+                  onChange={e => {
+                    const nextVal = e.target.value;
+                    setReviewComment(nextVal);
+                    const check = checkLinksAndPhones(nextVal);
+                    setReviewValidationError(check.blocked ? (check.reason || 'Links and phone numbers are not allowed.') : null);
+                  }}
+                  placeholder="Share how the item looked, fit, and arrived..."
                   className="w-full p-3 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
                 />
+                {reviewValidationError && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-rose-600 flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{reviewValidationError}</span>
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedReviewOrder(null)}
+                  onClick={() => {
+                    setSelectedReviewOrder(null);
+                    setReviewValidationError(null);
+                  }}
                   className="px-4 py-2 font-medium text-slate-600 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 btn-brand-primary font-bold"
+                  disabled={isSubmittingReview || Boolean(reviewValidationError)}
+                  className="px-5 py-2 btn-brand-primary font-bold disabled:opacity-50"
                 >
-                  Post Verified Review
+                  {isSubmittingReview ? 'Submitting...' : 'Post Verified Review'}
                 </button>
               </div>
             </form>

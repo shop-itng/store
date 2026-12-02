@@ -33,6 +33,7 @@ import { SellerVerificationModal } from './SellerVerificationModal';
 import { SellerOnboardingChecklist } from './SellerOnboardingChecklist';
 import { UserIdentityBadge } from './UserIdentityBadge';
 import { OrderProgressTracker } from './OrderProgressTracker';
+import { VerifiedSellerBadge } from './VerifiedSellerBadge';
 
 export const SellerDashboard: React.FC = () => {
   const {
@@ -380,20 +381,26 @@ export const SellerDashboard: React.FC = () => {
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white break-words">
               {currentSeller.shopName}
             </h1>
+            <VerifiedSellerBadge
+              isVerified={isVerified}
+              tier={currentSeller.verificationTier}
+              size="sm"
+            />
             <span className="text-xs font-semibold text-emerald-800 dark:text-[#9FE870] bg-emerald-50 dark:bg-[#1E2028] px-2.5 py-0.5 rounded-full border border-emerald-200 dark:border-[#27272A] shrink-0">
               Level {currentSeller.level} Seller
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-1 break-words">
-            Location: <strong className="text-slate-800 dark:text-white">{formatLocationLabel([currentSeller.locationArea, currentSeller.campus, currentSeller.location?.state]) || 'Nigeria'}</strong> · Payouts:{' '}
-            {isVerified ? 'Verified Account' : 'Complete NIN Verification'} ·{' '}
-            {currentSeller.under18
-              ? 'Guardian Consent Track'
-              : isVerified
-              ? 'NIN Verified'
+            Location: <strong className="text-slate-800 dark:text-white">{formatLocationLabel([currentSeller.locationArea, currentSeller.campus, currentSeller.location?.state]) || 'Nigeria'}</strong> · Verification:{' '}
+            {isVerified
+              ? 'Verified'
               : isVerifPending
-              ? 'NIN In Review'
-              : 'NIN Pending'}
+              ? 'Pending'
+              : isVerifRejected
+              ? 'Rejected'
+              : isVerifNeedsResubmit
+              ? 'Needs resubmission'
+              : 'Not submitted'}
           </p>
         </div>
 
@@ -413,20 +420,39 @@ export const SellerDashboard: React.FC = () => {
 
           {/* Add Product Button */}
           <button
+            disabled={Boolean(currentSeller.isSuspended)}
             onClick={() => {
+              if (currentSeller.isSuspended) {
+                notify('Your seller shop is currently suspended from listing or selling.', 'error');
+                return;
+              }
               if (!isVerified) {
-                notify('Notice: Complete your NIN identity verification before your first bank withdrawal.', 'info');
+                notify('Notice: Complete your ID verification to earn your Verified Seller badge and enable withdrawals.', 'info');
               }
               resetForm();
               setIsAddModalOpen(true);
             }}
-            className="px-5 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white rounded-full text-xs sm:text-sm font-black shadow-md active:scale-[0.98] flex items-center gap-1.5 transition-all min-h-[44px]"
+            className="px-5 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full text-xs sm:text-sm font-black shadow-md active:scale-[0.98] flex items-center gap-1.5 transition-all min-h-[44px]"
           >
             <Plus className="w-4 h-4 text-[#9FE870] stroke-[3]" />
             <span>List New Craft</span>
           </button>
         </div>
       </div>
+
+      {/* Seller Suspension Notice */}
+      {currentSeller.isSuspended && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100 flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-xs">
+            <h3 className="text-sm font-black">Seller Account Suspended</h3>
+            <p>
+              Your shop is currently suspended from listing new products or receiving new orders.
+              {currentSeller.suspensionReason ? ` Reason: ${currentSeller.suspensionReason}` : ''}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Seller Onboarding Checklist (Part 2 Item 7: Auto-ticks and hides when complete) */}
       <SellerOnboardingChecklist
@@ -435,6 +461,7 @@ export const SellerDashboard: React.FC = () => {
         productCount={sellerProducts.length}
         onOpenVerification={() => setIsVerifModalOpen(true)}
         onOpenAddProduct={() => {
+          if (currentSeller.isSuspended) return;
           resetForm();
           setIsAddModalOpen(true);
         }}
@@ -510,14 +537,14 @@ export const SellerDashboard: React.FC = () => {
                   }`}
                 >
                   {isVerified
-                    ? 'NIN VERIFIED'
+                    ? 'Verified'
                     : isVerifPending
-                    ? 'IN REVIEW'
+                    ? 'Pending'
                     : isVerifRejected
-                    ? 'REJECTED'
+                    ? 'Rejected'
                     : isVerifNeedsResubmit
-                    ? 'RESUBMIT'
-                    : 'UNVERIFIED'}
+                    ? 'Resubmit'
+                    : 'Not submitted'}
                 </span>
               </div>
 
