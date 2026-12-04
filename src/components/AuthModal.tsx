@@ -26,6 +26,7 @@ import {
   recordKnownDevice,
   getDeviceId,
 } from '../utils/emailOtpManager';
+import { withCsrfHeaders } from '../utils/csrf';
 
 export const AuthModal: React.FC = () => {
   const {
@@ -236,7 +237,8 @@ export const AuthModal: React.FC = () => {
     try {
       const resp = await fetch('/api/auth/reset-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
         body: JSON.stringify({
           email: cleanEmail,
           code: cleanCode,
@@ -285,20 +287,18 @@ export const AuthModal: React.FC = () => {
     }
 
     let matchedUser: any = null;
-    let sessionToken: string | undefined;
 
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
         credentials: 'include',
         body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.status && data.user) {
         matchedUser = { ...data.user, mustChangePassword: Boolean(data.mustChangePassword ?? data.user?.mustChangePassword) };
-        sessionToken = data.sessionToken;
       } else {
         const msg = data.message || 'Invalid email or password.';
         setModalError(msg);
@@ -313,15 +313,9 @@ export const AuthModal: React.FC = () => {
         return;
       }
 
-      if (sessionToken) {
-        try {
-          localStorage.setItem('shopit_session_token', sessionToken);
-        } catch {}
-      }
-
       // Mandatory initial password change flow (e.g. bootstrapped ADMIN_EMAIL)
       if (matchedUser.mustChangePassword) {
-        setPendingForceChangeUser({ ...matchedUser, sessionToken });
+        setPendingForceChangeUser(matchedUser);
         setForceNewPassword('');
         setForceConfirmPassword('');
         setAuthTab('force_change_password' as any);
@@ -338,7 +332,7 @@ export const AuthModal: React.FC = () => {
           return;
         }
 
-        setPendingNewDeviceUser({ ...matchedUser, sessionToken });
+        setPendingNewDeviceUser(matchedUser);
         setNewDeviceCooldown(60);
         setDeviceOtpInput('');
         setAuthTab('new_device_otp' as any);
@@ -347,7 +341,7 @@ export const AuthModal: React.FC = () => {
       }
 
       // Known device - complete login
-      login({ ...matchedUser, sessionToken } as any);
+      login(matchedUser);
       closeAuthModal();
       notify(`Welcome back, ${matchedUser.name}!`, 'success');
     } catch (err: any) {
@@ -373,12 +367,9 @@ export const AuthModal: React.FC = () => {
     try {
       const resp = await fetch('/api/auth/change-password', {
         method: 'POST',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(pendingForceChangeUser.sessionToken
-            ? { Authorization: `Bearer ${pendingForceChangeUser.sessionToken}` }
-            : {}),
-        },
+        }),
         credentials: 'include',
         body: JSON.stringify({ newPassword: forceNewPassword.trim() }),
       });
@@ -388,19 +379,14 @@ export const AuthModal: React.FC = () => {
         return;
       }
 
-      const freshToken = data.sessionToken || pendingForceChangeUser.sessionToken;
-      if (freshToken) {
-        try {
-          localStorage.setItem('shopit_session_token', freshToken);
-        } catch {}
-      }
       recordKnownDevice(pendingForceChangeUser.email.toLowerCase(), getDeviceId());
-      login({ ...pendingForceChangeUser, mustChangePassword: false, sessionToken: freshToken } as any);
+      setLoginEmail(pendingForceChangeUser.email);
+      setLoginPassword('');
       setPendingForceChangeUser(null);
       setForceNewPassword('');
       setForceConfirmPassword('');
-      closeAuthModal();
-      notify('Initial password updated! Welcome to Shop It.', 'success');
+      setAuthTab('login');
+      notify('Permanent password updated! All sessions were signed out — please sign in with your new password.', 'success');
     } catch {
       notify('Network error updating password. Please try again.', 'error');
     } finally {

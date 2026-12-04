@@ -1,4 +1,5 @@
 import { captureAppError } from './sentry';
+import { withCsrfHeaders } from './csrf';
 
 export interface ApiFetchOptions extends RequestInit {
   timeoutMs?: number;
@@ -15,7 +16,9 @@ export interface ApiResponse<T = any> {
 
 export async function apiFetch<T = any>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
   const { timeoutMs = 15000, retries = 1, ...fetchOpts } = options;
-  const isGet = !fetchOpts.method || fetchOpts.method.toUpperCase() === 'GET';
+  const method = (fetchOpts.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
   const url = endpoint.startsWith('http') ? endpoint : endpoint;
 
   let attempt = 0;
@@ -27,14 +30,15 @@ export async function apiFetch<T = any>(endpoint: string, options: ApiFetchOptio
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
+      const baseHeaders = {
+        'Content-Type': 'application/json',
+        ...((fetchOpts.headers as Record<string, string>) || {}),
+      };
       const response = await fetch(url, {
         ...fetchOpts,
         credentials: 'include',
         signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(fetchOpts.headers || {}),
-        },
+        headers: isMutation ? withCsrfHeaders(baseHeaders) : baseHeaders,
       });
 
       clearTimeout(timeoutId);

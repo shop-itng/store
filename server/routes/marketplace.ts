@@ -33,6 +33,7 @@ import {
   DEFAULT_PRIVACY_SETTINGS,
   UNDER_18_PRIVACY_SETTINGS,
   rejectUnknownFields,
+  sanitizePlainText,
 } from '../lib/validation.js';
 import {
   evaluateMinorChatStart,
@@ -349,7 +350,7 @@ function sanitizeProductCustomization(input: unknown): Record<string, any> {
     if (!Array.isArray(arr)) return [];
     const out: string[] = [];
     for (const raw of arr.slice(0, 12)) {
-      const s = String(raw || '').trim().slice(0, 32);
+      const s = sanitizePlainText(raw, 32);
       if (s && !out.includes(s)) out.push(s);
     }
     return out;
@@ -358,7 +359,7 @@ function sanitizeProductCustomization(input: unknown): Record<string, any> {
   const availableSizes = cleanTags(src.availableSizes);
   const availableLengths = cleanTags(src.availableLengths);
   const allowsCustomName = Boolean(src.allowsCustomName);
-  const notesPrompt = src.notesPrompt ? String(src.notesPrompt).trim().slice(0, 120) : '';
+  const notesPrompt = src.notesPrompt ? sanitizePlainText(src.notesPrompt, 120) : '';
   const result: Record<string, any> = {};
   if (availableColors.length > 0) result.availableColors = availableColors;
   if (availableSizes.length > 0) result.availableSizes = availableSizes;
@@ -735,7 +736,8 @@ router.get('/products/:id', async (req, res) => {
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Product View Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to retrieve product details.' });
   }
 });
 
@@ -754,7 +756,7 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
       delivery,
     } = req.body;
 
-    const cleanTitle = typeof title === 'string' ? title.trim() : '';
+    const cleanTitle = typeof title === 'string' ? sanitizePlainText(title, 200) : '';
     if (!cleanTitle || sellerPrice === undefined || sellerPrice === null) {
       return res.status(400).json({ status: false, message: 'A non-empty product title and seller price are required.' });
     }
@@ -762,7 +764,7 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
     if (titleContactCheck.blocked) {
       return res.status(400).json({ status: false, message: `Title: ${titleContactCheck.reason}` });
     }
-    const cleanDescription = description ? String(description).trim().slice(0, 2000) : `${cleanTitle} crafted with care.`;
+    const cleanDescription = description ? sanitizePlainText(description, 2000) : `${cleanTitle} crafted with care.`;
     const descContactCheck = containsForbiddenContactInfo(cleanDescription);
     if (descContactCheck.blocked) {
       return res.status(400).json({ status: false, message: `Description: ${descContactCheck.reason}` });
@@ -810,6 +812,9 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
       });
     }
 
+    const requestedShopName = req.body.sellerShopName ? sanitizePlainText(req.body.sellerShopName, 120) : '';
+    const requestedCampus = req.body.sellerCampus !== undefined ? sanitizePlainText(req.body.sellerCampus, 120) : undefined;
+
     if (!seller) {
       await dbQuery(
         `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verification_tier, campus)
@@ -818,18 +823,18 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
         [
           sellerId,
           user.userId,
-          req.body.sellerShopName || `${user.name}'s Shop`,
+          requestedShopName || `${user.name}'s Shop`,
           user.name,
           user.email,
           false,
           'not_started',
-          req.body.sellerCampus !== undefined ? String(req.body.sellerCampus).trim() : '',
+          requestedCampus !== undefined ? requestedCampus : '',
         ]
       );
       seller = {
         id: sellerId,
         user_id: user.userId,
-        shop_name: req.body.sellerShopName || `${user.name}'s Shop`,
+        shop_name: requestedShopName || `${user.name}'s Shop`,
         is_verified_seller: false,
       };
     }
@@ -838,10 +843,10 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
       await dbQuery("UPDATE shopit_users SET role = 'seller', updated_at = NOW() WHERE id = $1", [user.userId]).catch(() => {});
     }
 
-    const shopName = seller?.shop_name || req.body.sellerShopName || `${user.name}'s Shop`;
+    const shopName = seller?.shop_name || requestedShopName || `${user.name}'s Shop`;
     const campus =
-      req.body.sellerCampus !== undefined
-        ? String(req.body.sellerCampus).trim()
+      requestedCampus !== undefined
+        ? requestedCampus
         : (seller?.campus || '');
     const isVerified = Boolean(seller?.is_verified_seller || seller?.verification_status === 'verified');
 
@@ -868,6 +873,10 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
         ? nairaToKobo(rawCompareAt)
         : 0;
     const customizationObj = sanitizeProductCustomization(req.body.customization);
+    const cleanCategory = sanitizePlainText(category || 'crafts', 60) || 'crafts';
+    const cleanState = sanitizePlainText(location?.state || seller?.location_state || 'Lagos', 60) || 'Lagos';
+    const cleanCity = sanitizePlainText(location?.city || seller?.location_city || cleanState, 80) || cleanState;
+    const cleanArea = sanitizePlainText(req.body.locationArea || location?.area || seller?.location_area || campus || '', 120);
 
     await dbQuery(
       `INSERT INTO shopit_products (
@@ -890,7 +899,7 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
         campus,
         cleanTitle.slice(0, 200),
         cleanDescription,
-        category || 'crafts',
+        cleanCategory,
         pricing.sellerPriceKobo,
         pricing.serviceFeeKobo,
         pricing.displayPriceKobo,
@@ -900,9 +909,9 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
         JSON.stringify(customizationObj),
         pickupFeeKobo,
         localDeliveryFeeKobo,
-        String(location?.state || seller?.location_state || 'Lagos').trim(),
-        String(location?.city || seller?.location_city || location?.state || seller?.location_state || 'Lagos').trim(),
-        String(req.body.locationArea || location?.area || seller?.location_area || campus || '').trim(),
+        cleanState,
+        cleanCity,
+        cleanArea,
         JSON.stringify(badges),
         parsedStock <= 0,
         isPaused,
@@ -982,7 +991,7 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
 
     let title = row.title;
     if (updates.title !== undefined) {
-      const cleanUpdateTitle = String(updates.title).trim().slice(0, 200);
+      const cleanUpdateTitle = sanitizePlainText(updates.title, 200);
       if (!cleanUpdateTitle) {
         return res.status(400).json({ status: false, message: 'Product title cannot be empty.' });
       }
@@ -992,14 +1001,14 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
       }
       title = cleanUpdateTitle;
     }
-    const description = updates.description !== undefined ? String(updates.description).trim().slice(0, 2000) : row.description;
+    const description = updates.description !== undefined ? sanitizePlainText(updates.description, 2000) : row.description;
     if (updates.description !== undefined) {
       const dc = containsForbiddenContactInfo(description);
       if (dc.blocked) {
         return res.status(400).json({ status: false, message: `Description: ${dc.reason}` });
       }
     }
-    const category = updates.category !== undefined ? updates.category : row.category;
+    const category = updates.category !== undefined ? (sanitizePlainText(updates.category, 60) || row.category) : row.category;
     const rawUpdateStock = updates.stock !== undefined ? parseInt(String(updates.stock), 10) : parseInt(String(row.stock ?? 0), 10);
     const stock = Math.max(0, Math.min(10000, Number.isNaN(rawUpdateStock) ? 0 : rawUpdateStock));
     const isSoldOut = stock <= 0;
@@ -1038,17 +1047,17 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
         : JSON.stringify(parseJsonCol(row.customization, {}));
 
     const nextSellerCampus =
-      updates.sellerCampus !== undefined ? String(updates.sellerCampus).trim() : (row.seller_campus ?? '');
+      updates.sellerCampus !== undefined ? sanitizePlainText(updates.sellerCampus, 120) : (row.seller_campus ?? '');
     const nextLocState =
-      updates.location?.state !== undefined ? String(updates.location.state).trim() : (row.location_state || 'Lagos');
+      updates.location?.state !== undefined ? (sanitizePlainText(updates.location.state, 60) || 'Lagos') : (row.location_state || 'Lagos');
     const nextLocCity =
       updates.location?.city !== undefined
-        ? String(updates.location.city).trim()
+        ? sanitizePlainText(updates.location.city, 80)
         : (updates.location?.state !== undefined ? nextLocState : (row.location_city || nextLocState));
     const nextLocArea =
       updates.locationArea !== undefined
-        ? String(updates.locationArea).trim()
-        : (updates.location?.area !== undefined ? String(updates.location.area).trim() : (row.location_area ?? ''));
+        ? sanitizePlainText(updates.locationArea, 120)
+        : (updates.location?.area !== undefined ? sanitizePlainText(updates.location.area, 120) : (row.location_area ?? ''));
 
     await dbQuery(
       `UPDATE shopit_products
@@ -1142,7 +1151,8 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
 
     return res.json({ status: true, message: 'Product updated successfully.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Product Update Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update product.' });
   }
 });
 
@@ -1231,7 +1241,8 @@ router.delete('/products/:id', requireAuth, async (req: AuthenticatedRequest, re
 
     return res.json({ status: true, message: 'Product deleted successfully.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Product Delete Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to delete product.' });
   }
 });
 
@@ -1247,7 +1258,7 @@ router.get('/products/:id/restock-alert', requireAuth, async (req: Authenticated
     const subscribed = resRow.rows.length > 0 && !resRow.rows[0].notified;
     return res.json({ status: true, subscribed });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to check restock alert.' });
   }
 });
 
@@ -1288,7 +1299,7 @@ router.post('/products/:id/restock-alert', requireAuth, async (req: Authenticate
       message: 'Restock alert saved. You will be notified when this item is restocked.',
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to save restock alert.' });
   }
 });
 
@@ -1363,7 +1374,8 @@ router.get('/sellers', async (_req, res) => {
 
     return res.json({ status: true, sellers });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Sellers List Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load sellers.' });
   }
 });
 
@@ -1432,7 +1444,8 @@ router.get('/sellers/:id', async (req, res) => {
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Seller Fetch Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load seller shop.' });
   }
 });
 
@@ -1446,12 +1459,19 @@ router.put('/sellers/:id', requireAuth, async (req: AuthenticatedRequest, res: R
     }
 
     const { shopName, bio, campus, location, vacationMode } = req.body;
-    if (shopName) {
-      const sc = containsForbiddenContactInfo(String(shopName));
+    const cleanShopName = shopName !== undefined && shopName !== null ? sanitizePlainText(shopName, 120) : undefined;
+    const cleanBio = bio !== undefined && bio !== null ? sanitizePlainText(bio, 1000) : undefined;
+    const cleanCampus = campus !== undefined && campus !== null ? sanitizePlainText(campus, 120) : undefined;
+    const cleanState = location?.state !== undefined && location?.state !== null ? sanitizePlainText(location.state, 60) : undefined;
+    const cleanCity = location?.city !== undefined && location?.city !== null ? sanitizePlainText(location.city, 80) : undefined;
+    const cleanArea = location?.area !== undefined && location?.area !== null ? sanitizePlainText(location.area, 120) : undefined;
+
+    if (cleanShopName) {
+      const sc = containsForbiddenContactInfo(cleanShopName);
       if (sc.blocked) return res.status(400).json({ status: false, message: `Shop name: ${sc.reason}` });
     }
-    if (bio) {
-      const bc = containsForbiddenContactInfo(String(bio));
+    if (cleanBio) {
+      const bc = containsForbiddenContactInfo(cleanBio);
       if (bc.blocked) return res.status(400).json({ status: false, message: `Shop bio: ${bc.reason}` });
     }
 
@@ -1466,21 +1486,22 @@ router.put('/sellers/:id', requireAuth, async (req: AuthenticatedRequest, res: R
            vacation_mode = COALESCE($7, vacation_mode),
            updated_at = NOW()
        WHERE id = $8 OR user_id = $8`,
-      [shopName, bio, campus, location?.state, location?.city, location?.area, vacationMode, id]
+      [cleanShopName ?? null, cleanBio ?? null, cleanCampus ?? null, cleanState ?? null, cleanCity ?? null, cleanArea ?? null, vacationMode ?? null, id]
     );
 
     await logAuditEvent({
       action: 'SELLER_PROFILE_UPDATED',
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: 'seller', id },
-      details: { shopName, campus, vacationMode },
+      details: { shopName: cleanShopName, campus: cleanCampus, vacationMode },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
 
     return res.json({ status: true, message: 'Seller profile updated.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Seller Update Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update seller profile.' });
   }
 });
 
@@ -1490,7 +1511,7 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
     const authUser = req.user!;
     const { shopName, bio, campus, location, locationArea, under18, guardianName } = req.body || {};
 
-    const cleanShopName = String(shopName || '').trim().slice(0, 120);
+    const cleanShopName = sanitizePlainText(shopName, 120);
     if (!cleanShopName || cleanShopName.length < 2) {
       return res.status(400).json({ status: false, message: 'Please provide a valid shop name (at least 2 characters).' });
     }
@@ -1498,7 +1519,8 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
     if (sc.blocked) {
       return res.status(400).json({ status: false, message: `Shop name: ${sc.reason}` });
     }
-    if (under18 && (!guardianName || !String(guardianName).trim())) {
+    const cleanGuardianName = guardianName ? sanitizePlainText(guardianName, 80) : '';
+    if (under18 && !cleanGuardianName) {
       return res.status(400).json({ status: false, message: 'Youth sellers under 18 require parent/guardian consent.' });
     }
 
@@ -1507,11 +1529,11 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
       return res.status(404).json({ status: false, message: 'User account not found.' });
     }
     const uRow = userRes.rows[0];
-    const resolvedState = String(location?.state || uRow.location_state || 'Lagos').trim();
-    const resolvedCity = String(location?.city || resolvedState || 'Lagos').trim();
-    const resolvedCampus = campus !== undefined ? String(campus).trim() : (uRow.campus || '');
-    const resolvedArea = String(locationArea || location?.area || resolvedCampus || uRow.location_area || '').trim();
-    const resolvedBio = String(bio || '').trim().slice(0, 1000);
+    const resolvedState = sanitizePlainText(location?.state || uRow.location_state || 'Lagos', 60) || 'Lagos';
+    const resolvedCity = sanitizePlainText(location?.city || resolvedState || 'Lagos', 80) || 'Lagos';
+    const resolvedCampus = campus !== undefined ? sanitizePlainText(campus, 120) : (uRow.campus || '');
+    const resolvedArea = sanitizePlainText(locationArea || location?.area || resolvedCampus || uRow.location_area || '', 120);
+    const resolvedBio = sanitizePlainText(bio || '', 1000);
     const bc = containsForbiddenContactInfo(resolvedBio);
     if (bc.blocked) {
       return res.status(400).json({ status: false, message: `Shop bio: ${bc.reason}` });
@@ -1546,7 +1568,7 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
-          guardianName ? String(guardianName).trim() : null,
+          cleanGuardianName || null,
           sellerId,
         ]
       );
@@ -1556,8 +1578,8 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           id, user_id, shop_name, owner_name, email, bio, campus,
           location_state, location_city, location_area,
           under_18, guardian_consent, guardian_name,
-          is_verified_seller, verification_status, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'not_started', NOW(), NOW())`,
+          is_verified_seller, verification_status, verification_tier, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'not_started', 'none', NOW(), NOW())`,
         [
           sellerId,
           authUser.userId,
@@ -1571,7 +1593,7 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
-          guardianName ? String(guardianName).trim() : null,
+          cleanGuardianName || null,
         ]
       );
     }
@@ -1680,7 +1702,7 @@ router.get('/cart', requireAuth, async (req: AuthenticatedRequest, res: Response
     const items = result.rows.length > 0 && Array.isArray(result.rows[0].items) ? result.rows[0].items : [];
     return res.json({ status: true, items });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load cart.' });
   }
 });
 
@@ -1708,7 +1730,7 @@ router.put('/cart', requireAuth, async (req: AuthenticatedRequest, res: Response
     });
     return res.json({ status: true, message: 'Cart saved to database.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to save cart.' });
   }
 });
 
@@ -1719,7 +1741,7 @@ router.get('/wishlist', requireAuth, async (req: AuthenticatedRequest, res: Resp
     const productIds = result.rows.length > 0 && Array.isArray(result.rows[0].product_ids) ? result.rows[0].product_ids : [];
     return res.json({ status: true, productIds });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load wishlist.' });
   }
 });
 
@@ -1744,7 +1766,7 @@ router.put('/wishlist', requireAuth, async (req: AuthenticatedRequest, res: Resp
     });
     return res.json({ status: true, message: 'Wishlist saved to database.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to save wishlist.' });
   }
 });
 
@@ -1853,7 +1875,8 @@ router.get('/orders', requireAuth, async (req: AuthenticatedRequest, res: Respon
       totalPages: Math.ceil(total / limit) || 1,
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Orders List Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to retrieve orders.' });
   }
 });
 
@@ -2033,7 +2056,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
         for (const item of items) {
           if (item.sellerId) {
             const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-            const itemKobo = Math.round(Number(item.sellerPrice || 0) * 100) * qty;
+            const itemKobo = (Number(item.sellerPriceKobo) || nairaToKobo(item.sellerPrice)) * qty;
             sellerTotals[item.sellerId] = (sellerTotals[item.sellerId] || 0) + itemKobo;
           }
         }
@@ -2157,31 +2180,29 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
     if (result.code === 200 && (result as any).cancelledPaidOrder) {
       const ord = (result as any).cancelledPaidOrder;
       const items: any[] = Array.isArray(ord.items) ? ord.items : [];
-      const flwSecret = (process.env.FLW_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
-      if (process.env.PAYMENTS_ENABLED === 'true' && flwSecret && ord.payment_reference) {
+      const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
+      if (process.env.PAYMENTS_ENABLED === 'true' && paystackSecret && ord.payment_reference) {
         try {
-          const payRes = await dbQuery('SELECT data FROM shopit_payments WHERE reference = $1 OR order_id = $2 LIMIT 1', [
-            ord.payment_reference,
-            id,
-          ]);
-          const payData = payRes.rows[0]?.data || {};
-          const flwTxId = payData?.flwTransactionId || payData?.id;
-          const refundNaira = koboToNaira(ord.grand_total_kobo || 0);
-          if (flwTxId && refundNaira > 0) {
-            const flwRes = await fetch(`https://api.flutterwave.com/v3/transactions/${encodeURIComponent(String(flwTxId))}/refund`, {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${flwSecret}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ amount: refundNaira, comments: `Buyer cancelled unpacked Order #${id}` }),
-            });
-            if (flwRes.ok) {
-              await dbQuery('UPDATE shopit_payments SET status = $1, updated_at = NOW() WHERE reference = $2', [
-                'refunded',
-                ord.payment_reference,
-              ]);
-            }
+          const refundRes = await fetch('https://api.paystack.co/refund', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${paystackSecret}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              transaction: ord.payment_reference,
+              customer_note: `Order #${id} cancelled before packing`,
+            }),
+          });
+          const refundData = await refundRes.json().catch(() => ({}));
+          if (refundRes.ok && refundData?.status === true) {
+            await dbQuery('UPDATE shopit_payments SET status = $1, updated_at = NOW() WHERE reference = $2', [
+              'refunded',
+              ord.payment_reference,
+            ]);
           }
         } catch (refundErr: any) {
-          console.warn('[Order Cancel Gateway Refund Warning]:', refundErr?.message || refundErr);
+          console.warn('[Order Cancel Paystack Refund Warning]:', refundErr?.message || refundErr);
         }
       }
       for (const sId of Array.from(new Set(items.map(i => i.sellerId).filter(Boolean)))) {
@@ -2212,7 +2233,8 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
 
     return res.status(result.code).json(result.body);
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Order Status Update Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update order status.' });
   }
 });
 
@@ -2227,7 +2249,7 @@ router.post('/orders/:id/review', requireAuth, async (req: AuthenticatedRequest,
     if (!Number.isFinite(numRating) || numRating < 1 || numRating > 5) {
       return res.status(400).json({ status: false, message: 'Rating must be between 1 and 5 stars.' });
     }
-    const cleanComment = String(comment || '').trim().slice(0, 600);
+    const cleanComment = sanitizePlainText(comment, 600);
     if (cleanComment.length < 3) {
       return res.status(400).json({ status: false, message: 'Please write at least a brief review comment.' });
     }
@@ -2370,7 +2392,8 @@ router.post('/orders/:id/review', requireAuth, async (req: AuthenticatedRequest,
 
     return res.status(txResult.code).json(txResult.body);
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Order Review Submit Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to submit review.' });
   }
 });
 
@@ -2379,7 +2402,7 @@ router.post('/products/:productId/reviews/:reviewId/reply', requireAuth, async (
   try {
     const user = req.user!;
     const { productId, reviewId } = req.params;
-    const cleanReply = String(req.body?.reply || req.body?.comment || '').trim().slice(0, 500);
+    const cleanReply = sanitizePlainText(req.body?.reply || req.body?.comment, 500);
 
     if (cleanReply.length < 3) {
       return res.status(400).json({ status: false, message: 'Reply must be at least 3 characters.' });
@@ -2445,7 +2468,8 @@ router.post('/products/:productId/reviews/:reviewId/reply', requireAuth, async (
 
     return res.status(txResult.code).json(txResult.body);
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Review Reply Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to post review reply.' });
   }
 });
 
@@ -2493,7 +2517,8 @@ router.get('/admin/reviews', requireModerator, async (req: AuthenticatedRequest,
 
     return res.json({ status: true, reviews });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Reviews Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load reviews.' });
   }
 });
 
@@ -2503,7 +2528,7 @@ router.patch('/admin/reviews/:reviewId', requireModerator, async (req: Authentic
     const user = req.user!;
     const { reviewId } = req.params;
     const isHidden = Boolean(req.body?.isHidden);
-    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
+    const reason = req.body?.reason ? sanitizePlainText(req.body.reason, 300) : null;
 
     const existing = await dbQuery('SELECT id, product_id FROM shopit_reviews WHERE id = $1 LIMIT 1', [reviewId]);
     if (existing.rows.length === 0) {
@@ -2539,7 +2564,8 @@ router.patch('/admin/reviews/:reviewId', requireModerator, async (req: Authentic
       message: isHidden ? 'Review hidden from public listings and excluded from rating averages.' : 'Review restored to public visibility.',
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Hide Review Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update review visibility.' });
   }
 });
 
@@ -2570,7 +2596,8 @@ router.delete('/admin/reviews/:reviewId', requireModerator, async (req: Authenti
 
     return res.json({ status: true, message: 'Review deleted permanently and rating averages recalculated.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Delete Review Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to delete review.' });
   }
 });
 
@@ -2625,7 +2652,7 @@ export async function processEscrowAutoRelease(batchLimit = 50): Promise<{ relea
         for (const item of items) {
           if (item.sellerId) {
             const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-            const itemKobo = Math.round(Number(item.sellerPrice || 0) * 100) * qty;
+            const itemKobo = (Number(item.sellerPriceKobo) || nairaToKobo(item.sellerPrice)) * qty;
             sellerTotals[item.sellerId] = (sellerTotals[item.sellerId] || 0) + itemKobo;
           }
         }
@@ -2698,7 +2725,15 @@ export async function processEscrowAutoRelease(batchLimit = 50): Promise<{ relea
         return true;
       });
 
-      if (released) releasedIds.push(candidate.id);
+      if (released) {
+        releasedIds.push(candidate.id);
+        await logAuditEvent({
+          action: 'ESCROW_AUTO_RELEASED',
+          actor: { id: 'cron', email: 'system@shopit.ng', role: 'system' },
+          target: { type: 'order', id: candidate.id },
+          details: { orderId: candidate.id },
+        });
+      }
     }
 
     return { releasedCount: releasedIds.length, orderIds: releasedIds };
@@ -2819,11 +2854,12 @@ router.get('/wallet', requirePaymentsEnabled, requireAuth, async (req: Authentic
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Wallet Read Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load wallet.' });
   }
 });
 
-// POST /api/wallet/payout-account - Add payout bank account with OTP verification, Flutterwave name resolve, and 24-hr cooling
+// POST /api/wallet/payout-account - Add payout bank account with OTP verification, Paystack name resolve, and 24-hr cooling
 router.post('/wallet/payout-account', requirePaymentsEnabled, requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     await runLazyPendingOrderExpiry();
@@ -2840,12 +2876,12 @@ router.post('/wallet/payout-account', requirePaymentsEnabled, requireAuth, async
       return res.status(400).json({ status: false, message: 'Email OTP authorization code is required to link a payout account.' });
     }
 
-    const flwSecret = (process.env.FLW_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
-    if (!flwSecret) {
+    const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
+    if (!paystackSecret) {
       return res.status(503).json({
         status: false,
         error: 'PAYMENT_GATEWAY_NOT_CONFIGURED',
-        message: 'Bank account resolution is unavailable because FLW_SECRET_KEY is not configured.',
+        message: 'Bank account resolution is unavailable because payment gateway secret is not configured.',
       });
     }
 
@@ -2857,39 +2893,37 @@ router.post('/wallet/payout-account', requirePaymentsEnabled, requireAuth, async
     const cleanBankCode = String(bankCode).trim();
     const cleanAccountNumber = String(accountNumber).trim();
 
-    // Verify account details directly via Flutterwave /v3/accounts/resolve
+    // Verify account details directly via Paystack /bank/resolve
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     let resolveRes: globalThis.Response;
     let resolveData: any;
     try {
-      resolveRes = await fetch('https://api.flutterwave.com/v3/accounts/resolve', {
-        method: 'POST',
+      const resolveUrl = `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(cleanAccountNumber)}&bank_code=${encodeURIComponent(cleanBankCode)}`;
+      resolveRes = await fetch(resolveUrl, {
+        method: 'GET',
         headers: {
-          Authorization: `Bearer ${flwSecret}`,
+          Authorization: `Bearer ${paystackSecret}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          account_number: cleanAccountNumber,
-          account_bank: cleanBankCode,
-        }),
         signal: controller.signal,
       });
       resolveData = await resolveRes.json().catch(() => ({}));
     } catch (err: any) {
-      return res.status(502).json({ status: false, message: `Bank account verification error: ${err.message}` });
+      console.error('[Bank Resolve Error]:', err?.message || err);
+      return res.status(502).json({ status: false, message: 'Bank account verification service is temporarily unavailable.' });
     } finally {
       clearTimeout(timeout);
     }
 
-    if (!resolveRes.ok || resolveData?.status !== 'success' || !resolveData?.data?.account_name) {
+    if (!resolveRes.ok || resolveData?.status !== true || !resolveData?.data?.account_name) {
       return res.status(400).json({
         status: false,
-        message: resolveData?.message || 'Could not resolve this bank account number with Flutterwave.',
+        message: 'Could not verify this bank account number. Please confirm the bank and 10-digit account number.',
       });
     }
 
-    const resolvedAccountName = String(resolveData.data.account_name).trim().toUpperCase();
+    const resolvedAccountName = sanitizePlainText(resolveData.data.account_name, 120).toUpperCase();
 
     const sellerId = user.sellerId || user.userId;
     const sellerRes = await dbQuery(
@@ -2950,9 +2984,9 @@ router.post('/wallet/payout-account', requirePaymentsEnabled, requireAuth, async
     const newAccount = {
       id: `acc_${Date.now()}`,
       bankCode: cleanBankCode,
-      bankName: String(bankName).trim(),
+      bankName: sanitizePlainText(bankName, 80),
       accountNumber: cleanAccountNumber,
-      accountName: resolvedAccountName || String(accountName || '').trim().toUpperCase(),
+      accountName: resolvedAccountName || sanitizePlainText(accountName || '', 120).toUpperCase(),
       isVerified: true,
       isMinorGuardianAccount: isMinorSeller,
       guardianName: isMinorSeller ? expectedLegalName : undefined,
@@ -2991,11 +3025,12 @@ router.post('/wallet/payout-account', requirePaymentsEnabled, requireAuth, async
       status: true,
       account: newAccount,
       message: isMinorSeller
-        ? 'Guardian payout account verified via Flutterwave. Requires one-time Admin approval and 24-hour cooling period before withdrawals.'
-        : 'Payout account verified via Flutterwave and added with 24-hour cooling period.',
+        ? 'Guardian payout account verified via Paystack. Requires one-time Admin approval and 24-hour cooling period before withdrawals.'
+        : 'Payout account verified via Paystack and added with 24-hour cooling period.',
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Payout Account Link Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to link payout bank account.' });
   }
 });
 
@@ -3136,7 +3171,7 @@ router.get('/chat/conversations', requireAuth, async (req: AuthenticatedRequest,
 
     return res.json({ status: true, conversations });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load chat conversations.' });
   }
 });
 
@@ -3168,6 +3203,11 @@ router.get('/chat/unread-count', requireAuth, async (req: AuthenticatedRequest, 
 router.post('/chat/conversations', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const user = req.user!;
+    const rl = await checkAndRecordRateLimit(`chat_start:${user.userId}`, 20, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds || 60));
+      return res.status(429).json({ status: false, message: 'Too many new conversations started. Please wait before starting another chat.' });
+    }
     const { sellerId, productId, productTitle, productImage, orderId } = req.body || {};
     if (!sellerId) {
       return res.status(400).json({ status: false, message: 'sellerId is required.' });
@@ -3331,8 +3371,11 @@ router.post('/chat/conversations', requireAuth, async (req: AuthenticatedRequest
       }
     }
 
-    let resolvedTitle = verifiedProduct?.title || (productTitle ? String(productTitle).trim().slice(0, 200) : null);
+    let resolvedTitle = verifiedProduct?.title || (productTitle ? sanitizePlainText(productTitle, 200) : null);
     let resolvedImage = productImage ? String(productImage).trim() : null;
+    if (resolvedImage && !isValidImageSource(resolvedImage)) {
+      resolvedImage = null;
+    }
     if (verifiedProduct && !resolvedImage && Array.isArray(verifiedProduct.images) && verifiedProduct.images[0]) {
       resolvedImage = verifiedProduct.images[0];
     }
@@ -3398,7 +3441,8 @@ router.post('/chat/conversations', requireAuth, async (req: AuthenticatedRequest
       conversation: mapConversationRow(insertRes.rows[0], userMap, { unreadBuyer: 0, unreadSeller: 0 }, false),
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Chat Start Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to start conversation.' });
   }
 });
 
@@ -3438,7 +3482,7 @@ router.post('/chat/conversations/:id/read', requireAuth, async (req: Authenticat
 
     return res.json({ status: true, conversationId: id, ...counts });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to mark messages as read.' });
   }
 });
 
@@ -3538,13 +3582,18 @@ router.get('/chat/conversations/:id/messages', requireAuth, async (req: Authenti
       }),
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load chat messages.' });
   }
 });
 
 router.post('/chat/conversations/:id/messages', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const user = req.user!;
+    const rl = await checkAndRecordRateLimit(`chat_msg:${user.userId}`, 45, 60 * 1000);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds || 10));
+      return res.status(429).json({ status: false, message: 'Sending messages too quickly. Please wait a moment.' });
+    }
     const { id } = req.params;
     const check = rejectUnknownFields(req.body || {}, ['content', 'presetOffer', 'attachment']);
     if (!check.ok) {
@@ -3628,6 +3677,9 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
       if (fRow.conversation_id && fRow.conversation_id !== id) {
         return res.status(403).json({ status: false, message: 'This file is attached to a different conversation.' });
       }
+      if (!String(fRow.mime_type || '').startsWith('image/')) {
+        return res.status(400).json({ status: false, message: 'Only verified image attachments are permitted in chat.' });
+      }
       await dbQuery('UPDATE shopit_files SET conversation_id = $1, is_public = false WHERE id = $2', [id, fileId]);
       attachmentMeta = {
         id: fRow.id,
@@ -3635,7 +3687,7 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
         originalName: fRow.original_name,
         mimeType: fRow.mime_type,
         sizeBytes: Number(fRow.size_bytes || 0),
-        kind: String(fRow.mime_type || '').startsWith('image/') ? 'image' : 'document',
+        kind: 'image',
       };
     }
 
@@ -3644,11 +3696,11 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
         ? {
             price: Math.max(100, Math.round(Number(presetOffer.price))),
             quantity: Math.max(1, Math.min(100, Math.round(Number(presetOffer.quantity)))),
-            title: presetOffer.title ? String(presetOffer.title).trim().slice(0, 120) : undefined,
+            title: presetOffer.title ? sanitizePlainText(presetOffer.title, 120) : undefined,
           }
         : undefined;
 
-    const cleanContent = content !== undefined && content !== null ? String(content).trim().slice(0, 1000) : '';
+    const cleanContent = content !== undefined && content !== null ? sanitizePlainText(content, 1000) : '';
     if (!cleanContent && !attachmentMeta && !sanitizedPresetOffer) {
       return res.status(400).json({ status: false, message: 'Message text or an attachment is required.' });
     }
@@ -3657,10 +3709,12 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
     const bankRegex = /\b\d{10}\b/;
     const whatsappRegex = /(wa\.me|whatsapp|t\.me|telegram|ig\s*dm|dm\s*me\s*on\s*ig|instagram|snapchat|call\s*me|opay|palmpay|kuda|acct\s*no|account\s*number)/i;
     const freeTextDigitRegex = !sanitizedPresetOffer ? /\d/ : /$^/;
+    const contactCheck = cleanContent ? containsForbiddenContactInfo(cleanContent) : { blocked: false };
 
     const isBypass = Boolean(
       cleanContent &&
-        (phoneRegex.test(cleanContent) ||
+        (contactCheck.blocked ||
+          phoneRegex.test(cleanContent) ||
           bankRegex.test(cleanContent) ||
           whatsappRegex.test(cleanContent) ||
           freeTextDigitRegex.test(cleanContent))
@@ -3810,7 +3864,8 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
       warning: isBypass ? 'Anti-bypass trigger: Personal contact info or numbers redacted for marketplace safety.' : undefined,
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Chat Send Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to send message.' });
   }
 });
 
@@ -3867,7 +3922,7 @@ router.get('/disputes', requireAuth, async (req: AuthenticatedRequest, res: Resp
       }),
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load disputes.' });
   }
 });
 
@@ -3908,6 +3963,12 @@ router.post('/disputes', requireAuth, async (req: AuthenticatedRequest, res: Res
     const buyerDisplayName = buyerMetaMap.get(order.buyer_id || user.userId)?.displayName || extractFirstName(order.buyer_name || 'Buyer');
     const escrowHeldKobo = Number(order.grand_total_kobo || 0);
 
+    const cleanReason = sanitizePlainText(reason, 200);
+    const cleanDesc = sanitizePlainText(description || '', 1000);
+    if (!cleanReason) {
+      return res.status(400).json({ status: false, message: 'A valid dispute reason is required.' });
+    }
+
     await withTransaction(async client => {
       await client.query(
         `INSERT INTO shopit_disputes (
@@ -3922,8 +3983,8 @@ router.post('/disputes', requireAuth, async (req: AuthenticatedRequest, res: Res
           order.buyer_id || user.userId,
           buyerDisplayName,
           sellerShopName,
-          String(reason).trim().slice(0, 200),
-          String(description || '').trim().slice(0, 1000),
+          cleanReason,
+          cleanDesc,
           escrowHeldKobo,
           evidencePhotoUrl || null,
           order.packed_photo_url || null,
@@ -3935,7 +3996,7 @@ router.post('/disputes', requireAuth, async (req: AuthenticatedRequest, res: Res
       await client.query(
         `INSERT INTO shopit_order_status_history (id, order_id, previous_status, new_status, changed_by, notes, created_at)
          VALUES ($1, $2, $3, 'disputed', $4, $5, NOW())`,
-        [`osh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`, orderId, order.status, user.userId, `Dispute filed: ${String(reason).slice(0, 120)}`]
+        [`osh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`, orderId, order.status, user.userId, `Dispute filed: ${cleanReason.slice(0, 120)}`]
       );
     });
 
@@ -3943,14 +4004,15 @@ router.post('/disputes', requireAuth, async (req: AuthenticatedRequest, res: Res
       action: 'DISPUTE_OPENED',
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: 'dispute', id: disputeId },
-      details: { orderId, sellerId, sellerShopName, reason: String(reason).trim().slice(0, 200), amountHeldInEscrow: koboToNaira(escrowHeldKobo) },
+      details: { orderId, sellerId, sellerShopName, reason: cleanReason, amountHeldInEscrow: koboToNaira(escrowHeldKobo) },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
 
     return res.status(201).json({ status: true, disputeId, message: 'Dispute opened. Held funds are paused until moderation resolves the case.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Dispute Open Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to open dispute.' });
   }
 });
 
@@ -3998,7 +4060,7 @@ router.patch('/disputes/:id/resolve', requireModerator, async (req: Authenticate
         nextOrderStatus = 'completed';
       }
 
-      const cleanNotes = notes ? String(notes).trim().slice(0, 500) : `Resolved by ${user.email} (${resolution})`;
+      const cleanNotes = notes ? sanitizePlainText(notes, 500) : `Resolved by ${user.email} (${resolution})`;
       await client.query(
         'UPDATE shopit_disputes SET status = $1, resolution_notes = $2, updated_at = NOW() WHERE id = $3',
         [nextDisputeStatus, cleanNotes, id]
@@ -4106,7 +4168,8 @@ router.patch('/disputes/:id/resolve', requireModerator, async (req: Authenticate
 
     return res.status(txResult.code).json(txResult.body);
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Dispute Resolve Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to resolve dispute.' });
   }
 });
 
@@ -4116,7 +4179,7 @@ router.patch('/admin/wallets/:sellerId/freeze', requireModerator, async (req: Au
     const user = req.user!;
     const { sellerId } = req.params;
     const isFrozen = Boolean(req.body?.isFrozen);
-    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
+    const reason = req.body?.reason ? sanitizePlainText(req.body.reason, 300) : null;
 
     const sellerCheck = await dbQuery('SELECT id FROM shopit_sellers WHERE id = $1', [sellerId]);
     if (sellerCheck.rows.length === 0) {
@@ -4141,7 +4204,7 @@ router.patch('/admin/wallets/:sellerId/freeze', requireModerator, async (req: Au
 
     return res.json({ status: true, sellerId, isFrozen, message: isFrozen ? 'Wallet frozen in database.' : 'Wallet unfrozen in database.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to update wallet freeze state.' });
   }
 });
 
@@ -4165,7 +4228,7 @@ router.patch('/admin/chat/conversations/:id/lock', requireModerator, async (req:
     });
     return res.json({ status: true, conversationId: id, isChatLocked: locked });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to update conversation lock state.' });
   }
 });
 
@@ -4197,7 +4260,7 @@ router.get('/notifications', requireAuth, async (req: AuthenticatedRequest, res:
       })),
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load notifications.' });
   }
 });
 
@@ -4210,7 +4273,7 @@ router.post('/notifications/read-all', requireAuth, async (req: AuthenticatedReq
     );
     return res.json({ status: true, unreadCount: 0, message: 'All notifications marked as read.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to mark notifications as read.' });
   }
 });
 
@@ -4227,7 +4290,7 @@ router.patch('/notifications/:id/read', requireAuth, async (req: AuthenticatedRe
     }
     return res.json({ status: true, message: 'Notification marked as read.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to update notification.' });
   }
 });
 
@@ -4254,7 +4317,10 @@ router.get('/commissions', requireAuth, async (req: AuthenticatedRequest, res: R
       commissions: result.rows.map((row: any) => ({
         id: row.id,
         buyerId: row.buyer_id,
-        buyerName: row.buyer_name,
+        buyerName:
+          row.buyer_id === user.userId || user.role === 'admin'
+            ? row.buyer_name
+            : extractFirstName(row.buyer_name || 'Buyer'),
         sellerId: row.seller_id,
         sellerShopName: row.seller_shop_name,
         title: row.title,
@@ -4268,7 +4334,7 @@ router.get('/commissions', requireAuth, async (req: AuthenticatedRequest, res: R
       })),
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: 'Failed to load commissions.' });
   }
 });
 
@@ -4276,7 +4342,9 @@ router.post('/commissions', requireAuth, async (req: AuthenticatedRequest, res: 
   try {
     const user = req.user!;
     const { sellerId, title, description, budget } = req.body;
-    if (!sellerId || !title || !budget) {
+    const cleanTitle = sanitizePlainText(title, 200);
+    const cleanDescription = sanitizePlainText(description || '', 1500);
+    if (!sellerId || !cleanTitle || !budget) {
       return res.status(400).json({ status: false, message: 'sellerId, title, and budget are required.' });
     }
 
@@ -4302,21 +4370,22 @@ router.post('/commissions', requireAuth, async (req: AuthenticatedRequest, res: 
         id, buyer_id, buyer_name, seller_id, seller_shop_name,
         title, description, budget_kobo, status, created_at, updated_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', NOW(), NOW())`,
-      [commId, user.userId, user.name, sellerId, shopName, String(title).trim().slice(0, 200), String(description || '').slice(0, 1500), budgetKobo]
+      [commId, user.userId, user.name, sellerId, shopName, cleanTitle, cleanDescription, budgetKobo]
     );
 
     await logAuditEvent({
       action: 'COMMISSION_REQUESTED',
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: 'commission', id: commId },
-      details: { sellerId, shopName, title: String(title).trim().slice(0, 120), budgetNaira: koboToNaira(budgetKobo) },
+      details: { sellerId, shopName, title: cleanTitle.slice(0, 120), budgetNaira: koboToNaira(budgetKobo) },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
 
     return res.status(201).json({ status: true, commissionId: commId, message: 'Commission request submitted.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Commission Create Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to submit commission request.' });
   }
 });
 

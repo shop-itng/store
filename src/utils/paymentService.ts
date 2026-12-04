@@ -1,15 +1,11 @@
 import { LedgerEntry, PayoutAccount } from '../types';
-import { safeStorageGet } from './safeStorage';
+import { withCsrfHeaders } from './csrf';
 
 /**
  * Paystack Configuration for Shop It
  * Secrets are strictly handled on the server.
  * Public key is accessed via import.meta.env.VITE_PAYSTACK_PUBLIC_KEY or /api/payments/config.
  */
-function getAuthHeaders(): Record<string, string> {
-  const token = safeStorageGet('shopit_session_token');
-  return token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {};
-}
 
 export const PAYMENT_CONFIG = {
   publicKey: (import.meta as any).env?.VITE_PAYSTACK_PUBLIC_KEY || '',
@@ -66,10 +62,9 @@ export async function initializePaymentOnServer(payload: {
 }): Promise<PaymentInitResponse> {
   const response = await fetch('/api/payments/initialize', {
     method: 'POST',
-    headers: {
+    headers: withCsrfHeaders({
       'Content-Type': 'application/json',
-      ...getAuthHeaders(),
-    },
+    }),
     credentials: 'include',
     body: JSON.stringify(payload),
   });
@@ -95,7 +90,6 @@ export async function verifyPaymentOnServer(
   try {
     const query = transactionId ? `?transaction_id=${encodeURIComponent(String(transactionId))}` : '';
     const response = await fetch(`/api/payments/verify/${encodeURIComponent(reference)}${query}`, {
-      headers: getAuthHeaders(),
       credentials: 'include',
     });
     return await response.json();
@@ -143,7 +137,6 @@ export async function getPaymentServerConfig(): Promise<{
 export async function getPaymentServerEvents(): Promise<any[]> {
   try {
     const res = await fetch('/api/payments/events', {
-      headers: getAuthHeaders(),
       credentials: 'include',
     });
     const data = await res.json();
@@ -163,7 +156,6 @@ export async function fetchSupportedBanks(): Promise<{
 }> {
   try {
     const res = await fetch('/api/payments/banks', {
-      headers: getAuthHeaders(),
       credentials: 'include',
     });
     const data = await res.json();
@@ -196,10 +188,9 @@ export async function resolveBankAccount(
   try {
     const res = await fetch('/api/payments/resolve-account', {
       method: 'POST',
-      headers: {
+      headers: withCsrfHeaders({
         'Content-Type': 'application/json',
-        ...getAuthHeaders(),
-      },
+      }),
       credentials: 'include',
       body: JSON.stringify({ bankCode, accountNumber }),
     });

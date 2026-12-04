@@ -980,7 +980,7 @@ export const LockedChatView: React.FC = () => {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*,.pdf,.txt,application/pdf,text/plain"
+                    accept="image/*"
                     disabled={isThreadDisabled || isUploadingFile}
                     onChange={handleAttachmentPick}
                     className="hidden"
@@ -989,7 +989,7 @@ export const LockedChatView: React.FC = () => {
                     type="button"
                     disabled={isThreadDisabled || isUploadingFile}
                     onClick={() => fileInputRef.current?.click()}
-                    title="Attach image, PDF, or text file"
+                    title="Attach image"
                     className="w-10 h-10 rounded-full border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white disabled:opacity-50 shrink-0 flex items-center justify-center"
                   >
                     {isUploadingFile ? (

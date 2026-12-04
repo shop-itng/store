@@ -15,8 +15,9 @@ export function validateAppSecret(): void {
   const isSet = raw.length > 0;
   const hasNonHex = isSet && /[^0-9a-fA-F]/.test(raw);
   const isLengthValid = raw.length >= 64;
+  const hasLowEntropy = isLengthValid && new Set(raw.toLowerCase()).size < 4;
 
-  if (!isSet || !isLengthValid || hasNonHex) {
+  if (!isSet || !isLengthValid || hasNonHex || hasLowEntropy) {
     throw new Error(
       `[SECURITY FATAL] APP_SECRET invalid: length ${raw.length} (need 64), non-hex: ${hasNonHex ? 'yes' : 'no'}, set: ${isSet ? 'yes' : 'no'}. Refusing to boot.`
     );
@@ -25,6 +26,50 @@ export function validateAppSecret(): void {
   if (cachedMasterHex !== raw) {
     cachedMasterHex = raw;
     derivedKeyCache.clear();
+  }
+}
+
+/**
+ * Verifies all required server-side secrets are present at boot and stops startup if any are missing.
+ */
+export function validateRequiredServerSecrets(): void {
+  validateAppSecret();
+
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (!isProd) {
+    return;
+  }
+
+  const missing: string[] = [];
+  const hasDbUrl = Boolean(
+    (
+      process.env.DATABASE_URL ||
+      process.env.POSTGRES_URL ||
+      process.env.POSTGRES_PRISMA_URL ||
+      process.env.POSTGRES_URL_NON_POOLING ||
+      process.env.NEON_DATABASE_URL ||
+      process.env.DATABASE_URL_UNPOOLED ||
+      ''
+    ).trim()
+  );
+  const mustRequireExternalDb =
+    Boolean(process.env.VERCEL) ||
+    String(process.env.REQUIRE_DATABASE_URL || '').toLowerCase() === 'true';
+  if (mustRequireExternalDb && !hasDbUrl) {
+    missing.push('DATABASE_URL');
+  }
+
+  const paymentsOrPayoutsOn =
+    String(process.env.PAYMENTS_ENABLED || '').toLowerCase() === 'true' ||
+    String(process.env.PAYOUTS_ENABLED || '').toLowerCase() === 'true';
+  if (paymentsOrPayoutsOn && !(process.env.PAYSTACK_SECRET_KEY || '').trim()) {
+    missing.push('PAYSTACK_SECRET_KEY');
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `[SECURITY FATAL] Missing required production server secret(s): ${missing.join(', ')}. Refusing to boot.`
+    );
   }
 }
 

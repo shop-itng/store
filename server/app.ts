@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'crypto';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import paystackWebhookHandler from './webhooks/paystack.js';
 import { renderTransactionalEmail, type EmailTemplateKey } from '../shared/transactionalEmails.js';
 import { OPERATOR_INFO } from '../shared/trustAndLegalCopy.js';
@@ -26,6 +27,7 @@ import {
   withTransaction,
   hashPassword,
   verifyPassword,
+  needsPasswordRehash,
   pingPostgres,
   pingRedis,
   runMigration,
@@ -82,7 +84,7 @@ import {
   isPaymentsActive,
   isPayoutsActive,
 } from './lib/payments.js';
-import { validateAppSecret, deriveSubKey } from './lib/secrets.js';
+import { validateRequiredServerSecrets, deriveSubKey } from './lib/secrets.js';
 import { getKycProvider } from './lib/kycProvider.js';
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -93,6 +95,7 @@ import {
   generateUniqueProfileSlug,
   rejectUnknownFields,
   sanitizeNotificationPrefs,
+  sanitizePlainText,
   sanitizePrivacySettings,
 } from './lib/validation.js';
 import marketplaceRouter, { processEscrowAutoRelease } from './routes/marketplace.js';
@@ -105,8 +108,8 @@ import {
 } from './lib/fileStorage.js';
 import { MINIMUM_PLATFORM_AGE, isMinorAccount } from './config/minorSafety.js';
 
-// Fail-closed startup guard: refuse to boot unless APP_SECRET is valid (64+ hex chars)
-validateAppSecret();
+// Fail-closed startup guard: refuse to boot unless required server secrets are valid
+validateRequiredServerSecrets();
 
 export const sendAdminAlert = dispatchAdminAlert;
 
@@ -115,7 +118,7 @@ const IS_PROD = process.env.NODE_ENV === 'production' || Boolean(process.env.VER
 // Run database migrations ONLY in non-production environments.
 // In production / Vercel, migrations run at deploy time (`npm run migrate` during `npm run build`);
 // cold starts only verify read-only that the schema matches EXPECTED_SCHEMA_VERSION.
-if (!isProdRuntime()) {
+if (!isProdRuntime() || !getDatabaseUrl()) {
   runMigration().catch(err => {
     console.error('[PostgreSQL Startup Migration Error]:', err.message);
   });
@@ -132,7 +135,67 @@ if (!isProdRuntime()) {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(cookieParser());
+
+const CSRF_COOKIE_NAME = 'shopit_csrf';
+
+function isHttpsRequest(req: express.Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.secure || proto === 'https');
+}
+
+function getSessionCookieOptions(req: express.Request) {
+  const httpsReq = isHttpsRequest(req);
+  return {
+    httpOnly: true,
+    secure: IS_PROD || httpsReq,
+    sameSite: (!IS_PROD && httpsReq ? 'none' : 'lax') as 'none' | 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  };
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const opts = getSessionCookieOptions(req);
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: '/',
+  });
+}
+
+function getCsrfCookieOptions(req: express.Request) {
+  const httpsReq = isHttpsRequest(req);
+  return {
+    httpOnly: false,
+    secure: IS_PROD || httpsReq,
+    sameSite: (!IS_PROD && httpsReq ? 'none' : 'lax') as 'none' | 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  };
+}
+
+function issueCsrfCookie(req: express.Request, res: express.Response, forceRotate = false): string {
+  const existing = String(req.cookies?.[CSRF_COOKIE_NAME] || '');
+  if (!forceRotate && /^[a-f0-9]{64}$/i.test(existing)) {
+    return existing;
+  }
+  const nextToken = crypto.randomBytes(32).toString('hex');
+  res.cookie(CSRF_COOKIE_NAME, nextToken, getCsrfCookieOptions(req));
+  return nextToken;
+}
+
+function clearCsrfCookie(req: express.Request, res: express.Response): void {
+  const opts = getCsrfCookieOptions(req);
+  res.clearCookie(CSRF_COOKIE_NAME, {
+    httpOnly: false,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: '/',
+  });
+}
 
 const PRODUCTION_APP_URL = 'https://shopitng.vercel.app';
 const REDIRECT_APP_URL = 'https://shop-itng-pied.vercel.app';
@@ -152,21 +215,6 @@ function normalizeOriginUrl(raw: string): string {
   }
 }
 
-function getRequestHostOrigin(req?: express.Request): string {
-  if (!req) return '';
-  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-    .split(',')[0]
-    .trim()
-    .toLowerCase();
-  const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
-    .split(',')[0]
-    .trim()
-    .toLowerCase();
-  if (!hostHeader) return '';
-  const scheme = protoHeader === 'http' ? 'http' : 'https';
-  return normalizeOriginUrl(`${scheme}://${hostHeader}`);
-}
-
 function getAllowedOrigins(req?: express.Request): string[] {
   const extra = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
@@ -178,19 +226,24 @@ function getAllowedOrigins(req?: express.Request): string[] {
     .map(s => s.trim().toLowerCase())
     .filter(Boolean);
 
+  const vercelDeploymentOrigins = [
+    process.env.APP_PUBLIC_URL || '',
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
+  ]
+    .map(normalizeOriginUrl)
+    .filter(Boolean);
+
   const sameHostOrigins: string[] = [];
-  const requestHostOrigin = getRequestHostOrigin(req);
-  if (requestHostOrigin) {
-    // Same-origin browser requests to the active host must always be accepted.
-    sameHostOrigins.push(requestHostOrigin);
-  }
-  if (req && (!IS_PROD || ngAllowedHosts.length > 0)) {
+  if (req) {
     const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
     const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
     if (hostHeader) {
       const cleanHost = hostHeader.replace(/:\d+$/, '');
+      const isCloudRunRuntime = !process.env.VERCEL && Boolean(process.env.K_SERVICE);
       const isAllowedDynamicHost =
-        (!IS_PROD && (cleanHost === 'localhost' || cleanHost === '127.0.0.1')) ||
+        (!IS_PROD && (cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost.endsWith('.run.app'))) ||
+        (isCloudRunRuntime && cleanHost.endsWith('.run.app')) ||
         ngAllowedHosts.includes(cleanHost);
       if (isAllowedDynamicHost) {
         sameHostOrigins.push(normalizeOriginUrl(`${protoHeader === 'http' ? 'http' : 'https'}://${hostHeader}`));
@@ -202,6 +255,7 @@ function getAllowedOrigins(req?: express.Request): string[] {
     PRODUCTION_APP_URL,
     REDIRECT_APP_URL,
     APP_URL,
+    ...vercelDeploymentOrigins,
     ...sameHostOrigins,
     ...(IS_PROD ? [] : ['http://localhost:3000', 'http://127.0.0.1:3000']),
   ].map(normalizeOriginUrl);
@@ -229,17 +283,41 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-// Strict security headers middleware (zero 'unsafe-inline'/'unsafe-eval' in script-src)
+// Strict security headers via helmet (CSP, HSTS, noSniff, anti-framing, referrer policy)
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        frameSrc: ["'self'", 'https://checkout.paystack.com', 'https://*.paystack.co'],
+        connectSrc: [
+          "'self'",
+          'https://api.paystack.co',
+          'https://checkout.paystack.com',
+          'https://api.brevo.com',
+          'https://*.ingest.sentry.io',
+          'https://*.upstash.io',
+          'https://vitals.vercel-insights.com',
+        ],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https:'],
+        fontSrc: ["'self'", 'data:', 'https:'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: IS_PROD ? ["'none'"] : ["'self'", 'https://aistudio.google.com', 'https://*.google.com'],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    hsts: { maxAge: 31536000, includeSubDomains: true, preload: true },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    frameguard: IS_PROD ? { action: 'deny' } : false,
+    noSniff: true,
+    xssFilter: true,
+  })
+);
 app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
-  res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; frame-src 'self' https://checkout.paystack.com https://*.paystack.co; connect-src 'self' https://api.paystack.co https://checkout.paystack.com https://api.brevo.com https://*.ingest.sentry.io https://*.upstash.io https://vitals.vercel-insights.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https:; font-src 'self' data: https:;"
-  );
   next();
 });
 
@@ -253,7 +331,7 @@ app.use(
   })
 );
 
-// Strict CORS + CSRF Origin enforcement (never blocks Paystack server-to-server webhook POSTs)
+// Strict CORS + Double-Submit CSRF + Origin enforcement (exempts webhooks & public telemetry)
 app.use((req, res, next) => {
   const originHeader = req.headers.origin ? normalizeOriginUrl(String(req.headers.origin)) : '';
   const allowedOrigins = getAllowedOrigins(req);
@@ -275,7 +353,7 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-session-token, verif-hash'
+    'Content-Type, Authorization, x-session-token, x-csrf-token, verif-hash'
   );
 
   if (req.method === 'OPTIONS') {
@@ -285,12 +363,24 @@ app.use((req, res, next) => {
     return res.status(204).end();
   }
 
-  if (originHeader && !isOriginAllowed && !['GET', 'HEAD'].includes(req.method)) {
+  if (originHeader && !isOriginAllowed) {
     return res.status(403).json({ status: false, error: 'CORS_ORIGIN_FORBIDDEN', message: 'Origin not allowed.' });
   }
 
-  // Cookie-based state changes must originate from allowed/same origins (exempt explicit Bearer/session-token callers)
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    issueCsrfCookie(req, res, false);
+  }
+
+  const isCsrfExemptPath =
+    req.path === '/cron/daily' ||
+    req.path === '/cron/escrow' ||
+    req.path === '/api/cron/daily' ||
+    req.path === '/api/cron/escrow' ||
+    req.path === '/activity/track' ||
+    req.path === '/api/activity/track';
+
+  // Cookie-authenticated state changes must pass BOTH Origin check AND double-submit CSRF header validation
+  if (!isCsrfExemptPath && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     const hasCookieSession = Boolean(req.cookies?.[SESSION_COOKIE_NAME]);
     const hasExplicitTokenHeader = Boolean(req.headers.authorization || req.headers['x-session-token']);
     if (hasCookieSession && !hasExplicitTokenHeader) {
@@ -307,6 +397,16 @@ app.use((req, res, next) => {
         (!originHeader && !refererOrigin && secFetchSite === 'same-origin');
       if (!isTrustedSameOrigin) {
         return res.status(403).json({ status: false, error: 'CSRF_ORIGIN_FORBIDDEN', message: 'Invalid request origin.' });
+      }
+
+      const csrfCookie = String(req.cookies?.[CSRF_COOKIE_NAME] || '');
+      const csrfHeader = String(req.headers['x-csrf-token'] || '');
+      const csrfMatches =
+        csrfCookie.length >= 32 &&
+        csrfHeader.length === csrfCookie.length &&
+        crypto.timingSafeEqual(Buffer.from(csrfCookie), Buffer.from(csrfHeader));
+      if (!csrfMatches) {
+        return res.status(403).json({ status: false, error: 'CSRF_TOKEN_INVALID', message: 'Invalid or missing CSRF token.' });
       }
     }
   }
@@ -452,6 +552,16 @@ router.get('/platform/config', async (_req, res) => {
 
 router.post(['/auth/register', '/auth/signup'], async (req, res) => {
   try {
+    const clientIp = req.ip || 'unknown';
+    const signupLimit = await checkAndRecordRateLimit(`signup_ip:${clientIp}`, 15, 15 * 60 * 1000);
+    if (!signupLimit.allowed) {
+      return res.status(429).json({
+        status: false,
+        error: 'RATE_LIMITED',
+        message: 'Too many signup attempts. Please wait a few minutes and try again.',
+      });
+    }
+
     const {
       name,
       email,
@@ -473,8 +583,11 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
-    const cleanName = String(name).trim();
+    const cleanName = sanitizePlainText(name, 120);
     const cleanPassword = String(password).trim();
+    const cleanShopName = shopName ? sanitizePlainText(shopName, 120) : '';
+    const cleanBioInput = bio ? sanitizePlainText(bio, 200) : '';
+    const cleanGuardianName = guardianName ? sanitizePlainText(guardianName, 120) : '';
 
     if (cleanName.length < 2 || cleanName.length > 120) {
       return res.status(400).json({ status: false, message: 'Name must be between 2 and 120 characters.' });
@@ -483,14 +596,14 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
     if (nameContactCheck.blocked) {
       return res.status(400).json({ status: false, message: `Name: ${nameContactCheck.reason}` });
     }
-    if (shopName) {
-      const shopContactCheck = containsForbiddenContactInfo(String(shopName));
+    if (cleanShopName) {
+      const shopContactCheck = containsForbiddenContactInfo(cleanShopName);
       if (shopContactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Shop name: ${shopContactCheck.reason}` });
       }
     }
-    if (bio) {
-      const bioContactCheck = containsForbiddenContactInfo(String(bio));
+    if (cleanBioInput) {
+      const bioContactCheck = containsForbiddenContactInfo(cleanBioInput);
       if (bioContactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Bio: ${bioContactCheck.reason}` });
       }
@@ -533,11 +646,11 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
     const userId = `user_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const passwordHash = hashPassword(cleanPassword);
     const defaultDisplayName = extractFirstName(cleanName);
-    const resolvedState = location?.state ? String(location.state).trim() : (userRole === 'seller' ? 'Lagos' : '');
-    const resolvedCity = location?.city ? String(location.city).trim() : resolvedState;
-    const resolvedCampus = campus ? String(campus).trim() : '';
-    const resolvedArea = String(locationArea || location?.area || resolvedCampus || '').trim();
-    const resolvedBio = bio ? String(bio).trim().slice(0, 200) : '';
+    const resolvedState = location?.state ? sanitizePlainText(location.state, 100) : (userRole === 'seller' ? 'Lagos' : '');
+    const resolvedCity = location?.city ? sanitizePlainText(location.city, 100) : resolvedState;
+    const resolvedCampus = campus ? sanitizePlainText(campus, 120) : '';
+    const resolvedArea = sanitizePlainText(locationArea || location?.area || resolvedCampus || '', 120);
+    const resolvedBio = cleanBioInput;
     const isVerifiedEmail = true;
     const initialPrivacy = isMinorAccount({ age: parsedAge }) ? UNDER_18_PRIVACY_SETTINGS : DEFAULT_PRIVACY_SETTINGS;
 
@@ -583,18 +696,18 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
           isVerifiedEmail,
           parsedAge,
           parsedAge < 18 ? Boolean(hasGuardianConsent) : true,
-          guardianName ? String(guardianName).trim() : null,
+          cleanGuardianName || null,
         ]
       );
 
       let sellerProfile: any = null;
       if (userRole === 'seller') {
-        const cleanShop = (shopName || `${defaultDisplayName}'s Shop`).trim();
+        const cleanShop = cleanShopName || `${defaultDisplayName}'s Shop`;
         const sellerInsert = await client.query(
           `INSERT INTO shopit_sellers (
             id, user_id, shop_name, owner_name, email, bio, campus, location_state, location_city, location_area,
-            is_verified_seller, verification_status, under_18, guardian_consent, guardian_name, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 'not_started', $11, $12, $13, NOW(), NOW())
+            is_verified_seller, verification_status, verification_tier, under_18, guardian_consent, guardian_name, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 'not_started', 'none', $11, $12, $13, NOW(), NOW())
           RETURNING *`,
           [
             userId,
@@ -602,14 +715,14 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
             cleanShop,
             defaultDisplayName,
             cleanEmail,
-            bio ? String(bio).trim() : '',
+            cleanBioInput,
             resolvedCampus,
             resolvedState || 'Lagos',
             resolvedCity || resolvedState || 'Lagos',
             resolvedArea || 'Nigeria',
             parsedAge < 18,
             Boolean(hasGuardianConsent),
-            guardianName ? String(guardianName).trim() : null,
+            cleanGuardianName || null,
           ]
         );
         sellerProfile = sellerInsert.rows[0];
@@ -699,17 +812,12 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
       mustChangePassword: false,
     });
 
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
+    issueCsrfCookie(req, res, true);
 
-    const signupShopName = txResult.sellerProfile?.shop_name || (shopName ? String(shopName).trim() : undefined);
-    const signupCampus = txResult.sellerProfile?.campus || (campus ? String(campus).trim() : undefined);
-    const signupArea = txResult.sellerProfile?.location_area || location?.area || undefined;
+    const signupShopName = txResult.sellerProfile?.shop_name || (cleanShopName || undefined);
+    const signupCampus = txResult.sellerProfile?.campus || (resolvedCampus || undefined);
+    const signupArea = txResult.sellerProfile?.location_area || resolvedArea || undefined;
 
     await logAuditEvent({
       action: 'USER_REGISTERED',
@@ -722,7 +830,7 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
         age: parsedAge,
         isUnder18: parsedAge < 18,
         hasGuardianConsent: parsedAge < 18 ? Boolean(hasGuardianConsent) : true,
-        guardianName: guardianName ? String(guardianName).trim() : null,
+        guardianName: cleanGuardianName || null,
         shopName: signupShopName || null,
         campus: signupCampus || null,
         locationArea: signupArea || null,
@@ -739,7 +847,7 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
       `Name: <strong>${escapeHtml(cleanName)}</strong><br/>
        Email: <strong>${escapeHtml(cleanEmail)}</strong><br/>
        Role: <strong>${escapeHtml(userRole.toUpperCase())}</strong><br/>
-       Age: <strong>${parsedAge}</strong>${parsedAge < 18 && guardianName ? ` (Guardian: ${escapeHtml(guardianName)})` : ''}<br/>
+       Age: <strong>${parsedAge}</strong>${parsedAge < 18 && cleanGuardianName ? ` (Guardian: ${escapeHtml(cleanGuardianName)})` : ''}<br/>
        ${signupShopName ? `Shop: <strong>${escapeHtml(signupShopName)}</strong> (${escapeHtml(signupCampus || 'Campus')})<br/>` : ''}
        Registered At: <strong>${new Date().toISOString()}</strong>`
     ).catch(() => {});
@@ -755,7 +863,6 @@ router.post(['/auth/register', '/auth/signup'], async (req, res) => {
 
     return res.status(201).json({
       status: true,
-      sessionToken: token,
       user: {
         id: txResult.savedUser.id,
         email: txResult.savedUser.email,
@@ -894,7 +1001,23 @@ router.post('/auth/login', async (req, res) => {
     }
 
     await clearLoginFailures(cleanEmail);
-    await dbQuery('UPDATE shopit_users SET last_login_at = NOW(), last_seen_at = NOW(), updated_at = NOW() WHERE id = $1', [userRow.id]);
+    if (needsPasswordRehash(userRow.password_hash)) {
+      const upgradedHash = hashPassword(cleanPassword);
+      await dbQuery(
+        'UPDATE shopit_users SET password_hash = $1, last_login_at = NOW(), last_seen_at = NOW(), updated_at = NOW() WHERE id = $2',
+        [upgradedHash, userRow.id]
+      );
+      await logAuditEvent({
+        action: 'PASSWORD_HASH_UPGRADED',
+        actor: { id: userRow.id, email: userRow.email, role: userRow.role },
+        target: { type: 'user', id: userRow.id },
+        details: { algorithm: 'bcrypt' },
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+      });
+    } else {
+      await dbQuery('UPDATE shopit_users SET last_login_at = NOW(), last_seen_at = NOW(), updated_at = NOW() WHERE id = $1', [userRow.id]);
+    }
 
     const { token } = await createSession({
       userId: userRow.id,
@@ -908,13 +1031,8 @@ router.post('/auth/login', async (req, res) => {
       tokenVersion: Number(userRow.token_version || 1),
     });
 
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
+    issueCsrfCookie(req, res, true);
 
     await logAuditEvent({
       action: 'USER_LOGIN',
@@ -975,7 +1093,6 @@ router.post('/auth/login', async (req, res) => {
 
     return res.json({
       status: true,
-      sessionToken: token,
       user: sanitizedUser,
       mustChangePassword: Boolean(userRow.must_change_password),
       message: 'Login successful.',
@@ -1001,18 +1118,19 @@ router.post('/auth/logout', async (req: AuthenticatedRequest, res) => {
       });
     }
   }
-  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  clearSessionCookie(req, res);
+  clearCsrfCookie(req, res);
   return res.json({ status: true, message: 'Logged out successfully.' });
 });
 
 router.post('/auth/change-password', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    if (!newPassword || String(newPassword).trim().length < 8) {
-      return res.status(400).json({ status: false, message: 'New password must be at least 8 characters long.' });
+    const cleanNew = String(newPassword || '').trim();
+    if (cleanNew.length < 8 || cleanNew.length > 128) {
+      return res.status(400).json({ status: false, message: 'New password must be between 8 and 128 characters long.' });
     }
 
-    const cleanNew = String(newPassword).trim();
     const userId = req.user!.userId;
 
     const userRes = await dbQuery(
@@ -1036,38 +1154,28 @@ router.post('/auth/change-password', requireAuth, async (req: AuthenticatedReque
       [newHash, userId]
     );
 
-    // Revoke ALL existing sessions, then create a fresh valid session for this caller
+    // Log user out everywhere on password change (revoke all active sessions + clear auth cookies)
     await revokeUserSessions(userId);
-    const { token } = await createSession({
-      userId,
-      email: req.user!.email,
-      name: req.user!.name,
-      role: req.user!.role,
-      subRole: req.user!.subRole,
-      sellerId: req.user!.sellerId,
-      isVerifiedSeller: req.user!.isVerifiedSeller,
-      mustChangePassword: false,
-    });
-
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    clearSessionCookie(req, res);
+    clearCsrfCookie(req, res);
 
     await logAuditEvent({
       action: 'PASSWORD_CHANGED',
       actor: { id: req.user!.userId, email: req.user!.email, role: req.user!.role },
       target: { type: 'user', id: userId },
+      details: { loggedOutEverywhere: true },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
 
-    return res.json({ status: true, sessionToken: token, message: 'Password changed successfully.' });
+    return res.json({
+      status: true,
+      loggedOutEverywhere: true,
+      message: 'Password changed and all active sessions have been signed out. Please log in again.',
+    });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Change Password Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Unable to update password right now.' });
   }
 });
 
@@ -1091,8 +1199,8 @@ router.post('/auth/reset-password', async (req, res) => {
       return res.status(400).json({ status: false, message: 'Reset code must be a 6-digit number.' });
     }
 
-    if (cleanPassword.length < 8) {
-      return res.status(400).json({ status: false, message: 'New password must be at least 8 characters long.' });
+    if (cleanPassword.length < 8 || cleanPassword.length > 128) {
+      return res.status(400).json({ status: false, message: 'New password must be between 8 and 128 characters long.' });
     }
 
     // Atomic OTP verification with SELECT ... FOR UPDATE (prevents brute force / parallel retries)
@@ -1105,25 +1213,23 @@ router.post('/auth/reset-password', async (req, res) => {
       });
     }
 
-    let userId: string;
-    const userCheck = await dbQuery('SELECT id FROM shopit_users WHERE LOWER(email) = LOWER($1)', [cleanEmail]);
-    const newHash = hashPassword(cleanPassword);
+    const userCheck = await dbQuery('SELECT id FROM shopit_users WHERE LOWER(email) = LOWER($1) AND deleted_at IS NULL', [cleanEmail]);
     if (userCheck.rows.length === 0) {
-      const newId = `user_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const namePart = cleanEmail.split('@')[0];
-      const displayName = namePart.charAt(0).toUpperCase() + namePart.slice(1);
-      const profileSlug = displayName.toLowerCase().replace(/[^a-z0-9]/g, '') + Math.floor(Math.random() * 1000);
-      const insRes = await dbQuery(
-        `INSERT INTO shopit_users (id, email, name, display_name, profile_slug, password_hash, role, is_verified_email, age, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'buyer', true, 21, NOW(), NOW()) RETURNING id`,
-        [newId, cleanEmail, displayName, displayName, profileSlug, newHash]
-      );
-      userId = insRes.rows[0].id;
-    } else {
-      userId = userCheck.rows[0].id;
-      await dbQuery('UPDATE shopit_users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, userId]);
+      return res.status(400).json({
+        status: false,
+        message: 'Invalid or expired reset code.',
+      });
     }
+
+    const userId: string = userCheck.rows[0].id;
+    const newHash = hashPassword(cleanPassword);
+    await dbQuery('UPDATE shopit_users SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2', [
+      newHash,
+      userId,
+    ]);
     await revokeUserSessions(userId);
+    clearSessionCookie(req, res);
+    clearCsrfCookie(req, res);
 
     await logAuditEvent({
       action: 'PASSWORD_RESET_COMPLETED',
@@ -1284,13 +1390,8 @@ router.post('/auth/change-email/confirm', requireAuth, async (req: Authenticated
       isVerifiedSeller: req.user!.isVerifiedSeller,
     });
 
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
+    issueCsrfCookie(req, res, true);
 
     await logAuditEvent({
       action: 'EMAIL_CHANGED',
@@ -1304,10 +1405,10 @@ router.post('/auth/change-email/confirm', requireAuth, async (req: Authenticated
     return res.json({
       status: true,
       email: cleanNewEmail,
-      sessionToken: token,
       message: 'Your email address has been updated and older sessions signed out.',
     });
   } catch (err: any) {
+    console.error('[Change Email Confirm Error]:', err?.message || err);
     return res.status(500).json({ status: false, message: 'Failed to confirm email change.' });
   }
 });
@@ -1934,7 +2035,8 @@ router.delete('/admin/users/:id', requireAdmin, async (req: AuthenticatedRequest
     });
     return res.json({ status: true, message: 'User deleted from database.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Delete User Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to delete user.' });
   }
 });
 
@@ -1942,9 +2044,10 @@ router.post('/admin/users/:id/ban', requireModerator, async (req: AuthenticatedR
   try {
     const { id } = req.params;
     const { isBanned, banReason } = req.body;
+    const cleanBanReason = banReason ? sanitizePlainText(banReason, 300) : null;
     await dbQuery(
       'UPDATE shopit_users SET is_banned = $1, ban_reason = $2, updated_at = NOW() WHERE id = $3',
-      [Boolean(isBanned), banReason || null, id]
+      [Boolean(isBanned), cleanBanReason, id]
     );
     if (Boolean(isBanned)) {
       await revokeUserSessions(id);
@@ -1953,13 +2056,14 @@ router.post('/admin/users/:id/ban', requireModerator, async (req: AuthenticatedR
       action: isBanned ? 'ADMIN_USER_BANNED' : 'ADMIN_USER_UNBANNED',
       actor: { id: req.user!.userId, email: req.user!.email, role: req.user!.role },
       target: { type: 'user', id },
-      details: { banReason },
+      details: { banReason: cleanBanReason },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
     return res.json({ status: true, message: `User ban status updated to ${Boolean(isBanned)}.` });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Ban User Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update user ban status.' });
   }
 });
 
@@ -1967,10 +2071,11 @@ router.post('/admin/users/:id/reset-password', requireAdmin, async (req: Authent
   try {
     const { id } = req.params;
     const { newPassword } = req.body;
-    if (!newPassword || String(newPassword).trim().length < 8) {
-      return res.status(400).json({ status: false, message: 'New password must be at least 8 characters.' });
+    const cleanNew = String(newPassword || '').trim();
+    if (cleanNew.length < 8 || cleanNew.length > 128) {
+      return res.status(400).json({ status: false, message: 'New password must be between 8 and 128 characters.' });
     }
-    const hash = hashPassword(String(newPassword).trim());
+    const hash = hashPassword(cleanNew);
     await dbQuery('UPDATE shopit_users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [hash, id]);
     await revokeUserSessions(id);
     await logAuditEvent({
@@ -1982,7 +2087,8 @@ router.post('/admin/users/:id/reset-password', requireAdmin, async (req: Authent
     });
     return res.json({ status: true, message: 'User password updated and active sessions revoked.' });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Reset Password Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to reset user password.' });
   }
 });
 
@@ -1992,6 +2098,7 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
     const { isVerified, reason } = req.body;
     const status = isVerified ? 'verified' : 'rejected';
     const nextTier = isVerified ? 'verified' : 'none';
+    const cleanReason = reason ? sanitizePlainText(reason, 300) : null;
 
     await withTransaction(async client => {
       const updateRes = await client.query(
@@ -2003,7 +2110,7 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
              verified_at = CASE WHEN $1 = true THEN NOW() ELSE NULL END,
              updated_at = NOW()
          WHERE id = $5 OR user_id = $5 OR LOWER(email) = LOWER($5)`,
-        [Boolean(isVerified), status, nextTier, isVerified ? null : (reason ? String(reason).trim().slice(0, 300) : null), id]
+        [Boolean(isVerified), status, nextTier, isVerified ? null : cleanReason, id]
       );
 
       if (updateRes.rowCount === 0) {
@@ -2035,7 +2142,7 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
              selfie_url = '[Deleted after review decision]',
              updated_at = NOW()
          WHERE seller_id = $5 OR user_id = $5 OR id = $5`,
-        [status, nextTier, req.user!.email, isVerified ? null : (reason ? String(reason).trim().slice(0, 300) : null), id]
+        [status, nextTier, req.user!.email, isVerified ? null : cleanReason, id]
       );
 
       await client.query(
@@ -2050,7 +2157,7 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
       action: isVerified ? 'ADMIN_SELLER_VERIFIED' : 'ADMIN_SELLER_REJECTED',
       actor: { id: req.user!.userId, email: req.user!.email, role: req.user!.role },
       target: { type: 'seller', id },
-      details: { reason: reason || null, verificationTier: nextTier },
+      details: { reason: cleanReason, verificationTier: nextTier },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
@@ -2063,7 +2170,8 @@ router.post('/admin/sellers/:id/verify', requireModerator, async (req: Authentic
       message: `Seller verification updated to ${Boolean(isVerified)}.`,
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Seller Verify Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update seller verification.' });
   }
 });
 
@@ -2100,7 +2208,8 @@ router.get('/admin/payout-accounts/pending', requireAdmin, async (_req: Authenti
 
     return res.json({ status: true, pendingApprovals });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[admin/pending-guardian-approvals] Failed:', err);
+    return res.status(500).json({ status: false, message: 'Failed to load pending payout approvals.' });
   }
 });
 
@@ -2150,7 +2259,8 @@ router.post('/admin/wallets/:sellerId/payout-accounts/:accountId/approve', requi
       account: updated.find(a => a.id === accountId),
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[admin/payout-accounts/approve] Failed:', err);
+    return res.status(500).json({ status: false, message: 'Failed to approve guardian payout account.' });
   }
 });
 
@@ -2178,7 +2288,8 @@ router.patch('/admin/orders/:orderId/hold', requireAdmin, async (req: Authentica
 
     return res.json({ status: true, orderId, adminHold: Boolean(upd.rows[0].admin_hold) });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[admin/orders/hold] Failed:', err);
+    return res.status(500).json({ status: false, message: 'Failed to update order hold status.' });
   }
 });
 
@@ -2753,7 +2864,8 @@ router.get('/admin/export-data', requireAdmin, async (req: AuthenticatedRequest,
     res.setHeader('Content-Disposition', `attachment; filename="shopit-backup-${Date.now()}.json"`);
     return res.send(JSON.stringify(exportPayload, null, 2));
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Export Data Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to export platform data.' });
   }
 });
 
@@ -2831,7 +2943,8 @@ router.get('/payments/banks', requireAuth, async (_req: AuthenticatedRequest, re
 
     return res.json({ status: true, banks });
   } catch (err: any) {
-    return res.status(502).json({ status: false, message: `Bank list lookup failed: ${err.message}` });
+    console.error('[Paystack Banks Lookup Error]:', err?.message || err);
+    return res.status(502).json({ status: false, message: 'Unable to load Nigerian banks right now.' });
   }
 });
 
@@ -2885,7 +2998,8 @@ router.post('/payments/resolve-account', requireAuth, async (req: AuthenticatedR
       bankCode,
     });
   } catch (err: any) {
-    return res.status(502).json({ status: false, message: `Account verification error: ${err.message}` });
+    console.error('[Paystack Resolve Account Error]:', err?.message || err);
+    return res.status(502).json({ status: false, message: 'Bank account verification temporarily unavailable.' });
   }
 });
 
@@ -3109,7 +3223,9 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       };
     });
 
-    const callbackOrigin = (process.env.APP_PUBLIC_URL || req.get('origin') || 'https://shopitng.vercel.app').replace(/\/$/, '');
+    const rawReqOrigin = req.get('origin') ? normalizeOriginUrl(String(req.get('origin'))) : '';
+    const safeReqOrigin = rawReqOrigin && getAllowedOrigins(req).includes(rawReqOrigin) ? rawReqOrigin : '';
+    const callbackOrigin = (process.env.APP_PUBLIC_URL || safeReqOrigin || APP_URL).replace(/\/$/, '');
 
     // Call Paystack Initialize Transaction API without restricting channels
     // so Paystack shows every payment method enabled on the merchant account
@@ -3199,7 +3315,10 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
   } catch (err: any) {
     const code = err?.statusCode || 500;
     if (code >= 500) console.error('[Payment Init Error]:', err.message);
-    return res.status(code).json({ status: false, message: err.message || 'Internal server error initializing payment.' });
+    return res.status(code).json({
+      status: false,
+      message: code >= 500 ? 'Unable to initialize payment right now. Please try again.' : (err.message || 'Invalid checkout request.'),
+    });
   }
 });
 
@@ -3554,7 +3673,7 @@ router.post('/payments/refund', requirePaymentsEnabled, requireAdmin, async (req
     return res.json({ status: true, message: 'Refund processed atomically.', data: refundData.data });
   } catch (err: any) {
     console.error('[Refund Error]:', err.message);
-    return res.status(500).json({ status: false, message: `Refund processing failed: ${err.message}` });
+    return res.status(500).json({ status: false, message: 'Refund processing failed. Please try again.' });
   }
 });
 
@@ -3563,7 +3682,8 @@ router.get('/payments/payments', requirePaymentsEnabled, requireFinance, async (
     const payRes = await dbQuery('SELECT * FROM shopit_payments ORDER BY created_at DESC LIMIT 200');
     return res.json({ status: true, payments: payRes.rows });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[List Payments Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Unable to fetch payments.' });
   }
 });
 
@@ -3578,7 +3698,8 @@ router.get('/payments/events', requirePaymentsEnabled, requireAdmin, async (_req
     }));
     return res.json({ status: true, events, processedCount: events.length });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Payment Events Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Unable to fetch payment events.' });
   }
 });
 
@@ -3899,7 +4020,8 @@ router.post('/payments/transfer', requirePayoutsEnabled, requireAuth, async (req
         await client.query("UPDATE shopit_payouts SET status = 'failed', updated_at = NOW() WHERE id = $1", [transferCode]);
       });
 
-      return res.status(502).json({ status: false, message: `Payout failed and balance restored: ${gatewayErr.message}` });
+      console.error('[Paystack Payout Gateway Error]:', gatewayErr?.message || gatewayErr);
+      return res.status(502).json({ status: false, message: 'Payout could not be completed by payment provider. Your balance has been restored.' });
     }
 
     if (amountNum >= 50000) {
@@ -3931,7 +4053,10 @@ router.post('/payments/transfer', requirePayoutsEnabled, requireAuth, async (req
   } catch (err: any) {
     const code = err?.statusCode || 500;
     if (code >= 500) console.error('[Withdrawal Error]:', err.message);
-    return res.status(code).json({ status: false, message: err.message || 'Withdrawal failed.' });
+    return res.status(code).json({
+      status: false,
+      message: code >= 500 ? 'Withdrawal failed. Please try again later.' : (err.message || 'Withdrawal failed.'),
+    });
   }
 });
 
@@ -4030,6 +4155,9 @@ router.post('/auth/send-otp', async (req, res) => {
 
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanPurpose = String(purpose).trim();
+    if (!cleanEmail || cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ status: false, message: 'Please enter a valid email address.' });
+    }
 
     // Sensitive withdrawal / payout account OTPs require active session matching email
     if (cleanPurpose === 'withdrawal' || cleanPurpose === 'payout_account') {
@@ -4110,7 +4238,7 @@ router.post('/auth/send-otp', async (req, res) => {
       metadata?.name
     ).catch(() => false);
 
-    if (IS_PROD && !emailSent && cleanPurpose !== 'password_reset') {
+    if (IS_PROD && !emailSent) {
       await deleteOtpRecord(cleanEmail, cleanPurpose).catch(() => {});
       return res.status(503).json({
         status: false,
@@ -4131,13 +4259,13 @@ router.post('/auth/send-otp', async (req, res) => {
     return res.json({
       status: true,
       emailDelivered: Boolean(emailSent),
-      devCode: !emailSent ? code : undefined,
+      ...(!IS_PROD && !emailSent ? { devCode: code } : {}),
       message:
         cleanPurpose === 'password_reset'
-          ? (!emailSent ? `Verification code generated: ${code}` : 'If an account with this email exists, a 6-digit verification code has been sent.')
+          ? (!IS_PROD && !emailSent ? `Verification code generated: ${code}` : 'If an account with this email exists, a 6-digit verification code has been sent.')
           : emailSent
             ? 'A 6-digit verification code has been sent to your email.'
-            : `Verification code generated: ${code}`,
+            : (!IS_PROD ? `Verification code generated: ${code}` : 'A 6-digit verification code has been sent to your email.'),
     });
   } catch (err: any) {
     console.error('[Server Error in /api/auth/send-otp]', err.message);
@@ -4316,17 +4444,17 @@ router.post('/reports', optionalAuth, async (req: AuthenticatedRequest, res) => 
     const newReport: ReportRecord = {
       id: reportId,
       targetType: targetType as any,
-      targetId: String(targetId).slice(0, 120),
-      targetTitle: String(targetTitle || 'Marketplace Item / User').slice(0, 200),
+      targetId: sanitizePlainText(targetId, 120),
+      targetTitle: sanitizePlainText(targetTitle || 'Marketplace Item / User', 200),
       reporterId: req.user?.userId || undefined,
-      reporterEmail: resolvedEmail ? String(resolvedEmail).slice(0, 200) : undefined,
-      reason: String(reason).slice(0, 200),
-      details: finalDetails.slice(0, 2000),
+      reporterEmail: resolvedEmail ? sanitizePlainText(resolvedEmail, 200) : undefined,
+      reason: sanitizePlainText(reason, 200),
+      details: sanitizePlainText(finalDetails, 2000),
       status: 'new',
       actionLogs: [
         {
           action: 'Report Submitted',
-          note: `Flagged for: ${String(reason).slice(0, 150)}`,
+          note: `Flagged for: ${sanitizePlainText(reason, 150)}`,
           timestamp: new Date().toISOString(),
         },
       ],
@@ -4369,6 +4497,7 @@ router.post('/reports', optionalAuth, async (req: AuthenticatedRequest, res) => 
       message: 'Thank you. Your report has been saved for moderation review. Your identity is kept strictly confidential.',
     });
   } catch (err: any) {
+    console.error('[Report Submit Error]:', err?.message || err);
     return res.status(500).json({ status: false, message: 'Internal server error filing report.' });
   }
 });
@@ -4378,7 +4507,8 @@ router.get('/reports', requireModerator, async (_req: AuthenticatedRequest, res)
     const reports = await getAllReportRecords();
     return res.json({ status: true, reports });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[List Reports Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load reports.' });
   }
 });
 
@@ -4386,21 +4516,23 @@ router.patch('/reports/:id', requireModerator, async (req: AuthenticatedRequest,
   try {
     const { id } = req.params;
     const { status, actionNote } = req.body;
+    const cleanNote = actionNote ? sanitizePlainText(actionNote, 400) : undefined;
     if (!['new', 'open', 'reviewing', 'resolved', 'dismissed'].includes(status)) {
       return res.status(400).json({ status: false, message: 'Invalid status. Must be new, reviewing, resolved, or dismissed.' });
     }
-    await updateReportStatus(id, status as any, actionNote);
+    await updateReportStatus(id, status as any, cleanNote);
     await logAuditEvent({
       action: 'REPORT_STATUS_UPDATED',
       actor: { id: req.user!.userId, email: req.user!.email, role: req.user!.role },
       target: { type: 'report', id },
-      details: { status, actionNote },
+      details: { status, actionNote: cleanNote },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
     return res.json({ status: true, message: `Report status updated to ${status}.` });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Update Report Status Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update report status.' });
   }
 });
 
@@ -4409,7 +4541,7 @@ router.post('/admin/reports/:id/action', requireModerator, async (req: Authentic
     const adminUser = req.user!;
     const { id } = req.params;
     const action = String(req.body?.action || '').trim();
-    const note = String(req.body?.note || '').trim().slice(0, 400);
+    const note = sanitizePlainText(req.body?.note || '', 400);
 
     if (!['warn', 'suspend_seller', 'unsuspend_seller', 'remove_product', 'dismiss'].includes(action)) {
       return res.status(400).json({ status: false, message: 'Invalid moderation action.' });
@@ -4559,7 +4691,8 @@ router.post('/admin/reports/:id/action', requireModerator, async (req: Authentic
 
     return res.json({ status: true, action, message: `Moderation action '${action}' applied.` });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Admin Report Action Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to apply moderation action.' });
   }
 });
 
@@ -4643,7 +4776,8 @@ router.post(
 
       return res.json({ status: true, requestId: reqId, message: 'Verification submitted for review.' });
     } catch (err: any) {
-      return res.status(500).json({ status: false, message: err.message });
+      console.error('[Legacy Verification Submit Error]:', err?.message || err);
+      return res.status(500).json({ status: false, message: 'Failed to submit verification.' });
     }
   }
 );
@@ -4965,7 +5099,8 @@ router.get('/verification/admin/queue', requireModerator, async (_req: Authentic
       auditLogs: auditRes.rows,
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Verification Admin Queue Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load verification queue.' });
   }
 });
 
@@ -5103,7 +5238,8 @@ router.post('/verification/admin/review', requireModerator, async (req: Authenti
       message: `Seller verification status updated to '${action}'. Uploaded ID/selfie images have been deleted immediately.`,
     });
   } catch (err: any) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error('[Verification Admin Review Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update verification status.' });
   }
 });
 
@@ -5179,7 +5315,8 @@ router.post(
 
       return res.json({ status: true, message: 'Identification documents permanently purged.' });
     } catch (err: any) {
-      return res.status(500).json({ status: false, message: err.message });
+      console.error('[NDPA Purge Error]:', err?.message || err);
+      return res.status(500).json({ status: false, message: 'Failed to purge identification documents.' });
     }
   }
 );

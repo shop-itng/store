@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { withCsrfHeaders } from '../utils/csrf';
 import { KeyRound, CheckCircle2, AlertCircle, Eye, EyeOff, ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react';
 
 export const ResetPasswordPage: React.FC = () => {
@@ -50,7 +51,8 @@ export const ResetPasswordPage: React.FC = () => {
     try {
       const res = await fetch('/api/auth/send-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
         body: JSON.stringify({
           email: cleanEmail,
           purpose: 'password_reset',
@@ -106,7 +108,8 @@ export const ResetPasswordPage: React.FC = () => {
     try {
       const resp = await fetch('/api/auth/reset-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
         body: JSON.stringify({
           email: cleanEmail,
           code: cleanCode,

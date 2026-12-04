@@ -63,15 +63,11 @@ import {
   getDeviceId,
 } from '../utils/emailOtpManager';
 import { sendTransactionalEmail } from '../utils/transactionalEmails';
-import { safeStorageGet, safeStorageSet, safeStorageRemove } from '../utils/safeStorage';
+import { safeStorageGet, safeStorageSet } from '../utils/safeStorage';
+import { withCsrfHeaders } from '../utils/csrf';
 
-const getAuthHeaders = (extra?: Record<string, string>): Record<string, string> => {
-  const token = safeStorageGet('shopit_session_token');
-  return {
-    ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-    ...(extra || {}),
-  };
-};
+const getAuthHeaders = (extra?: Record<string, string>): Record<string, string> =>
+  withCsrfHeaders(extra || {});
 
 interface NotificationItem {
   id: string;
@@ -785,7 +781,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             safeStorageSet('shopit_saved_addresses_v1', JSON.stringify(data.user.savedAddresses));
           }
         } else {
-          safeStorageRemove('shopit_session_token');
           setCurrentUser(null);
         }
       })
@@ -1273,10 +1268,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const login = (userData: Partial<User> & { sessionToken?: string }) => {
-    if (userData.sessionToken) {
-      safeStorageSet('shopit_session_token', userData.sessionToken);
-    }
+  const login = (userData: Partial<User>) => {
     const newUser: User = {
       id: userData.id || `user_${Date.now()}`,
       name: userData.name || 'Member',
@@ -1337,7 +1329,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveConversationId(null);
     setPendingChatTarget(null);
     setEditingProduct(null);
-    safeStorageRemove('shopit_session_token');
     setActiveView('catalog');
     notify('Logged out successfully', 'info');
   };
@@ -1435,7 +1426,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const savedUser = regData.user;
-        login({ ...savedUser, sessionToken: regData.sessionToken });
+        login(savedUser);
         closeAuthModal();
         notify('Account created and registered successfully in database!', 'success');
         return { success: true };
@@ -1559,10 +1550,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const msg = regData.message || 'Database error saving seller shop.';
         notify(msg, 'error');
         return { success: false, error: msg };
-      }
-
-      if (regData.sessionToken) {
-        safeStorageSet('shopit_session_token', regData.sessionToken);
       }
 
       const serverUser = regData.user;
@@ -1895,7 +1882,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       if (res.status === 401) {
         setCurrentUser(null);
-        safeStorageRemove('shopit_session_token');
         return;
       }
       if (!res.ok) return;
@@ -4568,9 +4554,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(data.message || 'Failed to verify email change code.', 'error');
         return { status: false, message: data.message };
       }
-      if (data.sessionToken) {
-        safeStorageSet('shopit_session_token', data.sessionToken);
-      }
       if (data.email) {
         setCurrentUser(prev => (prev ? { ...prev, email: data.email } : prev));
       }
@@ -4623,7 +4606,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(data.message || 'Could not delete account.', 'error');
         return { status: false, message: data.message };
       }
-      safeStorageRemove('shopit_session_token');
       setCurrentUser(null);
       setOrders([]);
       setIsOrdersLoading(false);

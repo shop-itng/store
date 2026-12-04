@@ -116,9 +116,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
       return;
     }
     const targetSlug = product.sellerProfileSlug || seller?.profileSlug || product.sellerId;
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
     fetch(`/api/profiles/${encodeURIComponent(targetSlug)}`, {
-      headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
       credentials: 'include',
     })
       .then(r => r.json())

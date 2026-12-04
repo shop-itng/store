@@ -182,6 +182,22 @@ async function optimizeImageBuffer(
   }
 }
 
+export function buildSafeServerFilename(fileId: string, mimeType: string): string {
+  const safeId = String(fileId || 'file').replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanMime = String(mimeType || '').toLowerCase();
+  const ext =
+    cleanMime === 'image/jpeg'
+      ? 'jpg'
+      : cleanMime === 'image/png'
+        ? 'png'
+        : cleanMime === 'image/webp'
+          ? 'webp'
+          : cleanMime === 'image/gif'
+            ? 'gif'
+            : 'bin';
+  return `${safeId}.${ext}`;
+}
+
 export async function processAndValidateUpload(params: {
   dataUrl: unknown;
   fileName: unknown;
@@ -193,14 +209,19 @@ export async function processAndValidateUpload(params: {
       sizeBytes: number;
       base64Data: string;
       cleanName: string;
-      kind: 'image' | 'document';
+      kind: 'image';
       sha256: string;
     }
   | { valid: false; message: string; statusCode?: 400 | 413 }
 > {
-  const { dataUrl, fileName, purpose } = params;
+  const { dataUrl, fileName } = params;
   if (typeof dataUrl !== 'string' || !dataUrl.trim()) {
     return { valid: false, message: 'File data URL is required.' };
+  }
+
+  const trimmedUrl = dataUrl.trim();
+  if (trimmedUrl.length > 6_000_000) {
+    return { valid: false, statusCode: 413, message: 'File rejected: maximum raw upload size is 4 MB.' };
   }
 
   const rawName = String(fileName || 'upload').trim();
@@ -211,12 +232,12 @@ export async function processAndValidateUpload(params: {
       .slice(0, 120) || 'upload';
 
   const match = /^data:([a-z0-9+.-]+\/[a-z0-9+.-]+)(?:;[a-z0-9=_-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(
-    dataUrl.trim()
+    trimmedUrl
   );
   if (!match) {
     return {
       valid: false,
-      message: 'Invalid file format. Please upload a JPG, PNG, WebP, GIF, PDF, or TXT file.',
+      message: 'Invalid image format. Only JPG, PNG, WebP, or GIF image files are allowed.',
     };
   }
 
@@ -232,6 +253,19 @@ export async function processAndValidateUpload(params: {
     return { valid: false, message: 'SVG, HTML, and script files are blocked for security.' };
   }
 
+  const isImageMime =
+    mimeType === 'image/jpeg' ||
+    mimeType === 'image/png' ||
+    mimeType === 'image/webp' ||
+    mimeType === 'image/gif';
+
+  if (!isImageMime) {
+    return {
+      valid: false,
+      message: 'Only JPG, PNG, WebP, or GIF image files are allowed.',
+    };
+  }
+
   const base64Body = match[2].replace(/\s+/g, '');
   const rawBuf = Buffer.from(base64Body, 'base64');
 
@@ -240,76 +274,26 @@ export async function processAndValidateUpload(params: {
     return { valid: false, statusCode: 413, message: 'File rejected: maximum raw upload size is 4 MB.' };
   }
 
-  const isImageMime =
-    mimeType === 'image/jpeg' ||
-    mimeType === 'image/png' ||
-    mimeType === 'image/webp' ||
-    mimeType === 'image/gif';
-
-  if (isImageMime) {
-    const magic = verifyMagicBytesForImage(mimeType, rawBuf);
-    if (!magic.ok) {
-      return { valid: false, message: magic.message };
-    }
-
-    const optimized = await optimizeImageBuffer(mimeType, magic.buf);
-    if (!optimized.ok) {
-      return { valid: false, message: optimized.message };
-    }
-
-    const finalBuf = optimized.buf;
-    const sha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
-    return {
-      valid: true,
-      mimeType: optimized.mimeType,
-      sizeBytes: finalBuf.length,
-      base64Data: finalBuf.toString('base64'),
-      cleanName,
-      kind: 'image',
-      sha256,
-    };
+  const magic = verifyMagicBytesForImage(mimeType, rawBuf);
+  if (!magic.ok) {
+    return { valid: false, message: magic.message };
   }
 
-  if (purpose === 'chat' && (mimeType === 'application/pdf' || mimeType === 'text/plain')) {
-    if (mimeType === 'application/pdf') {
-      if (rawBuf.length > MAX_PDF_UPLOAD_BYTES) {
-        return { valid: false, statusCode: 413, message: 'PDF files must be 2 MB or smaller.' };
-      }
-      const hasPdfSig = rawBuf.length >= 5 && rawBuf.subarray(0, 5).toString('ascii') === '%PDF-';
-      if (!hasPdfSig) {
-        return { valid: false, message: 'File content does not match a valid PDF document.' };
-      }
-    } else {
-      if (rawBuf.length > MAX_TXT_UPLOAD_BYTES) {
-        return { valid: false, statusCode: 413, message: 'Text attachments must be 512 KB or smaller.' };
-      }
-      if (rawBuf.includes(0)) {
-        return { valid: false, message: 'Binary data is not allowed inside a plain-text file.' };
-      }
-      const txt = rawBuf.toString('utf8');
-      if (/<script|<iframe|javascript:/i.test(txt)) {
-        return { valid: false, message: 'Text attachment contains disallowed script/HTML markup.' };
-      }
-    }
-
-    const sha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
-    return {
-      valid: true,
-      mimeType,
-      sizeBytes: rawBuf.length,
-      base64Data: rawBuf.toString('base64'),
-      cleanName,
-      kind: 'document',
-      sha256,
-    };
+  const optimized = await optimizeImageBuffer(mimeType, magic.buf);
+  if (!optimized.ok) {
+    return { valid: false, message: optimized.message };
   }
 
+  const finalBuf = optimized.buf;
+  const sha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
   return {
-    valid: false,
-    message:
-      purpose === 'chat'
-        ? 'Only JPG, PNG, WebP, GIF, PDF, or TXT files are allowed in chat.'
-        : 'Only JPG, PNG, WebP, or GIF image files are allowed for this upload.',
+    valid: true,
+    mimeType: optimized.mimeType,
+    sizeBytes: finalBuf.length,
+    base64Data: finalBuf.toString('base64'),
+    cleanName,
+    kind: 'image',
+    sha256,
   };
 }
 

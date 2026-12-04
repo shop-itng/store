@@ -2,7 +2,7 @@
  * Browser wrapper for Shop It Transactional Emails.
  * Re-exports pure template helpers from shared/transactionalEmails.ts.
  */
-import { safeStorageGet } from './safeStorage';
+import { withCsrfHeaders } from './csrf';
 import {
   renderTransactionalEmail,
   EMAIL_SIGNATURE_TEXT,
@@ -37,16 +37,13 @@ export async function sendTransactionalEmail(
     ...data,
     appUrl: data.appUrl || origin || 'https://shopitng.vercel.app',
   });
-  const token = safeStorageGet('shopit_session_token');
-
   try {
     if (typeof fetch !== 'undefined') {
       const res = await fetch('/api/email/send', {
         method: 'POST',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-        },
+        }),
         credentials: 'include',
         body: JSON.stringify({
           to: cleanEmail,

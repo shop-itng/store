@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { withCsrfHeaders } from '../utils/csrf';
 import {
   ShieldCheck,
   Camera,
@@ -68,9 +69,7 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
   // Sync initial verification status
   useEffect(() => {
     if (currentSeller?.id) {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       fetch(`/api/verification/status/${encodeURIComponent(currentSeller.id)}`, {
-        headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
         credentials: 'include',
       })
         .then(res => res.json())
@@ -269,13 +268,11 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
     setIsSubmitting(true);
 
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       const response = await fetch('/api/verification/submit', {
         method: 'POST',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-        },
+        }),
         credentials: 'include',
         body: JSON.stringify({
           sellerId: currentSeller.id,

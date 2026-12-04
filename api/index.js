@@ -195,6 +195,7 @@ __export(validation_exports, {
   rejectUnknownFields: () => rejectUnknownFields,
   sanitizeDeliveryOptions: () => sanitizeDeliveryOptions,
   sanitizeNotificationPrefs: () => sanitizeNotificationPrefs,
+  sanitizePlainText: () => sanitizePlainText,
   sanitizePrivacySettings: () => sanitizePrivacySettings,
   slugifyDisplayName: () => slugifyDisplayName,
   stripJpegMetadata: () => stripJpegMetadata,
@@ -216,9 +217,13 @@ function rejectUnknownFields(body, allowedKeys) {
   }
   return { ok: true, obj };
 }
+function sanitizePlainText(raw, maxLen = 1e3) {
+  if (raw === null || raw === void 0) return "";
+  return String(raw).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, "").replace(/(?:javascript|vbscript)\s*:/gi, "").replace(/data\s*:\s*text\/html/gi, "").trim().slice(0, maxLen);
+}
 function containsForbiddenContactInfo(text) {
   if (!text) return { blocked: false };
-  const normalized = text.replace(/\u200B/g, "");
+  const normalized = text.replace(/[\u200B-\u200D\uFEFF]/g, "");
   if (EMAIL_REGEX.test(normalized)) {
     return { blocked: true, reason: "Email addresses are not allowed in public text fields." };
   }
@@ -284,7 +289,7 @@ function sanitizeDeliveryOptions(input) {
   const rawSpots = Array.isArray(src.pickupSpots) ? src.pickupSpots : [];
   const pickupSpots = [];
   for (const item of rawSpots.slice(0, 5)) {
-    const spot = String(item || "").trim().replace(/\s+/g, " ").slice(0, 80);
+    const spot = sanitizePlainText(item, 80).replace(/\s+/g, " ");
     if (!spot) continue;
     const contact = containsForbiddenContactInfo(spot);
     if (contact.blocked) {
@@ -402,74 +407,52 @@ function validateAndSanitizeImageInput(rawUrl, allowEmpty = true) {
   };
 }
 function validateAndSanitizeUploadFile(params) {
-  const { dataUrl, fileName, purpose } = params;
+  const { dataUrl, fileName } = params;
   if (typeof dataUrl !== "string" || !dataUrl.trim()) {
     return { valid: false, message: "File data URL is required." };
   }
+  const trimmedUrl = dataUrl.trim();
+  if (trimmedUrl.length > 6e6) {
+    return { valid: false, message: "File size exceeds the 4 MB upload limit." };
+  }
   const rawName = String(fileName || "upload").trim();
   const cleanName = rawName.replace(/[\r\n\0/\\]+/g, "_").replace(/[^a-zA-Z0-9._ -]/g, "_").slice(0, 120) || "upload";
-  const match = /^data:([a-z0-9+.-]+\/[a-z0-9+.-]+)(?:;[a-z0-9=_-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  const match = /^data:([a-z0-9+.-]+\/[a-z0-9+.-]+)(?:;[a-z0-9=_-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmedUrl);
   if (!match) {
-    return { valid: false, message: "Invalid file format. Please upload a JPG, PNG, WebP, GIF, PDF, or TXT file." };
+    return { valid: false, message: "Invalid image format. Only JPG, PNG, WebP, or GIF image files are allowed." };
   }
   let mimeType = match[1].toLowerCase();
   if (mimeType === "image/jpg") mimeType = "image/jpeg";
   if (mimeType.includes("svg") || mimeType.includes("html") || mimeType.includes("javascript") || mimeType.includes("xml")) {
     return { valid: false, message: "SVG, HTML, and script files are blocked for security." };
   }
+  const isImageMime = mimeType === "image/jpeg" || mimeType === "image/png" || mimeType === "image/webp" || mimeType === "image/gif";
+  if (!isImageMime) {
+    return {
+      valid: false,
+      message: "Only JPG, PNG, WebP, or GIF image files are allowed."
+    };
+  }
   const base64Body = match[2].replace(/\s+/g, "");
   const buf = Buffer.from(base64Body, "base64");
   const MAX_BYTES = 4 * 1024 * 1024;
   if (buf.length === 0 || buf.length > MAX_BYTES) {
-    return { valid: false, message: "File size must be between 1 byte and 4 MB." };
+    return { valid: false, message: "Image size must be between 1 byte and 4 MB." };
   }
-  const isImageMime = mimeType === "image/jpeg" || mimeType === "image/png" || mimeType === "image/webp" || mimeType === "image/gif";
-  if (isImageMime) {
-    const verified = verifyMagicBytesForImage(mimeType, buf);
-    if (!verified.ok) {
-      return { valid: false, message: verified.message };
-    }
-    const finalBuf = verified.buf;
-    const sha256 = crypto.createHash("sha256").update(finalBuf).digest("hex");
-    return {
-      valid: true,
-      mimeType,
-      sizeBytes: finalBuf.length,
-      base64Data: finalBuf.toString("base64"),
-      cleanName,
-      kind: "image",
-      sha256
-    };
+  const verified = verifyMagicBytesForImage(mimeType, buf);
+  if (!verified.ok) {
+    return { valid: false, message: verified.message };
   }
-  if (purpose === "chat" && (mimeType === "application/pdf" || mimeType === "text/plain")) {
-    if (mimeType === "application/pdf") {
-      const hasPdfSig = buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
-      if (!hasPdfSig) {
-        return { valid: false, message: "File content does not match a valid PDF document." };
-      }
-    } else {
-      if (buf.includes(0)) {
-        return { valid: false, message: "Binary data is not allowed inside a plain-text file." };
-      }
-      const txt = buf.toString("utf8");
-      if (/<script|<iframe|javascript:/i.test(txt)) {
-        return { valid: false, message: "Text attachment contains disallowed script/HTML markup." };
-      }
-    }
-    const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
-    return {
-      valid: true,
-      mimeType,
-      sizeBytes: buf.length,
-      base64Data: buf.toString("base64"),
-      cleanName,
-      kind: "document",
-      sha256
-    };
-  }
+  const finalBuf = verified.buf;
+  const sha256 = crypto.createHash("sha256").update(finalBuf).digest("hex");
   return {
-    valid: false,
-    message: purpose === "chat" ? "Only JPG, PNG, WebP, GIF, PDF, or TXT files are allowed in chat." : "Only JPG, PNG, WebP, or GIF image files are allowed for this upload."
+    valid: true,
+    mimeType,
+    sizeBytes: finalBuf.length,
+    base64Data: finalBuf.toString("base64"),
+    cleanName,
+    kind: "image",
+    sha256
   };
 }
 function sanitizeNotificationPrefs(input, current = DEFAULT_NOTIFICATION_PREFS) {
@@ -527,6 +510,7 @@ var init_validation = __esm({
       ...MINOR_SAFETY_RULES.lockedPrivacySettings
     };
     __name(rejectUnknownFields, "rejectUnknownFields");
+    __name(sanitizePlainText, "sanitizePlainText");
     PHONE_REGEX = /(\+?234|0)[789][01]\d{8}|(?:\d[\s.-]*){7,}/;
     EMAIL_REGEX = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
     URL_REGEX = /(https?:\/\/|www\.|[a-z0-9-]+\.(com|ng|net|org|io|me|ly|co|app|dev|xyz|link)(\/|$|\s))/i;
@@ -558,6 +542,7 @@ var init_validation = __esm({
 import express4 from "express";
 import crypto12 from "crypto";
 import cookieParser from "cookie-parser";
+import helmet from "helmet";
 
 // server/webhooks/paystack.ts
 import crypto6 from "crypto";
@@ -569,10 +554,11 @@ import crypto4 from "crypto";
 import dotenv from "dotenv";
 import pg from "pg";
 import crypto2 from "crypto";
+import bcrypt from "bcryptjs";
 if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
   dotenv.config({ override: false });
 }
-var EXPECTED_SCHEMA_VERSION = "20261121_01";
+var EXPECTED_SCHEMA_VERSION = "20261202_01";
 var activePool = null;
 var isPgMem = false;
 var migrationCompleted = false;
@@ -583,15 +569,21 @@ function isProdRuntime() {
   return (process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL)) && !isMigrationRunner;
 }
 __name(isProdRuntime, "isProdRuntime");
+var BCRYPT_ROUNDS = 12;
 function hashPassword(password) {
-  const salt = crypto2.randomBytes(32).toString("hex");
-  const hash = crypto2.pbkdf2Sync(password, salt, 6e5, 32, "sha256").toString("hex");
-  return `pbkdf2_sha256$600000$${salt}$${hash}`;
+  return bcrypt.hashSync(password, BCRYPT_ROUNDS);
 }
 __name(hashPassword, "hashPassword");
+function needsPasswordRehash(storedHash) {
+  return typeof storedHash !== "string" || !storedHash.startsWith("$2");
+}
+__name(needsPasswordRehash, "needsPasswordRehash");
 function verifyPassword(password, storedHash) {
   try {
     if (!storedHash || typeof storedHash !== "string") return false;
+    if (storedHash.startsWith("$2a$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2y$")) {
+      return bcrypt.compareSync(password, storedHash);
+    }
     if (storedHash.startsWith("pbkdf2_sha256$")) {
       const parts = storedHash.split("$");
       if (parts.length !== 4) return false;
@@ -648,7 +640,8 @@ var CORE_SCHEMA_TABLES = [
   "shopit_blocks",
   "shopit_files",
   "shopit_mutes",
-  "shopit_profile_slug_history"
+  "shopit_profile_slug_history",
+  "shopit_reviews"
 ];
 function getDatabaseUrlSource() {
   const candidates = [
@@ -691,6 +684,8 @@ function buildPgPoolConfig(dbUrl) {
   let ssl;
   if (sslMode === "disable" || isLocalHost && !sslMode) {
     ssl = false;
+  } else if (isProdRuntime() && !isLocalHost) {
+    ssl = { rejectUnauthorized: true };
   } else if (sslMode === "no-verify" || sslMode === "allow" || sslMode === "prefer" || isLocalHost && sslMode === "require") {
     ssl = { rejectUnauthorized: false };
   } else {
@@ -732,8 +727,12 @@ async function getPool() {
       throw err;
     }
   }
-  if (isProduction) {
+  const mustRequireExternalDb = Boolean(process.env.VERCEL) || String(process.env.REQUIRE_DATABASE_URL || "").toLowerCase() === "true";
+  if (mustRequireExternalDb) {
     throw new Error("CRITICAL: DATABASE_URL is not configured in production environment.");
+  }
+  if (isProduction) {
+    console.warn("[Database WARNING] No DATABASE_URL configured; falling back to in-memory pg-mem for single-container runtime.");
   }
   try {
     const { newDb } = await import("pg-mem");
@@ -762,7 +761,7 @@ async function getPool() {
 }
 __name(getPool, "getPool");
 async function ensureSchemaReady() {
-  if (isProdRuntime()) {
+  if (isProdRuntime() && Boolean(getDatabaseUrl())) {
     if (prodSchemaVerified) return;
     const status = await verifyDatabaseSchema();
     if (!status.ok) {
@@ -782,7 +781,7 @@ async function query(text, params) {
   try {
     return await pool.query(text, params);
   } catch (err) {
-    if (err?.code === "42P01" && !isProdRuntime()) {
+    if (err?.code === "42P01" && (!isProdRuntime() || isPgMem)) {
       console.warn("[PostgreSQL Query Recovery] Missing relation detected (42P01). Re-running migration in non-production runtime.");
       migrationCompleted = false;
       await runMigration();
@@ -807,7 +806,7 @@ async function withTransaction(fn) {
       await client.query("ROLLBACK");
     } catch {
     }
-    if (err?.code === "42P01" && !isProdRuntime()) {
+    if (err?.code === "42P01" && (!isProdRuntime() || isPgMem)) {
       migrationCompleted = false;
     }
     throw err;
@@ -892,7 +891,7 @@ async function pingPostgres() {
         error: "SELECT 1 check failed"
       };
     }
-    if (!isProdRuntime() && !migrationCompleted) {
+    if ((!isProdRuntime() || isPgMem) && !migrationCompleted) {
       await runMigration();
     }
     const schemaCheck = await verifyDatabaseSchema();
@@ -936,7 +935,7 @@ async function getDatabaseHealthStats() {
   let fileCount = 0;
   try {
     const pool = await getPool();
-    if (!isProdRuntime() && !migrationCompleted) {
+    if ((!isProdRuntime() || isPgMem) && !migrationCompleted) {
       await runMigration();
     }
     if (isPgMem) {
@@ -1087,6 +1086,10 @@ async function runMigration() {
       location_area VARCHAR(100),
       is_verified_seller BOOLEAN NOT NULL DEFAULT false,
       verification_status VARCHAR(50) NOT NULL DEFAULT 'not_started',
+      verification_tier VARCHAR(32) NOT NULL DEFAULT 'none',
+      is_suspended BOOLEAN NOT NULL DEFAULT false,
+      suspension_reason TEXT,
+      suspended_at TIMESTAMPTZ,
       under_18 BOOLEAN DEFAULT false,
       guardian_consent BOOLEAN DEFAULT false,
       guardian_name VARCHAR(255),
@@ -1124,6 +1127,7 @@ async function runMigration() {
       guardian_name VARCHAR(255),
       guardian_phone VARCHAR(50),
       status VARCHAR(50) NOT NULL DEFAULT 'pending',
+      verification_tier VARCHAR(32) NOT NULL DEFAULT 'verified',
       notes TEXT,
       rejection_reason TEXT,
       admin_notes TEXT,
@@ -1213,6 +1217,7 @@ async function runMigration() {
       delivered_at TIMESTAMPTZ,
       completed_at TIMESTAMPTZ,
       has_review BOOLEAN DEFAULT false,
+      reviewed_product_ids JSONB DEFAULT '[]',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -1302,10 +1307,11 @@ async function runMigration() {
       target_type VARCHAR(50) NOT NULL,
       target_id VARCHAR(64) NOT NULL,
       target_title VARCHAR(255),
+      reporter_id VARCHAR(64),
       reporter_email VARCHAR(255),
       reason VARCHAR(255) NOT NULL,
       details TEXT,
-      status VARCHAR(50) NOT NULL DEFAULT 'open',
+      status VARCHAR(50) NOT NULL DEFAULT 'new',
       action_logs JSONB DEFAULT '[]',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -1499,6 +1505,7 @@ async function runMigration() {
       account_number VARCHAR(32),
       account_name VARCHAR(255),
       transfer_code VARCHAR(128),
+      paystack_transfer_code VARCHAR(128),
       flw_transfer_id VARCHAR(64),
       status VARCHAR(32) NOT NULL DEFAULT 'pending',
       provider_response JSONB,
@@ -1604,6 +1611,29 @@ async function runMigration() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_shopit_slug_history_user ON shopit_profile_slug_history (user_id);
+
+    -- 33. Verified Order Reviews Table (1 review per order item, single seller reply, admin moderation)
+    CREATE TABLE IF NOT EXISTS shopit_reviews (
+      id VARCHAR(64) PRIMARY KEY,
+      product_id VARCHAR(64) NOT NULL REFERENCES shopit_products(id) ON DELETE CASCADE,
+      seller_id VARCHAR(64) NOT NULL REFERENCES shopit_sellers(id) ON DELETE CASCADE,
+      order_id VARCHAR(64) REFERENCES shopit_orders(id) ON DELETE SET NULL,
+      reviewer_id VARCHAR(64) REFERENCES shopit_users(id) ON DELETE SET NULL,
+      reviewer_display_name VARCHAR(80) NOT NULL DEFAULT 'Verified buyer',
+      rating INTEGER NOT NULL,
+      comment TEXT NOT NULL,
+      seller_reply TEXT,
+      seller_replied_at TIMESTAMPTZ,
+      seller_reply_author VARCHAR(120),
+      is_hidden BOOLEAN NOT NULL DEFAULT false,
+      hidden_reason TEXT,
+      hidden_by VARCHAR(255),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_reviews_order_product ON shopit_reviews (order_id, product_id);
+    CREATE INDEX IF NOT EXISTS idx_shopit_reviews_product ON shopit_reviews (product_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_shopit_reviews_seller ON shopit_reviews (seller_id, created_at DESC);
   `;
     const alterStatements = [
       // 1. shopit_users
@@ -1679,6 +1709,10 @@ async function runMigration() {
       "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verified_nin_last4 VARCHAR(10);",
       "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verification_rejection_reason TEXT;",
+      "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS verification_tier VARCHAR(32) DEFAULT 'none';",
+      "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT false;",
+      "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS suspension_reason TEXT;",
+      "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();",
       "ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();",
       // 3. shopit_verifications
@@ -1699,6 +1733,7 @@ async function runMigration() {
       "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS guardian_phone VARCHAR(50);",
       "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS guardian_consent BOOLEAN DEFAULT false;",
       "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'pending';",
+      "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS verification_tier VARCHAR(32) DEFAULT 'verified';",
       "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS notes TEXT;",
       "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS rejection_reason TEXT;",
       "ALTER TABLE shopit_verifications ADD COLUMN IF NOT EXISTS admin_notes TEXT;",
@@ -1773,11 +1808,13 @@ async function runMigration() {
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS has_review BOOLEAN DEFAULT false;",
+      "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS reviewed_product_ids JSONB DEFAULT '[]'::jsonb;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_orders_ref_unique ON shopit_orders (payment_reference);",
       "ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS account_name VARCHAR(255);",
       "ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS transfer_code VARCHAR(128);",
+      "ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS paystack_transfer_code VARCHAR(128);",
       "ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS flw_transfer_id VARCHAR(64);",
       // 6. shopit_wallets (kobo-only money columns)
       "ALTER TABLE shopit_wallets ADD COLUMN IF NOT EXISTS pending_balance_kobo BIGINT DEFAULT 0;",
@@ -1835,6 +1872,7 @@ async function runMigration() {
       "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS target_type VARCHAR(50);",
       "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS target_id VARCHAR(64);",
       "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS target_title VARCHAR(255);",
+      "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS reporter_id VARCHAR(64);",
       "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS reporter_email VARCHAR(255);",
       "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS reason VARCHAR(255);",
       "ALTER TABLE shopit_reports ADD COLUMN IF NOT EXISTS details TEXT;",
@@ -2300,6 +2338,55 @@ async function runMigration() {
     } catch (alertBackfillErr) {
       console.warn("[Migration Admin Alert Backfill Note]:", alertBackfillErr?.message || alertBackfillErr);
     }
+    try {
+      await pool.query(
+        `UPDATE shopit_sellers
+       SET verification_tier = 'verified'
+       WHERE (is_verified_seller = true OR verification_status IN ('verified', 'approved'))
+         AND (verification_tier IS NULL OR verification_tier = 'none' OR verification_tier = '')`
+      );
+    } catch (tierBackfillErr) {
+      console.warn("[Migration Verification Tier Backfill Note]:", tierBackfillErr?.message || tierBackfillErr);
+    }
+    try {
+      const prodRes = await pool.query(`SELECT id, seller_id, reviews FROM shopit_products WHERE reviews IS NOT NULL`);
+      const { extractFirstName: extractFirstName2 } = await Promise.resolve().then(() => (init_validation(), validation_exports));
+      for (const pRow of prodRes.rows) {
+        let revs = [];
+        try {
+          revs = Array.isArray(pRow.reviews) ? pRow.reviews : typeof pRow.reviews === "string" ? JSON.parse(pRow.reviews) : [];
+        } catch {
+          revs = [];
+        }
+        for (const r of revs) {
+          if (!r || !r.id || !r.comment) continue;
+          const safeName = extractFirstName2(String(r.reviewerName || "Verified buyer")) || "Verified buyer";
+          const parsedRating = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 5)));
+          await pool.query(
+            `INSERT INTO shopit_reviews (
+            id, product_id, seller_id, order_id, reviewer_id, reviewer_display_name,
+            rating, comment, seller_reply, seller_replied_at, seller_reply_author, is_hidden, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, NOW(), NOW())
+          ON CONFLICT (id) DO NOTHING`,
+            [
+              String(r.id).slice(0, 64),
+              pRow.id,
+              pRow.seller_id,
+              r.orderId ? String(r.orderId).slice(0, 64) : null,
+              r.reviewerId ? String(r.reviewerId).slice(0, 64) : null,
+              safeName.slice(0, 80),
+              parsedRating,
+              String(r.comment).slice(0, 1e3),
+              r.sellerReply ? String(r.sellerReply).slice(0, 500) : null,
+              r.sellerRepliedAt ? new Date(r.sellerRepliedAt) : null,
+              r.sellerReplyAuthor ? String(r.sellerReplyAuthor).slice(0, 120) : null
+            ]
+          );
+        }
+      }
+    } catch (reviewBackfillErr) {
+      console.warn("[Migration Reviews Backfill Note]:", reviewBackfillErr?.message || reviewBackfillErr);
+    }
     const resultSummary = {
       schemaVersion: EXPECTED_SCHEMA_VERSION,
       quarantined,
@@ -2484,7 +2571,8 @@ function validateAppSecret() {
   const isSet = raw.length > 0;
   const hasNonHex = isSet && /[^0-9a-fA-F]/.test(raw);
   const isLengthValid = raw.length >= 64;
-  if (!isSet || !isLengthValid || hasNonHex) {
+  const hasLowEntropy = isLengthValid && new Set(raw.toLowerCase()).size < 4;
+  if (!isSet || !isLengthValid || hasNonHex || hasLowEntropy) {
     throw new Error(
       `[SECURITY FATAL] APP_SECRET invalid: length ${raw.length} (need 64), non-hex: ${hasNonHex ? "yes" : "no"}, set: ${isSet ? "yes" : "no"}. Refusing to boot.`
     );
@@ -2495,6 +2583,31 @@ function validateAppSecret() {
   }
 }
 __name(validateAppSecret, "validateAppSecret");
+function validateRequiredServerSecrets() {
+  validateAppSecret();
+  const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+  if (!isProd) {
+    return;
+  }
+  const missing = [];
+  const hasDbUrl = Boolean(
+    (process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL_NON_POOLING || process.env.NEON_DATABASE_URL || process.env.DATABASE_URL_UNPOOLED || "").trim()
+  );
+  const mustRequireExternalDb = Boolean(process.env.VERCEL) || String(process.env.REQUIRE_DATABASE_URL || "").toLowerCase() === "true";
+  if (mustRequireExternalDb && !hasDbUrl) {
+    missing.push("DATABASE_URL");
+  }
+  const paymentsOrPayoutsOn = String(process.env.PAYMENTS_ENABLED || "").toLowerCase() === "true" || String(process.env.PAYOUTS_ENABLED || "").toLowerCase() === "true";
+  if (paymentsOrPayoutsOn && !(process.env.PAYSTACK_SECRET_KEY || "").trim()) {
+    missing.push("PAYSTACK_SECRET_KEY");
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `[SECURITY FATAL] Missing required production server secret(s): ${missing.join(", ")}. Refusing to boot.`
+    );
+  }
+}
+__name(validateRequiredServerSecrets, "validateRequiredServerSecrets");
 function getMasterKeyBuffer() {
   validateAppSecret();
   return Buffer.from(cachedMasterHex, "hex");
@@ -2551,7 +2664,7 @@ var TRUST_COPY_BY_MODE = {
     pickupDirectorySubtitle: "Public, well-lit campus hubs for inspecting crafts before confirming delivery with your 4-digit Handshake PIN.",
     checkoutTitle: "Paystack Checkout",
     checkoutStatusBadge: "PAYSTACK",
-    checkoutSubtitle: "Card, Bank Transfer & USSD handled securely by Paystack \xB7 Payment held until delivery confirmation",
+    checkoutSubtitle: "Card, Bank Transfer, USSD, OPay, Visa QR & more via Paystack \xB7 Payment held until delivery confirmation",
     checkoutBoxTitle: "How Payment Hold Works",
     checkoutBoxPill: "5-Day Window",
     checkoutBoxBody: PAYMENT_HOLD_STATEMENT,
@@ -3220,7 +3333,8 @@ async function commitPaidOrderTransaction(params) {
       return { found: true, committed: false, alreadyPaid: true, order };
     }
     const expectedKobo = Number(order.grand_total_kobo || 0);
-    if (Number(params.confirmedAmountKobo) < expectedKobo) {
+    const confirmedKobo = Number(params.confirmedAmountKobo);
+    if (!Number.isFinite(confirmedKobo) || confirmedKobo <= 0 || confirmedKobo !== expectedKobo) {
       return {
         found: true,
         committed: false,
@@ -3291,21 +3405,29 @@ async function commitPaidOrderTransaction(params) {
         order
       };
     }
+    const cleanChannel = String(params.channel || "online").trim().toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 32);
+    const confirmedPaymentMethod = cleanChannel ? `paystack_${cleanChannel}` : "online";
     await client.query(
       `UPDATE shopit_orders
        SET status = 'paid',
+           payment_method = $2,
            stock_reserved = true,
            paid_at = COALESCE(paid_at, NOW()),
            auto_release_at = NOW() + INTERVAL '5 days',
            updated_at = NOW()
        WHERE id = $1 AND status = 'pending_payment'`,
-      [order.id]
+      [order.id, confirmedPaymentMethod]
     );
     await client.query(
       `INSERT INTO shopit_order_status_history (
         id, order_id, previous_status, new_status, changed_by, notes, created_at
-      ) VALUES ($1, $2, 'pending_payment', 'paid', $3, 'Payment verified via Flutterwave into 5-day escrow', NOW())`,
-      [`osh_${Date.now()}_${crypto4.randomBytes(3).toString("hex")}`, order.id, params.source]
+      ) VALUES ($1, $2, 'pending_payment', 'paid', $3, $4, NOW())`,
+      [
+        `osh_${Date.now()}_${crypto4.randomBytes(3).toString("hex")}`,
+        order.id,
+        params.source,
+        `Payment verified via Paystack (${cleanChannel || "online"}) into 5-day escrow`
+      ]
     );
     const items = Array.isArray(order.items) ? order.items : typeof order.items === "string" ? (() => {
       try {
@@ -4250,12 +4372,12 @@ async function handler(req, res) {
       }
     });
     const verifyData = await verifyRes.json().catch(() => ({}));
-    if (!verifyRes.ok || !verifyData?.status || verifyData?.data?.status !== "success") {
+    if (!verifyRes.ok || !verifyData?.status || verifyData?.data?.status !== "success" || String(verifyData?.data?.reference || "").trim() !== reference) {
       logWebhookLine(logEvent, logReference, "upstream-verify-failed");
       return res.status(200).json({ status: false, message: "Paystack transaction not successful upon re-verify" });
     }
     const confirmedAmountKobo = Math.round(Number(verifyData.data.amount || 0));
-    const channel = String(verifyData.data.channel || "card");
+    const channel = String(verifyData.data.channel || "online").toLowerCase();
     const customerEmail = verifyData.data.customer?.email || "";
     const settlement = await commitPaidOrderTransaction({
       reference,
@@ -4684,17 +4806,18 @@ async function consumeSignupVerificationTokenInTx(client, email, rawToken) {
 __name(consumeSignupVerificationTokenInTx, "consumeSignupVerificationTokenInTx");
 async function saveReportRecord(report) {
   await query(
-    `INSERT INTO shopit_reports (id, target_type, target_id, target_title, reporter_email, reason, details, status, action_logs, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-     ON CONFLICT (id) DO UPDATE SET status = $8, action_logs = $9`,
+    `INSERT INTO shopit_reports (id, target_type, target_id, target_title, reporter_id, reporter_email, reason, details, status, action_logs, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+     ON CONFLICT (id) DO UPDATE SET status = $9, action_logs = $10, updated_at = NOW()`,
     [
       report.id,
       report.targetType,
       report.targetId,
       report.targetTitle,
+      report.reporterId || null,
       report.reporterEmail || null,
       report.reason,
-      report.details,
+      report.details || "",
       report.status,
       JSON.stringify(report.actionLogs || [])
     ]
@@ -4708,22 +4831,27 @@ async function getAllReportRecords() {
     targetType: row.target_type,
     targetId: row.target_id,
     targetTitle: row.target_title,
+    reporterId: row.reporter_id || void 0,
     reporterEmail: row.reporter_email,
     reason: row.reason,
-    details: row.details,
-    status: row.status,
+    details: row.details || "",
+    status: row.status || "new",
     actionLogs: parseJsonArray2(row.action_logs),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : (/* @__PURE__ */ new Date()).toISOString()
   }));
 }
 __name(getAllReportRecords, "getAllReportRecords");
-async function updateReportStatus(reportId, status, actionNote) {
+async function updateReportStatus(reportId, status, actionNote, actionLabel) {
   const existing = await query("SELECT action_logs FROM shopit_reports WHERE id = $1", [reportId]);
   const logs = parseJsonArray2(existing.rows[0]?.action_logs);
-  if (actionNote) {
-    logs.push({ action: `Status changed to ${status}`, note: actionNote, timestamp: (/* @__PURE__ */ new Date()).toISOString() });
+  if (actionNote || actionLabel) {
+    logs.push({
+      action: actionLabel || `Status changed to ${status}`,
+      note: actionNote || "",
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    });
   }
-  await query("UPDATE shopit_reports SET status = $1, action_logs = $2 WHERE id = $3", [
+  await query("UPDATE shopit_reports SET status = $1, action_logs = $2, updated_at = NOW() WHERE id = $3", [
     status,
     JSON.stringify(logs),
     reportId
@@ -5132,22 +5260,114 @@ async function batchLoadUserMeta(userIds) {
   return map;
 }
 __name(batchLoadUserMeta, "batchLoadUserMeta");
-function mapReviewWithUsers(rev, userMap) {
-  const info = rev?.reviewerId ? userMap.get(String(rev.reviewerId)) : void 0;
+function anonymizeReviewerDisplayName(rawName) {
+  const cleaned = String(rawName || "").trim();
+  if (!cleaned) return "Verified buyer";
+  const lower = cleaned.toLowerCase();
+  if (lower === "verified buyer" || lower === "verified shopper" || lower === "member" || lower === "deleted user") {
+    return "Verified buyer";
+  }
+  const first = extractFirstName(cleaned);
+  return first && first !== "Member" ? first : "Verified buyer";
+}
+__name(anonymizeReviewerDisplayName, "anonymizeReviewerDisplayName");
+function mapReviewForPublic(rev) {
   return {
     id: rev.id,
-    productId: rev.productId,
-    reviewerId: rev.reviewerId || void 0,
-    reviewerName: info?.displayName || rev.reviewerName || "Verified Shopper",
-    reviewerAvatarUrl: info?.avatarUrl || rev.reviewerAvatarUrl || void 0,
-    reviewerProfileSlug: info?.profileSlug || rev.reviewerProfileSlug || void 0,
+    productId: rev.productId || rev.product_id,
+    orderId: rev.orderId || rev.order_id || void 0,
+    reviewerName: anonymizeReviewerDisplayName(rev.reviewerDisplayName || rev.reviewer_display_name || rev.reviewerName),
     rating: Number(rev.rating || 5),
-    comment: rev.comment || "",
-    date: rev.date || "",
+    comment: String(rev.comment || ""),
+    ...rev.sellerReply || rev.seller_reply ? {
+      sellerReply: String(rev.sellerReply || rev.seller_reply),
+      sellerRepliedAt: rev.sellerRepliedAt || (rev.seller_replied_at ? new Date(rev.seller_replied_at).toISOString() : void 0),
+      sellerReplyAuthor: rev.sellerReplyAuthor || rev.seller_reply_author || void 0
+    } : {},
+    date: rev.date || (rev.created_at ? new Date(rev.created_at).toISOString().split("T")[0] : ""),
     verifiedPurchase: Boolean(rev.verifiedPurchase ?? true)
   };
 }
-__name(mapReviewWithUsers, "mapReviewWithUsers");
+__name(mapReviewForPublic, "mapReviewForPublic");
+async function batchLoadVisibleReviewsMap(productIds) {
+  const map = /* @__PURE__ */ new Map();
+  const cleanIds = Array.from(new Set(productIds.filter(Boolean)));
+  if (cleanIds.length === 0) return map;
+  const { placeholders, params } = buildInClause(cleanIds);
+  const res = await query(
+    `SELECT id, product_id, order_id, reviewer_display_name, rating, comment,
+            seller_reply, seller_replied_at, seller_reply_author, is_hidden, created_at
+     FROM shopit_reviews
+     WHERE product_id IN (${placeholders}) AND COALESCE(is_hidden, false) = false
+     ORDER BY created_at DESC`,
+    params
+  ).catch(() => ({ rows: [] }));
+  for (const r of res.rows) {
+    const list = map.get(r.product_id) || [];
+    list.push(mapReviewForPublic(r));
+    map.set(r.product_id, list);
+  }
+  return map;
+}
+__name(batchLoadVisibleReviewsMap, "batchLoadVisibleReviewsMap");
+async function rebuildProductReviewStats(runner, productId) {
+  const revRes = await runner(
+    `SELECT id, product_id, order_id, reviewer_display_name, rating, comment,
+            seller_reply, seller_replied_at, seller_reply_author, created_at
+     FROM shopit_reviews
+     WHERE product_id = $1 AND COALESCE(is_hidden, false) = false
+     ORDER BY created_at DESC`,
+    [productId]
+  );
+  const visibleReviews = revRes.rows.map((r) => mapReviewForPublic(r));
+  const reviewCount = visibleReviews.length;
+  const rating = reviewCount > 0 ? Number((visibleReviews.reduce((sum, r) => sum + Number(r.rating || 5), 0) / reviewCount).toFixed(2)) : 5;
+  await runner(
+    "UPDATE shopit_products SET reviews = $1, review_count = $2, rating = $3, updated_at = NOW() WHERE id = $4",
+    [JSON.stringify(visibleReviews), reviewCount, rating, productId]
+  );
+  const prodMeta = await runner("SELECT seller_id FROM shopit_products WHERE id = $1 LIMIT 1", [productId]);
+  const sellerId = prodMeta.rows[0]?.seller_id;
+  if (sellerId) {
+    const sellerProdsRes = await runner(
+      "SELECT rating, review_count FROM shopit_products WHERE seller_id = $1 AND COALESCE(review_count, 0) > 0",
+      [sellerId]
+    );
+    let sellerAvg = 5;
+    if (sellerProdsRes.rows.length > 0) {
+      let totalWeight = 0;
+      let weightedSum = 0;
+      for (const sp of sellerProdsRes.rows) {
+        const c = parseInt(String(sp.review_count || "0"), 10);
+        const r = parseFloat(String(sp.rating || "5"));
+        totalWeight += c;
+        weightedSum += c * r;
+      }
+      if (totalWeight > 0) {
+        sellerAvg = Number((weightedSum / totalWeight).toFixed(2));
+      }
+    }
+    await runner(
+      "UPDATE shopit_sellers SET rating = $1, updated_at = NOW() WHERE id = $2 OR user_id = $2",
+      [sellerAvg, sellerId]
+    );
+  }
+  return { reviews: visibleReviews, reviewCount, rating };
+}
+__name(rebuildProductReviewStats, "rebuildProductReviewStats");
+function mergeSellerBadges(rawBadges, isSellerVerified) {
+  const base = Array.isArray(rawBadges) ? rawBadges.filter((b) => b !== "verified") : [];
+  return isSellerVerified ? ["verified", ...base] : base;
+}
+__name(mergeSellerBadges, "mergeSellerBadges");
+function resolveSellerVerificationTier(row, isSellerVerified) {
+  if (!isSellerVerified) return "none";
+  if (row.s_verif_tier === "cac_verified" || row.verification_tier === "cac_verified") {
+    return "cac_verified";
+  }
+  return "verified";
+}
+__name(resolveSellerVerificationTier, "resolveSellerVerificationTier");
 async function notifyFollowersOfNewProduct(params) {
   try {
     const cleanIds = Array.from(new Set(params.sellerIds.filter(Boolean)));
@@ -5268,7 +5488,7 @@ function sanitizeProductCustomization(input) {
     if (!Array.isArray(arr)) return [];
     const out = [];
     for (const raw of arr.slice(0, 12)) {
-      const s = String(raw || "").trim().slice(0, 32);
+      const s = sanitizePlainText(raw, 32);
       if (s && !out.includes(s)) out.push(s);
     }
     return out;
@@ -5277,7 +5497,7 @@ function sanitizeProductCustomization(input) {
   const availableSizes = cleanTags(src.availableSizes);
   const availableLengths = cleanTags(src.availableLengths);
   const allowsCustomName = Boolean(src.allowsCustomName);
-  const notesPrompt = src.notesPrompt ? String(src.notesPrompt).trim().slice(0, 120) : "";
+  const notesPrompt = src.notesPrompt ? sanitizePlainText(src.notesPrompt, 120) : "";
   const result = {};
   if (availableColors.length > 0) result.availableColors = availableColors;
   if (availableSizes.length > 0) result.availableSizes = availableSizes;
@@ -5312,10 +5532,12 @@ router.get("/products", async (req, res) => {
     const city = req.query.city ? String(req.query.city).trim() : "";
     const area = req.query.area ? String(req.query.area).trim() : "";
     const sortBy = String(req.query.sortBy || "newest");
+    const verifiedOnly = String(req.query.verifiedOnly || "").toLowerCase() === "true" || req.query.verifiedOnly === "1";
     const conditions = [
       "(p.is_paused IS NOT TRUE)",
       "(p.is_draft IS NOT TRUE)",
-      "(u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))"
+      "(u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))",
+      "COALESCE(s.is_suspended, false) IS NOT TRUE"
     ];
     const params = [];
     let pIdx = 1;
@@ -5326,6 +5548,9 @@ router.get("/products", async (req, res) => {
     if (sellerId) {
       conditions.push(`p.seller_id = $${pIdx++}`);
       params.push(sellerId);
+    }
+    if (verifiedOnly) {
+      conditions.push(`(s.is_verified_seller = true OR s.verification_status IN ('verified', 'approved'))`);
     }
     if (campus && campus.toLowerCase() !== "all campuses" && campus.toLowerCase() !== "all locations" && campus.toLowerCase() !== "all") {
       conditions.push(`(p.seller_campus ILIKE $${pIdx} OR p.location_area ILIKE $${pIdx} OR p.location_city ILIKE $${pIdx} OR p.location_state ILIKE $${pIdx})`);
@@ -5354,6 +5579,9 @@ router.get("/products", async (req, res) => {
     if (sortBy === "price_asc") orderClause = "ORDER BY p.display_price_kobo ASC";
     else if (sortBy === "price_desc") orderClause = "ORDER BY p.display_price_kobo DESC";
     else if (sortBy === "top_rated") orderClause = "ORDER BY p.rating DESC, p.review_count DESC";
+    else if (sortBy === "verified_first") {
+      orderClause = `ORDER BY CASE WHEN (s.is_verified_seller = true OR s.verification_status IN ('verified', 'approved')) THEN 0 ELSE 1 END ASC, p.created_at DESC`;
+    }
     const fromJoin = `
       FROM shopit_products p
       LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
@@ -5363,62 +5591,68 @@ router.get("/products", async (req, res) => {
     const total = parseInt(countRes.rows[0].count, 10);
     const rowsRes = await query(
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
-              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url
+              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
+              s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
+              s.verification_tier as s_verif_tier
        ${fromJoin} ${whereClause} ${orderClause} LIMIT $${pIdx++} OFFSET $${pIdx++}`,
       [...params, limit, offset]
     );
-    const reviewerIds = [];
-    for (const r of rowsRes.rows) {
-      const revs = Array.isArray(r.reviews) ? r.reviews : [];
-      for (const rv of revs) {
-        if (rv?.reviewerId) reviewerIds.push(String(rv.reviewerId));
-      }
-    }
-    const reviewerMap = await batchLoadUserMeta(reviewerIds);
-    const products = rowsRes.rows.map((row) => ({
-      id: row.id,
-      sellerId: row.seller_id,
-      sellerShopName: row.seller_shop_name || row.u_display_name || "Artisan Shop",
-      sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || row.seller_shop_name || "Artisan"),
-      sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || void 0,
-      sellerProfileSlug: row.u_profile_slug || void 0,
-      sellerCampus: row.seller_campus || "",
-      location: {
-        state: row.location_state || "Lagos",
-        city: row.location_city || row.location_state || "",
-        area: row.location_area || ""
-      },
-      locationArea: row.location_area || "",
-      sellerBadges: row.seller_badges || [],
-      title: row.title,
-      description: row.description || "",
-      category: row.category || "crafts",
-      sellerPrice: koboToNaira(row.seller_price_kobo || 0),
-      serviceFee: koboToNaira(row.service_fee_kobo || 0),
-      displayPrice: koboToNaira(row.display_price_kobo || 0),
-      ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
-      images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
-      customization: parseJsonCol(row.customization, {}),
-      stock: parseInt(row.stock, 10) || 0,
-      rating: parseFloat(row.rating || 5),
-      reviewCount: parseInt(row.review_count, 10) || 0,
-      reviews: (Array.isArray(row.reviews) ? row.reviews : []).map((rv) => mapReviewWithUsers(rv, reviewerMap)),
-      delivery: {
-        allowsPickup: true,
-        pickupLocation: `${row.location_area || row.seller_campus || "Nigeria"} Pickup`,
-        pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
-        allowsLocalDelivery: true,
-        localDeliveryFee: row.delivery_local_fee_kobo !== void 0 && row.delivery_local_fee_kobo !== null ? koboToNaira(row.delivery_local_fee_kobo) : 500,
-        minOrderForDelivery: 1e3
-      },
-      isSoldOut: Boolean(row.is_sold_out || row.stock <= 0),
-      isNewArrival: Boolean(row.is_new_arrival),
-      isPaused: Boolean(row.is_paused),
-      isDraft: Boolean(row.is_draft),
-      isPinned: Boolean(row.is_pinned),
-      pinnedAt: row.pinned_at || void 0,
-      createdAt: row.created_at
-    }));
+    const reviewsMap = await batchLoadVisibleReviewsMap(rowsRes.rows.map((r) => String(r.id)));
+    const products = rowsRes.rows.map((row) => {
+      const isSellerVerified = Boolean(
+        row.s_is_verified || row.s_verif_status === "verified" || row.s_verif_status === "approved"
+      );
+      const dbRevs = reviewsMap.get(String(row.id));
+      const fallbackRevs = (Array.isArray(row.reviews) ? row.reviews : parseJsonCol(row.reviews, [])).filter((rv) => !rv?.isHidden).map((rv) => mapReviewForPublic(rv));
+      const resolvedRevs = dbRevs && dbRevs.length > 0 ? dbRevs : fallbackRevs;
+      const resolvedReviewCount = dbRevs ? dbRevs.length : parseInt(row.review_count, 10) || resolvedRevs.length;
+      const resolvedRating = resolvedReviewCount > 0 && dbRevs ? Number((dbRevs.reduce((sum, r) => sum + Number(r.rating || 5), 0) / dbRevs.length).toFixed(2)) : parseFloat(row.rating || 5);
+      return {
+        id: row.id,
+        sellerId: row.seller_id,
+        sellerShopName: row.seller_shop_name || row.u_display_name || "Artisan Shop",
+        sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || row.seller_shop_name || "Artisan"),
+        sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || void 0,
+        sellerProfileSlug: row.u_profile_slug || void 0,
+        sellerCampus: row.seller_campus || "",
+        location: {
+          state: row.location_state || "Lagos",
+          city: row.location_city || row.location_state || "",
+          area: row.location_area || ""
+        },
+        locationArea: row.location_area || "",
+        sellerBadges: mergeSellerBadges(parseJsonCol(row.seller_badges, []), isSellerVerified),
+        sellerVerificationTier: resolveSellerVerificationTier(row, isSellerVerified),
+        title: row.title,
+        description: row.description || "",
+        category: row.category || "crafts",
+        sellerPrice: koboToNaira(row.seller_price_kobo || 0),
+        serviceFee: koboToNaira(row.service_fee_kobo || 0),
+        displayPrice: koboToNaira(row.display_price_kobo || 0),
+        ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
+        images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+        customization: parseJsonCol(row.customization, {}),
+        stock: parseInt(row.stock, 10) || 0,
+        rating: resolvedRating,
+        reviewCount: resolvedReviewCount,
+        reviews: resolvedRevs,
+        delivery: {
+          allowsPickup: true,
+          pickupLocation: `${row.location_area || row.seller_campus || "Nigeria"} Pickup`,
+          pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
+          allowsLocalDelivery: true,
+          localDeliveryFee: row.delivery_local_fee_kobo !== void 0 && row.delivery_local_fee_kobo !== null ? koboToNaira(row.delivery_local_fee_kobo) : 500,
+          minOrderForDelivery: 1e3
+        },
+        isSoldOut: Boolean(row.is_sold_out || row.stock <= 0),
+        isNewArrival: Boolean(row.is_new_arrival),
+        isPaused: Boolean(row.is_paused),
+        isDraft: Boolean(row.is_draft),
+        isPinned: Boolean(row.is_pinned),
+        pinnedAt: row.pinned_at || void 0,
+        createdAt: row.created_at
+      };
+    });
     return res.json({
       status: true,
       products,
@@ -5438,7 +5672,9 @@ router.get("/products/mine", requireAuth, async (req, res) => {
     const { placeholders, params } = buildInClause(sellerIds);
     const rowsRes = await query(
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
-              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url
+              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
+              s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
+              s.verification_tier as s_verif_tier
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
@@ -5446,50 +5682,60 @@ router.get("/products/mine", requireAuth, async (req, res) => {
        ORDER BY p.is_pinned DESC, p.pinned_at DESC NULLS LAST, p.created_at DESC`,
       params
     );
-    const products = rowsRes.rows.map((row) => ({
-      id: row.id,
-      sellerId: row.seller_id,
-      sellerShopName: row.seller_shop_name || "Artisan Shop",
-      sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || "Artisan"),
-      sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || void 0,
-      sellerProfileSlug: row.u_profile_slug || void 0,
-      sellerCampus: row.seller_campus || "",
-      location: {
-        state: row.location_state || "Lagos",
-        city: row.location_city || row.location_state || "",
-        area: row.location_area || ""
-      },
-      locationArea: row.location_area || "",
-      sellerBadges: row.seller_badges || [],
-      title: row.title,
-      description: row.description || "",
-      category: row.category || "crafts",
-      sellerPrice: koboToNaira(row.seller_price_kobo || 0),
-      serviceFee: koboToNaira(row.service_fee_kobo || 0),
-      displayPrice: koboToNaira(row.display_price_kobo || 0),
-      ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
-      images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
-      customization: parseJsonCol(row.customization, {}),
-      stock: parseInt(row.stock, 10) || 0,
-      rating: parseFloat(row.rating || 5),
-      reviewCount: parseInt(row.review_count, 10) || 0,
-      reviews: Array.isArray(row.reviews) ? row.reviews : [],
-      delivery: {
-        allowsPickup: true,
-        pickupLocation: `${row.location_area || row.seller_campus || "Nigeria"} Pickup`,
-        pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
-        allowsLocalDelivery: true,
-        localDeliveryFee: row.delivery_local_fee_kobo !== void 0 && row.delivery_local_fee_kobo !== null ? koboToNaira(row.delivery_local_fee_kobo) : 500,
-        minOrderForDelivery: 1e3
-      },
-      isSoldOut: Boolean(row.is_sold_out || row.stock <= 0),
-      isNewArrival: Boolean(row.is_new_arrival),
-      isPaused: Boolean(row.is_paused),
-      isDraft: Boolean(row.is_draft),
-      isPinned: Boolean(row.is_pinned),
-      pinnedAt: row.pinned_at || void 0,
-      createdAt: row.created_at
-    }));
+    const mineReviewsMap = await batchLoadVisibleReviewsMap(rowsRes.rows.map((r) => String(r.id)));
+    const products = rowsRes.rows.map((row) => {
+      const isSellerVerified = Boolean(
+        row.s_is_verified || row.s_verif_status === "verified" || row.s_verif_status === "approved"
+      );
+      const dbRevs = mineReviewsMap.get(String(row.id));
+      const fallbackRevs = (Array.isArray(row.reviews) ? row.reviews : []).filter((rv) => !rv?.isHidden).map((rv) => mapReviewForPublic(rv));
+      const resolvedRevs = dbRevs && dbRevs.length > 0 ? dbRevs : fallbackRevs;
+      return {
+        id: row.id,
+        sellerId: row.seller_id,
+        sellerShopName: row.seller_shop_name || "Artisan Shop",
+        sellerDisplayName: row.u_display_name || extractFirstName(row.u_name || "Artisan"),
+        sellerAvatarUrl: row.s_logo_url || row.u_avatar_url || void 0,
+        sellerProfileSlug: row.u_profile_slug || void 0,
+        sellerCampus: row.seller_campus || "",
+        location: {
+          state: row.location_state || "Lagos",
+          city: row.location_city || row.location_state || "",
+          area: row.location_area || ""
+        },
+        locationArea: row.location_area || "",
+        sellerBadges: mergeSellerBadges(parseJsonCol(row.seller_badges, []), isSellerVerified),
+        sellerVerificationTier: resolveSellerVerificationTier(row, isSellerVerified),
+        title: row.title,
+        description: row.description || "",
+        category: row.category || "crafts",
+        sellerPrice: koboToNaira(row.seller_price_kobo || 0),
+        serviceFee: koboToNaira(row.service_fee_kobo || 0),
+        displayPrice: koboToNaira(row.display_price_kobo || 0),
+        ...Number(row.compare_at_price_kobo || 0) > Number(row.display_price_kobo || 0) ? { compareAtPrice: koboToNaira(row.compare_at_price_kobo) } : {},
+        images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
+        customization: parseJsonCol(row.customization, {}),
+        stock: parseInt(row.stock, 10) || 0,
+        rating: parseFloat(row.rating || 5),
+        reviewCount: dbRevs ? dbRevs.length : parseInt(row.review_count, 10) || 0,
+        reviews: resolvedRevs,
+        delivery: {
+          allowsPickup: true,
+          pickupLocation: `${row.location_area || row.seller_campus || "Nigeria"} Pickup`,
+          pickupFee: koboToNaira(row.delivery_pickup_fee_kobo || 0),
+          allowsLocalDelivery: true,
+          localDeliveryFee: row.delivery_local_fee_kobo !== void 0 && row.delivery_local_fee_kobo !== null ? koboToNaira(row.delivery_local_fee_kobo) : 500,
+          minOrderForDelivery: 1e3
+        },
+        isSoldOut: Boolean(row.is_sold_out || row.stock <= 0),
+        isNewArrival: Boolean(row.is_new_arrival),
+        isPaused: Boolean(row.is_paused),
+        isDraft: Boolean(row.is_draft),
+        isPinned: Boolean(row.is_pinned),
+        pinnedAt: row.pinned_at || void 0,
+        createdAt: row.created_at
+      };
+    });
     return res.json({ status: true, products });
   } catch (err) {
     return res.status(500).json({ status: false, message: "Failed to load your listings." });
@@ -5500,7 +5746,9 @@ router.get("/products/:id", async (req, res) => {
     const { id } = req.params;
     const result = await query(
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
-              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url
+              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
+              s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
+              s.verification_tier as s_verif_tier, s.is_suspended as s_is_suspended
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
@@ -5511,8 +5759,15 @@ router.get("/products/:id", async (req, res) => {
       return res.status(404).json({ status: false, message: "Product not found." });
     }
     const row = result.rows[0];
-    const rawReviews = Array.isArray(row.reviews) ? row.reviews : [];
-    const reviewerMap = await batchLoadUserMeta(rawReviews.map((rv) => rv?.reviewerId).filter(Boolean));
+    const isSellerVerified = Boolean(
+      row.s_is_verified || row.s_verif_status === "verified" || row.s_verif_status === "approved"
+    );
+    const reviewsMap = await batchLoadVisibleReviewsMap([row.id]);
+    const dbRevs = reviewsMap.get(String(row.id));
+    const fallbackRevs = (Array.isArray(row.reviews) ? row.reviews : parseJsonCol(row.reviews, [])).filter((rv) => !rv?.isHidden).map((rv) => mapReviewForPublic(rv));
+    const resolvedRevs = dbRevs && dbRevs.length > 0 ? dbRevs : fallbackRevs;
+    const resolvedReviewCount = dbRevs ? dbRevs.length : parseInt(row.review_count, 10) || resolvedRevs.length;
+    const resolvedRating = resolvedReviewCount > 0 && dbRevs ? Number((dbRevs.reduce((sum, r) => sum + Number(r.rating || 5), 0) / dbRevs.length).toFixed(2)) : parseFloat(row.rating || 5);
     return res.json({
       status: true,
       product: {
@@ -5529,7 +5784,8 @@ router.get("/products/:id", async (req, res) => {
           area: row.location_area || ""
         },
         locationArea: row.location_area || "",
-        sellerBadges: row.seller_badges || [],
+        sellerBadges: mergeSellerBadges(parseJsonCol(row.seller_badges, []), isSellerVerified),
+        sellerVerificationTier: resolveSellerVerificationTier(row, isSellerVerified),
         title: row.title,
         description: row.description,
         category: row.category,
@@ -5540,9 +5796,9 @@ router.get("/products/:id", async (req, res) => {
         images: Array.isArray(row.images) ? row.images : parseJsonCol(row.images, []),
         customization: parseJsonCol(row.customization, {}),
         stock: parseInt(row.stock, 10),
-        rating: parseFloat(row.rating || 5),
-        reviewCount: parseInt(row.review_count, 10) || 0,
-        reviews: rawReviews.map((rv) => mapReviewWithUsers(rv, reviewerMap)),
+        rating: resolvedRating,
+        reviewCount: resolvedReviewCount,
+        reviews: resolvedRevs,
         delivery: {
           allowsPickup: true,
           pickupLocation: `${row.location_area || row.seller_campus || "Nigeria"} Pickup`,
@@ -5561,7 +5817,8 @@ router.get("/products/:id", async (req, res) => {
       }
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Product View Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to retrieve product details." });
   }
 });
 router.post("/products", requireAuth, async (req, res) => {
@@ -5577,7 +5834,7 @@ router.post("/products", requireAuth, async (req, res) => {
       location,
       delivery
     } = req.body;
-    const cleanTitle = typeof title === "string" ? title.trim() : "";
+    const cleanTitle = typeof title === "string" ? sanitizePlainText(title, 200) : "";
     if (!cleanTitle || sellerPrice === void 0 || sellerPrice === null) {
       return res.status(400).json({ status: false, message: "A non-empty product title and seller price are required." });
     }
@@ -5585,7 +5842,7 @@ router.post("/products", requireAuth, async (req, res) => {
     if (titleContactCheck.blocked) {
       return res.status(400).json({ status: false, message: `Title: ${titleContactCheck.reason}` });
     }
-    const cleanDescription = description ? String(description).trim().slice(0, 2e3) : `${cleanTitle} crafted with care.`;
+    const cleanDescription = description ? sanitizePlainText(description, 2e3) : `${cleanTitle} crafted with care.`;
     const descContactCheck = containsForbiddenContactInfo(cleanDescription);
     if (descContactCheck.blocked) {
       return res.status(400).json({ status: false, message: `Description: ${descContactCheck.reason}` });
@@ -5613,26 +5870,35 @@ router.post("/products", requireAuth, async (req, res) => {
     const sellerId = user.role === "admin" && req.body.sellerId ? String(req.body.sellerId).trim() : user.sellerId || user.userId;
     const sellerRes = await query("SELECT * FROM shopit_sellers WHERE id = $1 OR user_id = $1", [sellerId]);
     let seller = sellerRes.rows[0];
+    if (seller?.is_suspended && user.role !== "admin") {
+      return res.status(403).json({
+        status: false,
+        error: "SELLER_SUSPENDED",
+        message: seller.suspension_reason ? `Your seller account is currently suspended (${seller.suspension_reason}) and cannot create listings.` : "Your seller account is currently suspended and cannot create listings."
+      });
+    }
+    const requestedShopName = req.body.sellerShopName ? sanitizePlainText(req.body.sellerShopName, 120) : "";
+    const requestedCampus = req.body.sellerCampus !== void 0 ? sanitizePlainText(req.body.sellerCampus, 120) : void 0;
     if (!seller) {
       await query(
-        `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, campus)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verification_tier, campus)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'none', $8)
          ON CONFLICT (id) DO NOTHING`,
         [
           sellerId,
           user.userId,
-          req.body.sellerShopName || `${user.name}'s Shop`,
+          requestedShopName || `${user.name}'s Shop`,
           user.name,
           user.email,
           false,
           "not_started",
-          req.body.sellerCampus !== void 0 ? String(req.body.sellerCampus).trim() : ""
+          requestedCampus !== void 0 ? requestedCampus : ""
         ]
       );
       seller = {
         id: sellerId,
         user_id: user.userId,
-        shop_name: req.body.sellerShopName || `${user.name}'s Shop`,
+        shop_name: requestedShopName || `${user.name}'s Shop`,
         is_verified_seller: false
       };
     }
@@ -5640,8 +5906,8 @@ router.post("/products", requireAuth, async (req, res) => {
       await query("UPDATE shopit_users SET role = 'seller', updated_at = NOW() WHERE id = $1", [user.userId]).catch(() => {
       });
     }
-    const shopName = seller?.shop_name || req.body.sellerShopName || `${user.name}'s Shop`;
-    const campus = req.body.sellerCampus !== void 0 ? String(req.body.sellerCampus).trim() : seller?.campus || "";
+    const shopName = seller?.shop_name || requestedShopName || `${user.name}'s Shop`;
+    const campus = requestedCampus !== void 0 ? requestedCampus : seller?.campus || "";
     const isVerified = Boolean(seller?.is_verified_seller || seller?.verification_status === "verified");
     const badges = Array.isArray(req.body.sellerBadges) ? req.body.sellerBadges.filter((b) => b !== "verified") : [];
     if (isVerified) {
@@ -5658,6 +5924,10 @@ router.post("/products", requireAuth, async (req, res) => {
     const rawCompareAt = req.body.compareAtPrice !== void 0 ? parseFloat(String(req.body.compareAtPrice)) : 0;
     const compareAtPriceKobo = Number.isFinite(rawCompareAt) && nairaToKobo(rawCompareAt) > pricing.displayPriceKobo ? nairaToKobo(rawCompareAt) : 0;
     const customizationObj = sanitizeProductCustomization(req.body.customization);
+    const cleanCategory = sanitizePlainText(category || "crafts", 60) || "crafts";
+    const cleanState = sanitizePlainText(location?.state || seller?.location_state || "Lagos", 60) || "Lagos";
+    const cleanCity = sanitizePlainText(location?.city || seller?.location_city || cleanState, 80) || cleanState;
+    const cleanArea = sanitizePlainText(req.body.locationArea || location?.area || seller?.location_area || campus || "", 120);
     await query(
       `INSERT INTO shopit_products (
         id, seller_id, seller_shop_name, seller_campus, title, description, category,
@@ -5679,7 +5949,7 @@ router.post("/products", requireAuth, async (req, res) => {
         campus,
         cleanTitle.slice(0, 200),
         cleanDescription,
-        category || "crafts",
+        cleanCategory,
         pricing.sellerPriceKobo,
         pricing.serviceFeeKobo,
         pricing.displayPriceKobo,
@@ -5689,9 +5959,9 @@ router.post("/products", requireAuth, async (req, res) => {
         JSON.stringify(customizationObj),
         pickupFeeKobo,
         localDeliveryFeeKobo,
-        String(location?.state || seller?.location_state || "Lagos").trim(),
-        String(location?.city || seller?.location_city || location?.state || seller?.location_state || "Lagos").trim(),
-        String(req.body.locationArea || location?.area || seller?.location_area || campus || "").trim(),
+        cleanState,
+        cleanCity,
+        cleanArea,
         JSON.stringify(badges),
         parsedStock <= 0,
         isPaused,
@@ -5736,6 +6006,16 @@ router.put("/products/:id", requireAuth, async (req, res) => {
     if (!isUserSellerOwner(user, row.seller_id) && user.role !== "admin") {
       return res.status(403).json({ status: false, message: "You do not have permission to modify this product." });
     }
+    if (user.role !== "admin") {
+      const sSuspRes = await query("SELECT is_suspended, suspension_reason FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1", [row.seller_id]);
+      if (sSuspRes.rows[0]?.is_suspended) {
+        return res.status(403).json({
+          status: false,
+          error: "SELLER_SUSPENDED",
+          message: "Your seller account is suspended and cannot edit or publish listings."
+        });
+      }
+    }
     const updates = req.body;
     let sellerPriceKobo = Number(row.seller_price_kobo || 0);
     let serviceFeeKobo = Number(row.service_fee_kobo || 0);
@@ -5752,7 +6032,7 @@ router.put("/products/:id", requireAuth, async (req, res) => {
     }
     let title = row.title;
     if (updates.title !== void 0) {
-      const cleanUpdateTitle = String(updates.title).trim().slice(0, 200);
+      const cleanUpdateTitle = sanitizePlainText(updates.title, 200);
       if (!cleanUpdateTitle) {
         return res.status(400).json({ status: false, message: "Product title cannot be empty." });
       }
@@ -5762,14 +6042,14 @@ router.put("/products/:id", requireAuth, async (req, res) => {
       }
       title = cleanUpdateTitle;
     }
-    const description = updates.description !== void 0 ? String(updates.description).trim().slice(0, 2e3) : row.description;
+    const description = updates.description !== void 0 ? sanitizePlainText(updates.description, 2e3) : row.description;
     if (updates.description !== void 0) {
       const dc = containsForbiddenContactInfo(description);
       if (dc.blocked) {
         return res.status(400).json({ status: false, message: `Description: ${dc.reason}` });
       }
     }
-    const category = updates.category !== void 0 ? updates.category : row.category;
+    const category = updates.category !== void 0 ? sanitizePlainText(updates.category, 60) || row.category : row.category;
     const rawUpdateStock = updates.stock !== void 0 ? parseInt(String(updates.stock), 10) : parseInt(String(row.stock ?? 0), 10);
     const stock = Math.max(0, Math.min(1e4, Number.isNaN(rawUpdateStock) ? 0 : rawUpdateStock));
     const isSoldOut = stock <= 0;
@@ -5789,10 +6069,10 @@ router.put("/products/:id", requireAuth, async (req, res) => {
     const rawCompareAtUpdate = updates.compareAtPrice !== void 0 ? parseFloat(String(updates.compareAtPrice)) : void 0;
     const compareAtPriceKobo = rawCompareAtUpdate !== void 0 ? Number.isFinite(rawCompareAtUpdate) && nairaToKobo(rawCompareAtUpdate) > displayPriceKobo ? nairaToKobo(rawCompareAtUpdate) : 0 : Number(row.compare_at_price_kobo || 0);
     const customizationJson = updates.customization !== void 0 ? JSON.stringify(sanitizeProductCustomization(updates.customization)) : JSON.stringify(parseJsonCol(row.customization, {}));
-    const nextSellerCampus = updates.sellerCampus !== void 0 ? String(updates.sellerCampus).trim() : row.seller_campus ?? "";
-    const nextLocState = updates.location?.state !== void 0 ? String(updates.location.state).trim() : row.location_state || "Lagos";
-    const nextLocCity = updates.location?.city !== void 0 ? String(updates.location.city).trim() : updates.location?.state !== void 0 ? nextLocState : row.location_city || nextLocState;
-    const nextLocArea = updates.locationArea !== void 0 ? String(updates.locationArea).trim() : updates.location?.area !== void 0 ? String(updates.location.area).trim() : row.location_area ?? "";
+    const nextSellerCampus = updates.sellerCampus !== void 0 ? sanitizePlainText(updates.sellerCampus, 120) : row.seller_campus ?? "";
+    const nextLocState = updates.location?.state !== void 0 ? sanitizePlainText(updates.location.state, 60) || "Lagos" : row.location_state || "Lagos";
+    const nextLocCity = updates.location?.city !== void 0 ? sanitizePlainText(updates.location.city, 80) : updates.location?.state !== void 0 ? nextLocState : row.location_city || nextLocState;
+    const nextLocArea = updates.locationArea !== void 0 ? sanitizePlainText(updates.locationArea, 120) : updates.location?.area !== void 0 ? sanitizePlainText(updates.location.area, 120) : row.location_area ?? "";
     await query(
       `UPDATE shopit_products
        SET title = $1, description = $2, category = $3, seller_price_kobo = $4, service_fee_kobo = $5, display_price_kobo = $6,
@@ -5882,7 +6162,8 @@ router.put("/products/:id", requireAuth, async (req, res) => {
     });
     return res.json({ status: true, message: "Product updated successfully." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Product Update Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update product." });
   }
 });
 router.patch("/products/:id/pin", requireAuth, async (req, res) => {
@@ -5959,7 +6240,8 @@ router.delete("/products/:id", requireAuth, async (req, res) => {
     });
     return res.json({ status: true, message: "Product deleted successfully." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Product Delete Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to delete product." });
   }
 });
 router.get("/products/:id/restock-alert", requireAuth, async (req, res) => {
@@ -5973,7 +6255,7 @@ router.get("/products/:id/restock-alert", requireAuth, async (req, res) => {
     const subscribed = resRow.rows.length > 0 && !resRow.rows[0].notified;
     return res.json({ status: true, subscribed });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to check restock alert." });
   }
 });
 router.post("/products/:id/restock-alert", requireAuth, async (req, res) => {
@@ -6009,7 +6291,7 @@ router.post("/products/:id/restock-alert", requireAuth, async (req, res) => {
       message: "Restock alert saved. You will be notified when this item is restocked."
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to save restock alert." });
   }
 });
 router.get("/sellers", async (_req, res) => {
@@ -6019,43 +6301,64 @@ router.get("/sellers", async (_req, res) => {
              u.avatar_url as u_avatar_url, u.cover_url as u_cover_url, u.deleted_at as u_deleted_at, u.is_banned as u_is_banned
       FROM shopit_sellers s
       LEFT JOIN shopit_users u ON (u.id = s.user_id OR u.id = s.id)
-      WHERE u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE)
+      WHERE (u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))
+        AND COALESCE(s.is_suspended, false) IS NOT TRUE
       ORDER BY s.created_at DESC
     `);
-    const sellers = result.rows.map((row) => ({
-      id: row.id,
-      userId: row.user_id || row.id,
-      shopName: row.shop_name,
-      ownerName: row.u_display_name || extractFirstName(row.owner_name || row.shop_name || "Seller"),
-      displayName: row.u_display_name || extractFirstName(row.owner_name || row.shop_name || "Seller"),
-      profileSlug: row.u_profile_slug || row.id,
-      logoUrl: row.logo_url || row.u_avatar_url || void 0,
-      bannerUrl: row.banner_url || row.u_cover_url || void 0,
-      avatarUrl: row.logo_url || row.u_avatar_url || void 0,
-      bio: row.bio || "",
-      campus: row.campus || "",
-      location: {
-        state: row.location_state || "Lagos",
-        city: row.location_city || row.location_state || "",
-        area: row.location_area || ""
-      },
-      locationArea: row.location_area || "",
-      isVerifiedSeller: Boolean(row.is_verified_seller),
-      verificationStatus: row.verification_status || "not_started",
-      verifiedAt: row.verified_at,
-      under18: Boolean(row.under_18),
-      badges: Array.isArray(row.badges) ? row.is_verified_seller && !row.badges.includes("verified") ? [...row.badges, "verified"] : row.badges : row.is_verified_seller ? ["verified"] : [],
-      level: 1,
-      rating: parseFloat(row.rating || 5),
-      reviewCount: 0,
-      salesCount: parseInt(row.sales_count, 10) || 0,
-      viewsCount: parseInt(row.views_count, 10) || 0,
-      vacationMode: Boolean(row.vacation_mode),
-      joinedDate: row.created_at ? new Date(row.created_at).toISOString().split("T")[0] : "2026-01-01"
-    }));
+    const reviewCountsRes = await query(
+      `SELECT seller_id, COALESCE(SUM(review_count), 0) as total_reviews
+       FROM shopit_products
+       WHERE is_paused IS NOT TRUE AND is_draft IS NOT TRUE
+       GROUP BY seller_id`
+    ).catch(() => ({ rows: [] }));
+    const reviewCountMap = /* @__PURE__ */ new Map();
+    for (const rc of reviewCountsRes.rows) {
+      reviewCountMap.set(String(rc.seller_id), (reviewCountMap.get(String(rc.seller_id)) || 0) + (parseInt(String(rc.total_reviews || "0"), 10) || 0));
+    }
+    const sellers = result.rows.map((row) => {
+      const isVerified = Boolean(
+        row.is_verified_seller || row.verification_status === "verified" || row.verification_status === "approved"
+      );
+      const rc = (reviewCountMap.get(String(row.id)) || 0) + (row.user_id && row.user_id !== row.id ? reviewCountMap.get(String(row.user_id)) || 0 : 0);
+      return {
+        id: row.id,
+        userId: row.user_id || row.id,
+        shopName: row.shop_name,
+        ownerName: row.u_display_name || extractFirstName(row.owner_name || row.shop_name || "Seller"),
+        displayName: row.u_display_name || extractFirstName(row.owner_name || row.shop_name || "Seller"),
+        profileSlug: row.u_profile_slug || row.id,
+        logoUrl: row.logo_url || row.u_avatar_url || void 0,
+        bannerUrl: row.banner_url || row.u_cover_url || void 0,
+        avatarUrl: row.logo_url || row.u_avatar_url || void 0,
+        bio: row.bio || "",
+        campus: row.campus || "",
+        location: {
+          state: row.location_state || "Lagos",
+          city: row.location_city || row.location_state || "",
+          area: row.location_area || ""
+        },
+        locationArea: row.location_area || "",
+        isVerifiedSeller: isVerified,
+        verificationStatus: isVerified ? "verified" : row.verification_status || "not_started",
+        verificationTier: resolveSellerVerificationTier(row, isVerified),
+        isSuspended: Boolean(row.is_suspended),
+        suspensionReason: row.suspension_reason || void 0,
+        verifiedAt: row.verified_at,
+        under18: Boolean(row.under_18),
+        badges: mergeSellerBadges(row.badges, isVerified),
+        level: 1,
+        rating: parseFloat(row.rating || 5),
+        reviewCount: rc,
+        salesCount: parseInt(row.sales_count, 10) || 0,
+        viewsCount: parseInt(row.views_count, 10) || 0,
+        vacationMode: Boolean(row.vacation_mode),
+        joinedDate: row.created_at ? new Date(row.created_at).toISOString().split("T")[0] : "2026-01-01"
+      };
+    });
     return res.json({ status: true, sellers });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Sellers List Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to load sellers." });
   }
 });
 router.get("/sellers/:id", async (req, res) => {
@@ -6073,6 +6376,16 @@ router.get("/sellers/:id", async (req, res) => {
       return res.status(404).json({ status: false, message: "Seller not found." });
     }
     const row = result.rows[0];
+    const isVerified = Boolean(
+      row.is_verified_seller || row.verification_status === "verified" || row.verification_status === "approved"
+    );
+    const revSumRes = await query(
+      `SELECT COALESCE(SUM(review_count), 0) as total_reviews
+       FROM shopit_products
+       WHERE (seller_id = $1 OR seller_id = $2) AND is_paused IS NOT TRUE AND is_draft IS NOT TRUE`,
+      [row.id, row.user_id || row.id]
+    ).catch(() => ({ rows: [{ total_reviews: 0 }] }));
+    const reviewCount = parseInt(String(revSumRes.rows[0]?.total_reviews || "0"), 10) || 0;
     return res.json({
       status: true,
       seller: {
@@ -6092,12 +6405,16 @@ router.get("/sellers/:id", async (req, res) => {
           area: row.location_area || ""
         },
         locationArea: row.location_area || "",
-        isVerifiedSeller: Boolean(row.is_verified_seller),
-        verificationStatus: row.verification_status || "not_started",
+        isVerifiedSeller: isVerified,
+        verificationStatus: isVerified ? "verified" : row.verification_status || "not_started",
+        verificationTier: resolveSellerVerificationTier(row, isVerified),
+        isSuspended: Boolean(row.is_suspended),
+        suspensionReason: row.suspension_reason || void 0,
         verifiedAt: row.verified_at,
         under18: Boolean(row.under_18),
-        badges: Array.isArray(row.badges) ? row.is_verified_seller && !row.badges.includes("verified") ? [...row.badges, "verified"] : row.badges : row.is_verified_seller ? ["verified"] : [],
+        badges: mergeSellerBadges(row.badges, isVerified),
         rating: parseFloat(row.rating || 5),
+        reviewCount,
         salesCount: parseInt(row.sales_count, 10) || 0,
         viewsCount: parseInt(row.views_count, 10) || 0,
         vacationMode: Boolean(row.vacation_mode),
@@ -6105,7 +6422,8 @@ router.get("/sellers/:id", async (req, res) => {
       }
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Seller Fetch Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to load seller shop." });
   }
 });
 router.put("/sellers/:id", requireAuth, async (req, res) => {
@@ -6116,12 +6434,18 @@ router.put("/sellers/:id", requireAuth, async (req, res) => {
       return res.status(403).json({ status: false, message: "Forbidden." });
     }
     const { shopName, bio, campus, location, vacationMode } = req.body;
-    if (shopName) {
-      const sc = containsForbiddenContactInfo(String(shopName));
+    const cleanShopName = shopName !== void 0 && shopName !== null ? sanitizePlainText(shopName, 120) : void 0;
+    const cleanBio = bio !== void 0 && bio !== null ? sanitizePlainText(bio, 1e3) : void 0;
+    const cleanCampus = campus !== void 0 && campus !== null ? sanitizePlainText(campus, 120) : void 0;
+    const cleanState = location?.state !== void 0 && location?.state !== null ? sanitizePlainText(location.state, 60) : void 0;
+    const cleanCity = location?.city !== void 0 && location?.city !== null ? sanitizePlainText(location.city, 80) : void 0;
+    const cleanArea = location?.area !== void 0 && location?.area !== null ? sanitizePlainText(location.area, 120) : void 0;
+    if (cleanShopName) {
+      const sc = containsForbiddenContactInfo(cleanShopName);
       if (sc.blocked) return res.status(400).json({ status: false, message: `Shop name: ${sc.reason}` });
     }
-    if (bio) {
-      const bc = containsForbiddenContactInfo(String(bio));
+    if (cleanBio) {
+      const bc = containsForbiddenContactInfo(cleanBio);
       if (bc.blocked) return res.status(400).json({ status: false, message: `Shop bio: ${bc.reason}` });
     }
     await query(
@@ -6135,26 +6459,27 @@ router.put("/sellers/:id", requireAuth, async (req, res) => {
            vacation_mode = COALESCE($7, vacation_mode),
            updated_at = NOW()
        WHERE id = $8 OR user_id = $8`,
-      [shopName, bio, campus, location?.state, location?.city, location?.area, vacationMode, id]
+      [cleanShopName ?? null, cleanBio ?? null, cleanCampus ?? null, cleanState ?? null, cleanCity ?? null, cleanArea ?? null, vacationMode ?? null, id]
     );
     await logAuditEvent({
       action: "SELLER_PROFILE_UPDATED",
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: "seller", id },
-      details: { shopName, campus, vacationMode },
+      details: { shopName: cleanShopName, campus: cleanCampus, vacationMode },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
     return res.json({ status: true, message: "Seller profile updated." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Seller Update Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update seller profile." });
   }
 });
 router.post("/sellers/upgrade", requireAuth, async (req, res) => {
   try {
     const authUser = req.user;
     const { shopName, bio, campus, location, locationArea, under18, guardianName } = req.body || {};
-    const cleanShopName = String(shopName || "").trim().slice(0, 120);
+    const cleanShopName = sanitizePlainText(shopName, 120);
     if (!cleanShopName || cleanShopName.length < 2) {
       return res.status(400).json({ status: false, message: "Please provide a valid shop name (at least 2 characters)." });
     }
@@ -6162,7 +6487,8 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
     if (sc.blocked) {
       return res.status(400).json({ status: false, message: `Shop name: ${sc.reason}` });
     }
-    if (under18 && (!guardianName || !String(guardianName).trim())) {
+    const cleanGuardianName = guardianName ? sanitizePlainText(guardianName, 80) : "";
+    if (under18 && !cleanGuardianName) {
       return res.status(400).json({ status: false, message: "Youth sellers under 18 require parent/guardian consent." });
     }
     const userRes = await query("SELECT * FROM shopit_users WHERE id = $1", [authUser.userId]);
@@ -6170,11 +6496,11 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
       return res.status(404).json({ status: false, message: "User account not found." });
     }
     const uRow = userRes.rows[0];
-    const resolvedState = String(location?.state || uRow.location_state || "Lagos").trim();
-    const resolvedCity = String(location?.city || resolvedState || "Lagos").trim();
-    const resolvedCampus = campus !== void 0 ? String(campus).trim() : uRow.campus || "";
-    const resolvedArea = String(locationArea || location?.area || resolvedCampus || uRow.location_area || "").trim();
-    const resolvedBio = String(bio || "").trim().slice(0, 1e3);
+    const resolvedState = sanitizePlainText(location?.state || uRow.location_state || "Lagos", 60) || "Lagos";
+    const resolvedCity = sanitizePlainText(location?.city || resolvedState || "Lagos", 80) || "Lagos";
+    const resolvedCampus = campus !== void 0 ? sanitizePlainText(campus, 120) : uRow.campus || "";
+    const resolvedArea = sanitizePlainText(locationArea || location?.area || resolvedCampus || uRow.location_area || "", 120);
+    const resolvedBio = sanitizePlainText(bio || "", 1e3);
     const bc = containsForbiddenContactInfo(resolvedBio);
     if (bc.blocked) {
       return res.status(400).json({ status: false, message: `Shop bio: ${bc.reason}` });
@@ -6206,7 +6532,7 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
-          guardianName ? String(guardianName).trim() : null,
+          cleanGuardianName || null,
           sellerId
         ]
       );
@@ -6216,8 +6542,8 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
           id, user_id, shop_name, owner_name, email, bio, campus,
           location_state, location_city, location_area,
           under_18, guardian_consent, guardian_name,
-          is_verified_seller, verification_status, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'not_started', NOW(), NOW())`,
+          is_verified_seller, verification_status, verification_tier, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'not_started', 'none', NOW(), NOW())`,
         [
           sellerId,
           authUser.userId,
@@ -6231,7 +6557,7 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
-          guardianName ? String(guardianName).trim() : null
+          cleanGuardianName || null
         ]
       );
     }
@@ -6330,7 +6656,7 @@ router.get("/cart", requireAuth, async (req, res) => {
     const items = result.rows.length > 0 && Array.isArray(result.rows[0].items) ? result.rows[0].items : [];
     return res.json({ status: true, items });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load cart." });
   }
 });
 router.put("/cart", requireAuth, async (req, res) => {
@@ -6357,7 +6683,7 @@ router.put("/cart", requireAuth, async (req, res) => {
     });
     return res.json({ status: true, message: "Cart saved to database." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to save cart." });
   }
 });
 router.get("/wishlist", requireAuth, async (req, res) => {
@@ -6367,7 +6693,7 @@ router.get("/wishlist", requireAuth, async (req, res) => {
     const productIds = result.rows.length > 0 && Array.isArray(result.rows[0].product_ids) ? result.rows[0].product_ids : [];
     return res.json({ status: true, productIds });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load wishlist." });
   }
 });
 router.put("/wishlist", requireAuth, async (req, res) => {
@@ -6391,7 +6717,7 @@ router.put("/wishlist", requireAuth, async (req, res) => {
     });
     return res.json({ status: true, message: "Wishlist saved to database." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to save wishlist." });
   }
 });
 router.get("/orders", requireAuth, async (req, res) => {
@@ -6476,7 +6802,8 @@ router.get("/orders", requireAuth, async (req, res) => {
         shippedAt: row.shipped_at,
         deliveredAt: row.delivered_at,
         completedAt: row.completed_at,
-        hasReview: Boolean(row.has_review)
+        hasReview: Boolean(row.has_review),
+        reviewedProductIds: parseJsonCol(row.reviewed_product_ids, [])
       };
     });
     return res.json({
@@ -6487,7 +6814,8 @@ router.get("/orders", requireAuth, async (req, res) => {
       totalPages: Math.ceil(total / limit) || 1
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Orders List Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to retrieve orders." });
   }
 });
 router.post("/orders", requirePaymentsEnabled2, requireAuth, async (_req, res) => {
@@ -6638,7 +6966,7 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
         for (const item of items) {
           if (item.sellerId) {
             const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-            const itemKobo = Math.round(Number(item.sellerPrice || 0) * 100) * qty;
+            const itemKobo = (Number(item.sellerPriceKobo) || nairaToKobo(item.sellerPrice)) * qty;
             sellerTotals[item.sellerId] = (sellerTotals[item.sellerId] || 0) + itemKobo;
           }
         }
@@ -6755,31 +7083,29 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
     if (result.code === 200 && result.cancelledPaidOrder) {
       const ord = result.cancelledPaidOrder;
       const items = Array.isArray(ord.items) ? ord.items : [];
-      const flwSecret = (process.env.FLW_SECRET_KEY || "").trim().replace(/^["']|["']$/g, "");
-      if (process.env.PAYMENTS_ENABLED === "true" && flwSecret && ord.payment_reference) {
+      const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || "").trim().replace(/^["']|["']$/g, "");
+      if (process.env.PAYMENTS_ENABLED === "true" && paystackSecret && ord.payment_reference) {
         try {
-          const payRes = await query("SELECT data FROM shopit_payments WHERE reference = $1 OR order_id = $2 LIMIT 1", [
-            ord.payment_reference,
-            id
-          ]);
-          const payData = payRes.rows[0]?.data || {};
-          const flwTxId = payData?.flwTransactionId || payData?.id;
-          const refundNaira = koboToNaira(ord.grand_total_kobo || 0);
-          if (flwTxId && refundNaira > 0) {
-            const flwRes = await fetch(`https://api.flutterwave.com/v3/transactions/${encodeURIComponent(String(flwTxId))}/refund`, {
-              method: "POST",
-              headers: { Authorization: `Bearer ${flwSecret}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ amount: refundNaira, comments: `Buyer cancelled unpacked Order #${id}` })
-            });
-            if (flwRes.ok) {
-              await query("UPDATE shopit_payments SET status = $1, updated_at = NOW() WHERE reference = $2", [
-                "refunded",
-                ord.payment_reference
-              ]);
-            }
+          const refundRes = await fetch("https://api.paystack.co/refund", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${paystackSecret}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              transaction: ord.payment_reference,
+              customer_note: `Order #${id} cancelled before packing`
+            })
+          });
+          const refundData = await refundRes.json().catch(() => ({}));
+          if (refundRes.ok && refundData?.status === true) {
+            await query("UPDATE shopit_payments SET status = $1, updated_at = NOW() WHERE reference = $2", [
+              "refunded",
+              ord.payment_reference
+            ]);
           }
         } catch (refundErr) {
-          console.warn("[Order Cancel Gateway Refund Warning]:", refundErr?.message || refundErr);
+          console.warn("[Order Cancel Paystack Refund Warning]:", refundErr?.message || refundErr);
         }
       }
       for (const sId of Array.from(new Set(items.map((i) => i.sellerId).filter(Boolean)))) {
@@ -6809,7 +7135,8 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
     }
     return res.status(result.code).json(result.body);
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Order Status Update Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update order status." });
   }
 });
 router.post("/orders/:id/review", requireAuth, async (req, res) => {
@@ -6821,9 +7148,17 @@ router.post("/orders/:id/review", requireAuth, async (req, res) => {
     if (!Number.isFinite(numRating) || numRating < 1 || numRating > 5) {
       return res.status(400).json({ status: false, message: "Rating must be between 1 and 5 stars." });
     }
-    const cleanComment = String(comment || "").trim().slice(0, 600);
+    const cleanComment = sanitizePlainText(comment, 600);
     if (cleanComment.length < 3) {
       return res.status(400).json({ status: false, message: "Please write at least a brief review comment." });
+    }
+    const antiBypassCheck = containsForbiddenContactInfo(cleanComment);
+    if (antiBypassCheck.blocked) {
+      return res.status(400).json({
+        status: false,
+        error: "REVIEW_CONTACT_BLOCKED",
+        message: antiBypassCheck.reason || "Links and phone numbers are not allowed in reviews."
+      });
     }
     const txResult = await withTransaction(async (client) => {
       const ordRes = await client.query("SELECT * FROM shopit_orders WHERE id = $1 FOR UPDATE", [id]);
@@ -6835,88 +7170,93 @@ router.post("/orders/:id/review", requireAuth, async (req, res) => {
         return { code: 403, body: { status: false, message: "Only the buyer of this order can leave a review." } };
       }
       if (!["delivered", "completed"].includes(order.status)) {
-        return { code: 400, body: { status: false, message: "You can review an order once it has been delivered or completed." } };
+        return { code: 400, body: { status: false, message: "You can review an order once it has been marked delivered." } };
       }
-      if (order.has_review) {
-        return { code: 409, body: { status: false, message: "You have already reviewed this order." } };
+      const items = Array.isArray(order.items) ? order.items : parseJsonCol(order.items, []);
+      if (productId && !items.some((i) => i.productId === productId)) {
+        return { code: 400, body: { status: false, message: "Selected product does not belong to this order." } };
       }
-      const items = Array.isArray(order.items) ? order.items : [];
       const targetItem = productId ? items.find((i) => i.productId === productId) : items[0];
       const targetProductId = targetItem?.productId || items[0]?.productId;
       if (!targetProductId) {
         return { code: 400, body: { status: false, message: "No product associated with this order." } };
       }
-      const prodRes = await client.query("SELECT id, seller_id, reviews FROM shopit_products WHERE id = $1 FOR UPDATE", [targetProductId]);
+      const reviewedProductIds = Array.isArray(order.reviewed_product_ids) ? order.reviewed_product_ids : parseJsonCol(order.reviewed_product_ids, []);
+      const effectiveReviewed = new Set(reviewedProductIds);
+      if (order.has_review && effectiveReviewed.size === 0 && items[0]?.productId) {
+        effectiveReviewed.add(String(items[0].productId));
+      }
+      if (effectiveReviewed.has(targetProductId)) {
+        return { code: 409, body: { status: false, message: "You have already reviewed this item for this order." } };
+      }
+      const dupCheck = await client.query(
+        "SELECT id FROM shopit_reviews WHERE order_id = $1 AND product_id = $2 LIMIT 1",
+        [id, targetProductId]
+      );
+      if (dupCheck.rows.length > 0) {
+        return { code: 409, body: { status: false, message: "You have already reviewed this item for this order." } };
+      }
+      const prodRes = await client.query("SELECT id, seller_id FROM shopit_products WHERE id = $1 FOR UPDATE", [targetProductId]);
       if (prodRes.rows.length === 0) {
         return { code: 404, body: { status: false, message: "Product listing no longer exists." } };
       }
       const prod = prodRes.rows[0];
-      const existingReviews = Array.isArray(prod.reviews) ? prod.reviews : [];
       const uRes = await client.query(
-        "SELECT name, display_name, avatar_url, profile_slug FROM shopit_users WHERE id = $1 LIMIT 1",
+        "SELECT name, display_name FROM shopit_users WHERE id = $1 LIMIT 1",
         [user.userId]
       );
       const uRow = uRes.rows[0];
-      const reviewerName = uRow?.display_name || extractFirstName(uRow?.name || user.name || "Member");
-      const reviewEntry = {
-        id: `rev_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`,
+      const anonymousDisplayName = anonymizeReviewerDisplayName(uRow?.display_name || uRow?.name || user.name || "Verified buyer");
+      const reviewId = `rev_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`;
+      await client.query(
+        `INSERT INTO shopit_reviews (
+          id, product_id, seller_id, order_id, reviewer_id, reviewer_display_name,
+          rating, comment, is_hidden, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, NOW(), NOW())`,
+        [
+          reviewId,
+          targetProductId,
+          prod.seller_id,
+          id,
+          user.userId,
+          anonymousDisplayName,
+          numRating,
+          cleanComment
+        ]
+      );
+      effectiveReviewed.add(targetProductId);
+      const nextReviewedIds = Array.from(effectiveReviewed);
+      const distinctOrderProductIds = Array.from(new Set(items.map((i) => String(i.productId || "")).filter(Boolean)));
+      const allItemsReviewed = distinctOrderProductIds.length > 0 && distinctOrderProductIds.every((pid) => effectiveReviewed.has(pid));
+      await client.query(
+        "UPDATE shopit_orders SET reviewed_product_ids = $1::jsonb, has_review = $2, updated_at = NOW() WHERE id = $3",
+        [JSON.stringify(nextReviewedIds), allItemsReviewed, id]
+      );
+      const rebuilt = await rebuildProductReviewStats((sql, p) => client.query(sql, p), targetProductId);
+      const savedReview = rebuilt.reviews.find((r) => r.id === reviewId) || {
+        id: reviewId,
         productId: targetProductId,
-        reviewerId: user.userId,
-        reviewerName,
-        reviewerAvatarUrl: uRow?.avatar_url || void 0,
-        reviewerProfileSlug: uRow?.profile_slug || void 0,
+        orderId: id,
+        reviewerName: anonymousDisplayName,
         rating: numRating,
         comment: cleanComment,
         date: (/* @__PURE__ */ new Date()).toISOString().split("T")[0],
         verifiedPurchase: true
       };
-      const updatedReviews = [reviewEntry, ...existingReviews];
-      const newCount = updatedReviews.length;
-      const newAvg = Number(
-        (updatedReviews.reduce((sum, r) => sum + Number(r.rating || 5), 0) / newCount).toFixed(2)
-      );
-      await client.query(
-        "UPDATE shopit_products SET reviews = $1, review_count = $2, rating = $3, updated_at = NOW() WHERE id = $4",
-        [JSON.stringify(updatedReviews), newCount, newAvg, targetProductId]
-      );
-      await client.query(
-        "UPDATE shopit_orders SET has_review = true, updated_at = NOW() WHERE id = $1",
-        [id]
-      );
-      if (prod.seller_id) {
-        const sellerProdsRes = await client.query(
-          "SELECT rating, review_count FROM shopit_products WHERE seller_id = $1 AND review_count > 0",
-          [prod.seller_id]
-        );
-        if (sellerProdsRes.rows.length > 0) {
-          let totalWeight = 0;
-          let weightedSum = 0;
-          for (const sp of sellerProdsRes.rows) {
-            const c = parseInt(String(sp.review_count || "0"), 10);
-            const r = parseFloat(String(sp.rating || "5"));
-            totalWeight += c;
-            weightedSum += c * r;
-          }
-          if (totalWeight > 0) {
-            const sellerAvg = Number((weightedSum / totalWeight).toFixed(2));
-            await client.query(
-              "UPDATE shopit_sellers SET rating = $1, updated_at = NOW() WHERE id = $2 OR user_id = $2",
-              [sellerAvg, prod.seller_id]
-            );
-          }
-        }
-      }
       return {
         code: 201,
         body: {
           status: true,
-          review: reviewEntry,
-          rating: newAvg,
-          reviewCount: newCount,
+          review: savedReview,
+          reviews: rebuilt.reviews,
+          rating: rebuilt.rating,
+          reviewCount: rebuilt.reviewCount,
+          reviewedProductIds: nextReviewedIds,
+          hasReview: allItemsReviewed,
           productId: targetProductId,
-          message: "Thank you for rating your artisan!"
+          message: "Thank you for rating your order!"
         },
-        audit: { orderId: id, productId: targetProductId, rating: numRating }
+        audit: { orderId: id, productId: targetProductId, rating: numRating, reviewId }
       };
     });
     if (txResult.code === 201 && txResult.audit) {
@@ -6931,7 +7271,184 @@ router.post("/orders/:id/review", requireAuth, async (req, res) => {
     }
     return res.status(txResult.code).json(txResult.body);
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Order Review Submit Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to submit review." });
+  }
+});
+router.post("/products/:productId/reviews/:reviewId/reply", requireAuth, async (req, res) => {
+  try {
+    const user = req.user;
+    const { productId, reviewId } = req.params;
+    const cleanReply = sanitizePlainText(req.body?.reply || req.body?.comment, 500);
+    if (cleanReply.length < 3) {
+      return res.status(400).json({ status: false, message: "Reply must be at least 3 characters." });
+    }
+    const antiBypassCheck = containsForbiddenContactInfo(cleanReply);
+    if (antiBypassCheck.blocked) {
+      return res.status(400).json({
+        status: false,
+        error: "REPLY_CONTACT_BLOCKED",
+        message: antiBypassCheck.reason || "Links and phone numbers are not allowed in review replies."
+      });
+    }
+    const txResult = await withTransaction(async (client) => {
+      const prodRes = await client.query(
+        "SELECT id, seller_id, seller_shop_name FROM shopit_products WHERE id = $1 LIMIT 1",
+        [productId]
+      );
+      if (prodRes.rows.length === 0) {
+        return { code: 404, body: { status: false, message: "Product not found." } };
+      }
+      const prod = prodRes.rows[0];
+      if (!isUserSellerOwner(user, prod.seller_id) && user.role !== "admin") {
+        return { code: 403, body: { status: false, message: "Only the seller of this item can reply to its reviews." } };
+      }
+      const revRes = await client.query(
+        "SELECT * FROM shopit_reviews WHERE id = $1 AND product_id = $2 FOR UPDATE",
+        [reviewId, productId]
+      );
+      if (revRes.rows.length === 0) {
+        return { code: 404, body: { status: false, message: "Review not found." } };
+      }
+      const rev = revRes.rows[0];
+      if (rev.seller_reply && String(rev.seller_reply).trim().length > 0) {
+        return { code: 409, body: { status: false, message: "You have already replied to this review. Only one reply per review is allowed." } };
+      }
+      const authorLabel = prod.seller_shop_name || "Seller";
+      await client.query(
+        `UPDATE shopit_reviews
+         SET seller_reply = $1, seller_replied_at = NOW(), seller_reply_author = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [cleanReply, authorLabel.slice(0, 120), reviewId]
+      );
+      const rebuilt = await rebuildProductReviewStats((sql, p) => client.query(sql, p), productId);
+      const updatedRev = rebuilt.reviews.find((r) => r.id === reviewId);
+      return {
+        code: 200,
+        body: {
+          status: true,
+          review: updatedRev,
+          reviews: rebuilt.reviews,
+          rating: rebuilt.rating,
+          reviewCount: rebuilt.reviewCount,
+          message: "Reply posted to review."
+        }
+      };
+    });
+    return res.status(txResult.code).json(txResult.body);
+  } catch (err) {
+    console.error("[Review Reply Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to post review reply." });
+  }
+});
+router.get("/admin/reviews", requireModerator, async (req, res) => {
+  try {
+    const hiddenFilter = String(req.query.hidden || "all").toLowerCase();
+    const search = String(req.query.q || "").trim().toLowerCase();
+    const rowsRes = await query(
+      `SELECT r.*, p.title as product_title, p.seller_shop_name
+       FROM shopit_reviews r
+       LEFT JOIN shopit_products p ON p.id = r.product_id
+       ORDER BY r.created_at DESC
+       LIMIT 250`
+    );
+    const reviews = rowsRes.rows.filter((r) => {
+      if (hiddenFilter === "hidden" && !r.is_hidden) return false;
+      if (hiddenFilter === "visible" && r.is_hidden) return false;
+      if (search) {
+        const hay = `${r.comment || ""} ${r.product_title || ""} ${r.seller_shop_name || ""} ${r.reviewer_display_name || ""}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    }).map((r) => ({
+      id: r.id,
+      productId: r.product_id,
+      productTitle: r.product_title || "Marketplace Product",
+      sellerId: r.seller_id,
+      sellerShopName: r.seller_shop_name || "Artisan Shop",
+      orderId: r.order_id || void 0,
+      reviewerName: anonymizeReviewerDisplayName(r.reviewer_display_name),
+      rating: Number(r.rating || 5),
+      comment: r.comment,
+      sellerReply: r.seller_reply || void 0,
+      sellerRepliedAt: r.seller_replied_at ? new Date(r.seller_replied_at).toISOString() : void 0,
+      isHidden: Boolean(r.is_hidden),
+      hiddenReason: r.hidden_reason || void 0,
+      hiddenBy: r.hidden_by || void 0,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : (/* @__PURE__ */ new Date()).toISOString()
+    }));
+    return res.json({ status: true, reviews });
+  } catch (err) {
+    console.error("[Admin Reviews Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to load reviews." });
+  }
+});
+router.patch("/admin/reviews/:reviewId", requireModerator, async (req, res) => {
+  try {
+    const user = req.user;
+    const { reviewId } = req.params;
+    const isHidden = Boolean(req.body?.isHidden);
+    const reason = req.body?.reason ? sanitizePlainText(req.body.reason, 300) : null;
+    const existing = await query("SELECT id, product_id FROM shopit_reviews WHERE id = $1 LIMIT 1", [reviewId]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Review not found." });
+    }
+    const productId = existing.rows[0].product_id;
+    await withTransaction(async (client) => {
+      await client.query(
+        `UPDATE shopit_reviews
+         SET is_hidden = $1,
+             hidden_reason = $2,
+             hidden_by = $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [isHidden, isHidden ? reason : null, isHidden ? user.email : null, reviewId]
+      );
+      await rebuildProductReviewStats((sql, p) => client.query(sql, p), productId);
+    });
+    await logAuditEvent({
+      action: isHidden ? "ADMIN_REVIEW_HIDDEN" : "ADMIN_REVIEW_UNHIDDEN",
+      actor: { id: user.userId, email: user.email, role: user.role },
+      target: { type: "review", id: reviewId },
+      details: { productId, isHidden, reason },
+      ip: req.ip,
+      userAgent: req.get("user-agent")
+    });
+    return res.json({
+      status: true,
+      isHidden,
+      message: isHidden ? "Review hidden from public listings and excluded from rating averages." : "Review restored to public visibility."
+    });
+  } catch (err) {
+    console.error("[Admin Hide Review Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update review visibility." });
+  }
+});
+router.delete("/admin/reviews/:reviewId", requireModerator, async (req, res) => {
+  try {
+    const user = req.user;
+    const { reviewId } = req.params;
+    const existing = await query("SELECT id, product_id FROM shopit_reviews WHERE id = $1 LIMIT 1", [reviewId]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Review not found." });
+    }
+    const productId = existing.rows[0].product_id;
+    await withTransaction(async (client) => {
+      await client.query("DELETE FROM shopit_reviews WHERE id = $1", [reviewId]);
+      await rebuildProductReviewStats((sql, p) => client.query(sql, p), productId);
+    });
+    await logAuditEvent({
+      action: "ADMIN_REVIEW_DELETED",
+      actor: { id: user.userId, email: user.email, role: user.role },
+      target: { type: "review", id: reviewId },
+      details: { productId },
+      ip: req.ip,
+      userAgent: req.get("user-agent")
+    });
+    return res.json({ status: true, message: "Review deleted permanently and rating averages recalculated." });
+  } catch (err) {
+    console.error("[Admin Delete Review Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to delete review." });
   }
 });
 async function processEscrowAutoRelease(batchLimit = 50) {
@@ -6971,7 +7488,7 @@ async function processEscrowAutoRelease(batchLimit = 50) {
         for (const item of items) {
           if (item.sellerId) {
             const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-            const itemKobo = Math.round(Number(item.sellerPrice || 0) * 100) * qty;
+            const itemKobo = (Number(item.sellerPriceKobo) || nairaToKobo(item.sellerPrice)) * qty;
             sellerTotals[item.sellerId] = (sellerTotals[item.sellerId] || 0) + itemKobo;
           }
         }
@@ -7037,7 +7554,15 @@ async function processEscrowAutoRelease(batchLimit = 50) {
         );
         return true;
       });
-      if (released) releasedIds.push(candidate.id);
+      if (released) {
+        releasedIds.push(candidate.id);
+        await logAuditEvent({
+          action: "ESCROW_AUTO_RELEASED",
+          actor: { id: "cron", email: "system@shopit.ng", role: "system" },
+          target: { type: "order", id: candidate.id },
+          details: { orderId: candidate.id }
+        });
+      }
     }
     return { releasedCount: releasedIds.length, orderIds: releasedIds };
   } catch (err) {
@@ -7143,7 +7668,8 @@ router.get("/wallet", requirePaymentsEnabled2, requireAuth, async (req, res) => 
       }
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Wallet Read Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to load wallet." });
   }
 });
 router.post("/wallet/payout-account", requirePaymentsEnabled2, requireAuth, async (req, res) => {
@@ -7160,12 +7686,12 @@ router.post("/wallet/payout-account", requirePaymentsEnabled2, requireAuth, asyn
     if (!otpCode) {
       return res.status(400).json({ status: false, message: "Email OTP authorization code is required to link a payout account." });
     }
-    const flwSecret = (process.env.FLW_SECRET_KEY || "").trim().replace(/^["']|["']$/g, "");
-    if (!flwSecret) {
+    const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || "").trim().replace(/^["']|["']$/g, "");
+    if (!paystackSecret) {
       return res.status(503).json({
         status: false,
         error: "PAYMENT_GATEWAY_NOT_CONFIGURED",
-        message: "Bank account resolution is unavailable because FLW_SECRET_KEY is not configured."
+        message: "Bank account resolution is unavailable because payment gateway secret is not configured."
       });
     }
     const otpCheck = await verifyAndConsumeOtp(user.email, "payout_account", String(otpCode).trim());
@@ -7179,31 +7705,29 @@ router.post("/wallet/payout-account", requirePaymentsEnabled2, requireAuth, asyn
     let resolveRes;
     let resolveData;
     try {
-      resolveRes = await fetch("https://api.flutterwave.com/v3/accounts/resolve", {
-        method: "POST",
+      const resolveUrl = `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(cleanAccountNumber)}&bank_code=${encodeURIComponent(cleanBankCode)}`;
+      resolveRes = await fetch(resolveUrl, {
+        method: "GET",
         headers: {
-          Authorization: `Bearer ${flwSecret}`,
+          Authorization: `Bearer ${paystackSecret}`,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({
-          account_number: cleanAccountNumber,
-          account_bank: cleanBankCode
-        }),
         signal: controller.signal
       });
       resolveData = await resolveRes.json().catch(() => ({}));
     } catch (err) {
-      return res.status(502).json({ status: false, message: `Bank account verification error: ${err.message}` });
+      console.error("[Bank Resolve Error]:", err?.message || err);
+      return res.status(502).json({ status: false, message: "Bank account verification service is temporarily unavailable." });
     } finally {
       clearTimeout(timeout);
     }
-    if (!resolveRes.ok || resolveData?.status !== "success" || !resolveData?.data?.account_name) {
+    if (!resolveRes.ok || resolveData?.status !== true || !resolveData?.data?.account_name) {
       return res.status(400).json({
         status: false,
-        message: resolveData?.message || "Could not resolve this bank account number with Flutterwave."
+        message: "Could not verify this bank account number. Please confirm the bank and 10-digit account number."
       });
     }
-    const resolvedAccountName = String(resolveData.data.account_name).trim().toUpperCase();
+    const resolvedAccountName = sanitizePlainText(resolveData.data.account_name, 120).toUpperCase();
     const sellerId = user.sellerId || user.userId;
     const sellerRes = await query(
       `SELECT s.verification_status, s.verified_legal_name, s.guardian_name, s.guardian_consent, s.under_18, u.age
@@ -7250,9 +7774,9 @@ router.post("/wallet/payout-account", requirePaymentsEnabled2, requireAuth, asyn
     const newAccount = {
       id: `acc_${Date.now()}`,
       bankCode: cleanBankCode,
-      bankName: String(bankName).trim(),
+      bankName: sanitizePlainText(bankName, 80),
       accountNumber: cleanAccountNumber,
-      accountName: resolvedAccountName || String(accountName || "").trim().toUpperCase(),
+      accountName: resolvedAccountName || sanitizePlainText(accountName || "", 120).toUpperCase(),
       isVerified: true,
       isMinorGuardianAccount: isMinorSeller,
       guardianName: isMinorSeller ? expectedLegalName : void 0,
@@ -7286,10 +7810,11 @@ router.post("/wallet/payout-account", requirePaymentsEnabled2, requireAuth, asyn
     return res.json({
       status: true,
       account: newAccount,
-      message: isMinorSeller ? "Guardian payout account verified via Flutterwave. Requires one-time Admin approval and 24-hour cooling period before withdrawals." : "Payout account verified via Flutterwave and added with 24-hour cooling period."
+      message: isMinorSeller ? "Guardian payout account verified via Paystack. Requires one-time Admin approval and 24-hour cooling period before withdrawals." : "Payout account verified via Paystack and added with 24-hour cooling period."
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Payout Account Link Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to link payout bank account." });
   }
 });
 function mapConversationRow(row, userMap, unreadStats, isBlocked = false) {
@@ -7400,7 +7925,7 @@ router.get("/chat/conversations", requireAuth, async (req, res) => {
     );
     return res.json({ status: true, conversations });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load chat conversations." });
   }
 });
 router.get("/chat/unread-count", requireAuth, async (req, res) => {
@@ -7426,6 +7951,11 @@ router.get("/chat/unread-count", requireAuth, async (req, res) => {
 router.post("/chat/conversations", requireAuth, async (req, res) => {
   try {
     const user = req.user;
+    const rl = await checkAndRecordRateLimit(`chat_start:${user.userId}`, 20, 10 * 60 * 1e3);
+    if (!rl.allowed) {
+      res.setHeader("Retry-After", String(rl.retryAfterSeconds || 60));
+      return res.status(429).json({ status: false, message: "Too many new conversations started. Please wait before starting another chat." });
+    }
     const { sellerId, productId, productTitle, productImage, orderId } = req.body || {};
     if (!sellerId) {
       return res.status(400).json({ status: false, message: "sellerId is required." });
@@ -7580,8 +8110,11 @@ router.post("/chat/conversations", requireAuth, async (req, res) => {
         }
       }
     }
-    let resolvedTitle = verifiedProduct?.title || (productTitle ? String(productTitle).trim().slice(0, 200) : null);
+    let resolvedTitle = verifiedProduct?.title || (productTitle ? sanitizePlainText(productTitle, 200) : null);
     let resolvedImage = productImage ? String(productImage).trim() : null;
+    if (resolvedImage && !isValidImageSource(resolvedImage)) {
+      resolvedImage = null;
+    }
     if (verifiedProduct && !resolvedImage && Array.isArray(verifiedProduct.images) && verifiedProduct.images[0]) {
       resolvedImage = verifiedProduct.images[0];
     }
@@ -7640,7 +8173,8 @@ router.post("/chat/conversations", requireAuth, async (req, res) => {
       conversation: mapConversationRow(insertRes.rows[0], userMap, { unreadBuyer: 0, unreadSeller: 0 }, false)
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Chat Start Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to start conversation." });
   }
 });
 router.post("/chat/conversations/:id/read", requireAuth, async (req, res) => {
@@ -7676,7 +8210,7 @@ router.post("/chat/conversations/:id/read", requireAuth, async (req, res) => {
     const counts = unreadMap.get(id) || { unreadBuyer: 0, unreadSeller: 0 };
     return res.json({ status: true, conversationId: id, ...counts });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to mark messages as read." });
   }
 });
 router.get("/chat/conversations/:id/messages", requireAuth, async (req, res) => {
@@ -7764,12 +8298,17 @@ router.get("/chat/conversations/:id/messages", requireAuth, async (req, res) => 
       })
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load chat messages." });
   }
 });
 router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) => {
   try {
     const user = req.user;
+    const rl = await checkAndRecordRateLimit(`chat_msg:${user.userId}`, 45, 60 * 1e3);
+    if (!rl.allowed) {
+      res.setHeader("Retry-After", String(rl.retryAfterSeconds || 10));
+      return res.status(429).json({ status: false, message: "Sending messages too quickly. Please wait a moment." });
+    }
     const { id } = req.params;
     const check = rejectUnknownFields(req.body || {}, ["content", "presetOffer", "attachment"]);
     if (!check.ok) {
@@ -7843,6 +8382,9 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
       if (fRow.conversation_id && fRow.conversation_id !== id) {
         return res.status(403).json({ status: false, message: "This file is attached to a different conversation." });
       }
+      if (!String(fRow.mime_type || "").startsWith("image/")) {
+        return res.status(400).json({ status: false, message: "Only verified image attachments are permitted in chat." });
+      }
       await query("UPDATE shopit_files SET conversation_id = $1, is_public = false WHERE id = $2", [id, fileId]);
       attachmentMeta = {
         id: fRow.id,
@@ -7850,15 +8392,15 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
         originalName: fRow.original_name,
         mimeType: fRow.mime_type,
         sizeBytes: Number(fRow.size_bytes || 0),
-        kind: String(fRow.mime_type || "").startsWith("image/") ? "image" : "document"
+        kind: "image"
       };
     }
     const sanitizedPresetOffer = presetOffer && typeof presetOffer === "object" && Number.isFinite(Number(presetOffer.price)) && Number.isFinite(Number(presetOffer.quantity)) ? {
       price: Math.max(100, Math.round(Number(presetOffer.price))),
       quantity: Math.max(1, Math.min(100, Math.round(Number(presetOffer.quantity)))),
-      title: presetOffer.title ? String(presetOffer.title).trim().slice(0, 120) : void 0
+      title: presetOffer.title ? sanitizePlainText(presetOffer.title, 120) : void 0
     } : void 0;
-    const cleanContent = content !== void 0 && content !== null ? String(content).trim().slice(0, 1e3) : "";
+    const cleanContent = content !== void 0 && content !== null ? sanitizePlainText(content, 1e3) : "";
     if (!cleanContent && !attachmentMeta && !sanitizedPresetOffer) {
       return res.status(400).json({ status: false, message: "Message text or an attachment is required." });
     }
@@ -7866,8 +8408,9 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
     const bankRegex = /\b\d{10}\b/;
     const whatsappRegex = /(wa\.me|whatsapp|t\.me|telegram|ig\s*dm|dm\s*me\s*on\s*ig|instagram|snapchat|call\s*me|opay|palmpay|kuda|acct\s*no|account\s*number)/i;
     const freeTextDigitRegex = !sanitizedPresetOffer ? /\d/ : /$^/;
+    const contactCheck = cleanContent ? containsForbiddenContactInfo(cleanContent) : { blocked: false };
     const isBypass = Boolean(
-      cleanContent && (phoneRegex.test(cleanContent) || bankRegex.test(cleanContent) || whatsappRegex.test(cleanContent) || freeTextDigitRegex.test(cleanContent))
+      cleanContent && (contactCheck.blocked || phoneRegex.test(cleanContent) || bankRegex.test(cleanContent) || whatsappRegex.test(cleanContent) || freeTextDigitRegex.test(cleanContent))
     );
     const msgId = `msg_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
     const role = isUserSellerOwner(user, conv.seller_id) ? "seller" : user.role === "admin" ? "admin" : "buyer";
@@ -7990,7 +8533,8 @@ ${senderDisplayName} sent you a message on Shop It: "${notifBody}"`,
       warning: isBypass ? "Anti-bypass trigger: Personal contact info or numbers redacted for marketplace safety." : void 0
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Chat Send Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to send message." });
   }
 });
 router.get("/disputes", requireAuth, async (req, res) => {
@@ -8037,7 +8581,7 @@ router.get("/disputes", requireAuth, async (req, res) => {
       })
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load disputes." });
   }
 });
 router.post("/disputes", requireAuth, async (req, res) => {
@@ -8069,6 +8613,11 @@ router.post("/disputes", requireAuth, async (req, res) => {
     const buyerMetaMap = await batchLoadUserMeta([order.buyer_id || user.userId]);
     const buyerDisplayName = buyerMetaMap.get(order.buyer_id || user.userId)?.displayName || extractFirstName(order.buyer_name || "Buyer");
     const escrowHeldKobo = Number(order.grand_total_kobo || 0);
+    const cleanReason = sanitizePlainText(reason, 200);
+    const cleanDesc = sanitizePlainText(description || "", 1e3);
+    if (!cleanReason) {
+      return res.status(400).json({ status: false, message: "A valid dispute reason is required." });
+    }
     await withTransaction(async (client) => {
       await client.query(
         `INSERT INTO shopit_disputes (
@@ -8083,8 +8632,8 @@ router.post("/disputes", requireAuth, async (req, res) => {
           order.buyer_id || user.userId,
           buyerDisplayName,
           sellerShopName,
-          String(reason).trim().slice(0, 200),
-          String(description || "").trim().slice(0, 1e3),
+          cleanReason,
+          cleanDesc,
           escrowHeldKobo,
           evidencePhotoUrl || null,
           order.packed_photo_url || null
@@ -8094,20 +8643,21 @@ router.post("/disputes", requireAuth, async (req, res) => {
       await client.query(
         `INSERT INTO shopit_order_status_history (id, order_id, previous_status, new_status, changed_by, notes, created_at)
          VALUES ($1, $2, $3, 'disputed', $4, $5, NOW())`,
-        [`osh_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`, orderId, order.status, user.userId, `Dispute filed: ${String(reason).slice(0, 120)}`]
+        [`osh_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`, orderId, order.status, user.userId, `Dispute filed: ${cleanReason.slice(0, 120)}`]
       );
     });
     await logAuditEvent({
       action: "DISPUTE_OPENED",
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: "dispute", id: disputeId },
-      details: { orderId, sellerId, sellerShopName, reason: String(reason).trim().slice(0, 200), amountHeldInEscrow: koboToNaira(escrowHeldKobo) },
+      details: { orderId, sellerId, sellerShopName, reason: cleanReason, amountHeldInEscrow: koboToNaira(escrowHeldKobo) },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
     return res.status(201).json({ status: true, disputeId, message: "Dispute opened. Held funds are paused until moderation resolves the case." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Dispute Open Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to open dispute." });
   }
 });
 router.patch("/disputes/:id/resolve", requireModerator, async (req, res) => {
@@ -8149,7 +8699,7 @@ router.patch("/disputes/:id/resolve", requireModerator, async (req, res) => {
         nextDisputeStatus = "resolved_partial";
         nextOrderStatus = "completed";
       }
-      const cleanNotes = notes ? String(notes).trim().slice(0, 500) : `Resolved by ${user.email} (${resolution})`;
+      const cleanNotes = notes ? sanitizePlainText(notes, 500) : `Resolved by ${user.email} (${resolution})`;
       await client.query(
         "UPDATE shopit_disputes SET status = $1, resolution_notes = $2, updated_at = NOW() WHERE id = $3",
         [nextDisputeStatus, cleanNotes, id]
@@ -8250,7 +8800,8 @@ router.patch("/disputes/:id/resolve", requireModerator, async (req, res) => {
     }
     return res.status(txResult.code).json(txResult.body);
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Dispute Resolve Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to resolve dispute." });
   }
 });
 router.patch("/admin/wallets/:sellerId/freeze", requireModerator, async (req, res) => {
@@ -8258,7 +8809,7 @@ router.patch("/admin/wallets/:sellerId/freeze", requireModerator, async (req, re
     const user = req.user;
     const { sellerId } = req.params;
     const isFrozen = Boolean(req.body?.isFrozen);
-    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
+    const reason = req.body?.reason ? sanitizePlainText(req.body.reason, 300) : null;
     const sellerCheck = await query("SELECT id FROM shopit_sellers WHERE id = $1", [sellerId]);
     if (sellerCheck.rows.length === 0) {
       return res.status(404).json({ status: false, message: "Seller not found." });
@@ -8279,7 +8830,7 @@ router.patch("/admin/wallets/:sellerId/freeze", requireModerator, async (req, re
     });
     return res.json({ status: true, sellerId, isFrozen, message: isFrozen ? "Wallet frozen in database." : "Wallet unfrozen in database." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to update wallet freeze state." });
   }
 });
 router.patch("/admin/chat/conversations/:id/lock", requireModerator, async (req, res) => {
@@ -8301,7 +8852,7 @@ router.patch("/admin/chat/conversations/:id/lock", requireModerator, async (req,
     });
     return res.json({ status: true, conversationId: id, isChatLocked: locked });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to update conversation lock state." });
   }
 });
 router.get("/notifications", requireAuth, async (req, res) => {
@@ -8327,7 +8878,7 @@ router.get("/notifications", requireAuth, async (req, res) => {
       }))
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load notifications." });
   }
 });
 router.post("/notifications/read-all", requireAuth, async (req, res) => {
@@ -8339,7 +8890,7 @@ router.post("/notifications/read-all", requireAuth, async (req, res) => {
     );
     return res.json({ status: true, unreadCount: 0, message: "All notifications marked as read." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to mark notifications as read." });
   }
 });
 router.patch("/notifications/:id/read", requireAuth, async (req, res) => {
@@ -8355,7 +8906,7 @@ router.patch("/notifications/:id/read", requireAuth, async (req, res) => {
     }
     return res.json({ status: true, message: "Notification marked as read." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to update notification." });
   }
 });
 router.get("/commissions", requireAuth, async (req, res) => {
@@ -8373,7 +8924,7 @@ router.get("/commissions", requireAuth, async (req, res) => {
       commissions: result.rows.map((row) => ({
         id: row.id,
         buyerId: row.buyer_id,
-        buyerName: row.buyer_name,
+        buyerName: row.buyer_id === user.userId || user.role === "admin" ? row.buyer_name : extractFirstName(row.buyer_name || "Buyer"),
         sellerId: row.seller_id,
         sellerShopName: row.seller_shop_name,
         title: row.title,
@@ -8387,14 +8938,16 @@ router.get("/commissions", requireAuth, async (req, res) => {
       }))
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: "Failed to load commissions." });
   }
 });
 router.post("/commissions", requireAuth, async (req, res) => {
   try {
     const user = req.user;
     const { sellerId, title, description, budget } = req.body;
-    if (!sellerId || !title || !budget) {
+    const cleanTitle = sanitizePlainText(title, 200);
+    const cleanDescription = sanitizePlainText(description || "", 1500);
+    if (!sellerId || !cleanTitle || !budget) {
       return res.status(400).json({ status: false, message: "sellerId, title, and budget are required." });
     }
     if (isUserSellerOwner(user, String(sellerId))) {
@@ -8415,19 +8968,20 @@ router.post("/commissions", requireAuth, async (req, res) => {
         id, buyer_id, buyer_name, seller_id, seller_shop_name,
         title, description, budget_kobo, status, created_at, updated_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', NOW(), NOW())`,
-      [commId, user.userId, user.name, sellerId, shopName, String(title).trim().slice(0, 200), String(description || "").slice(0, 1500), budgetKobo]
+      [commId, user.userId, user.name, sellerId, shopName, cleanTitle, cleanDescription, budgetKobo]
     );
     await logAuditEvent({
       action: "COMMISSION_REQUESTED",
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: "commission", id: commId },
-      details: { sellerId, shopName, title: String(title).trim().slice(0, 120), budgetNaira: koboToNaira(budgetKobo) },
+      details: { sellerId, shopName, title: cleanTitle.slice(0, 120), budgetNaira: koboToNaira(budgetKobo) },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
     return res.status(201).json({ status: true, commissionId: commId, message: "Commission request submitted." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Commission Create Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to submit commission request." });
   }
 });
 var marketplace_default = router;
@@ -8469,13 +9023,13 @@ function sanitizeSavedAddresses(input) {
     if (!raw || typeof raw !== "object") continue;
     const obj = raw;
     const id = String(obj.id || `addr_${Date.now()}_${cleanList.length}`).trim().slice(0, 64);
-    const label = String(obj.label || "Delivery Address").trim().slice(0, 40);
-    const recipientName = String(obj.recipientName || "").trim().slice(0, 80);
-    const street = String(obj.street || "").trim().slice(0, 180);
-    const area = String(obj.area || "").trim().slice(0, 80);
-    const state = String(obj.state || "").trim().slice(0, 60);
-    const campus = obj.campus ? String(obj.campus).trim().slice(0, 120) : "";
-    const landmark = obj.landmark ? String(obj.landmark).trim().slice(0, 120) : "";
+    const label = sanitizePlainText(obj.label || "Delivery Address", 40);
+    const recipientName = sanitizePlainText(obj.recipientName || "", 80);
+    const street = sanitizePlainText(obj.street || "", 180);
+    const area = sanitizePlainText(obj.area || "", 80);
+    const state = sanitizePlainText(obj.state || "", 60);
+    const campus = obj.campus ? sanitizePlainText(obj.campus, 120) : "";
+    const landmark = obj.landmark ? sanitizePlainText(obj.landmark, 120) : "";
     if (!street || !area || !state) {
       return { valid: false, message: "Each delivery address must include street, area, and state." };
     }
@@ -8503,10 +9057,26 @@ function sanitizeSavedAddresses(input) {
   return { valid: true, addresses: cleanList };
 }
 __name(sanitizeSavedAddresses, "sanitizeSavedAddresses");
-function mapProductRow(row, sellerDisplayName, sellerAvatarUrl, sellerProfileSlug) {
+function mapProductRow(row, sellerDisplayName, sellerAvatarUrl, sellerProfileSlug, sellerIsVerified, sellerVerificationTier) {
   const displayPrice = Math.round(Number(row.display_price_kobo || 0)) / 100;
   const compareAtNaira = Math.round(Number(row.compare_at_price_kobo || 0)) / 100;
   const parsedCustom = parseJsonSafe(row.customization, {});
+  const rawBadges = Array.isArray(row.seller_badges) ? row.seller_badges : parseJsonSafe(row.seller_badges, []);
+  const effectiveTier = sellerVerificationTier && sellerVerificationTier !== "none" ? sellerVerificationTier : sellerIsVerified || rawBadges.includes("verified") ? "verified" : "none";
+  const sellerBadges = Array.from(
+    /* @__PURE__ */ new Set([...rawBadges, ...effectiveTier !== "none" ? ["verified"] : []])
+  );
+  const rawReviews = Array.isArray(row.reviews) ? row.reviews : parseJsonSafe(row.reviews, []);
+  const publicReviews = rawReviews.filter((rv) => rv && !rv.isHidden).map((rv) => {
+    const rawName = String(rv.reviewerName || "").trim();
+    const firstName = rawName ? rawName.split(/\s+/)[0] : "";
+    const safeName = firstName && !firstName.includes("@") && !/\d{4,}/.test(firstName) ? firstName : "Verified buyer";
+    const { reviewerId: _rid, reviewerProfileSlug: _rps, reviewerAvatarUrl: _rav, ...rest } = rv;
+    return {
+      ...rest,
+      reviewerName: safeName
+    };
+  });
   return {
     id: row.id,
     sellerId: row.seller_id,
@@ -8521,7 +9091,8 @@ function mapProductRow(row, sellerDisplayName, sellerAvatarUrl, sellerProfileSlu
       area: row.location_area || ""
     },
     locationArea: row.location_area || "",
-    sellerBadges: Array.isArray(row.seller_badges) ? row.seller_badges : parseJsonSafe(row.seller_badges, []),
+    sellerBadges,
+    sellerVerificationTier: effectiveTier,
     title: row.title,
     description: row.description || "",
     category: row.category || "crafts",
@@ -8534,7 +9105,7 @@ function mapProductRow(row, sellerDisplayName, sellerAvatarUrl, sellerProfileSlu
     stock: parseInt(String(row.stock ?? 0), 10) || 0,
     rating: parseFloat(row.rating || 5),
     reviewCount: parseInt(String(row.review_count ?? 0), 10) || 0,
-    reviews: Array.isArray(row.reviews) ? row.reviews : parseJsonSafe(row.reviews, []),
+    reviews: publicReviews,
     delivery: {
       allowsPickup: true,
       pickupLocation: `${row.location_area || row.seller_campus || "Nigeria"} Pickup`,
@@ -8631,61 +9202,77 @@ async function computeComputedSellerStats(userRow, sellerRow, activeProducts, al
       }
     }
   }
-  const rawReviews = [];
+  const prodTitleMap = /* @__PURE__ */ new Map();
   for (const p of activeProducts) {
-    const pRevs = Array.isArray(p.reviews) ? p.reviews : parseJsonSafe(p.reviews, []);
-    for (const r of pRevs) {
-      rawReviews.push({
-        ...r,
-        productId: p.id,
-        productTitle: p.title
-      });
-    }
+    prodTitleMap.set(String(p.id), p.title);
   }
-  const reviewerIds = Array.from(new Set(rawReviews.map((r) => r.reviewerId).filter(Boolean)));
-  const reviewerMap = /* @__PURE__ */ new Map();
-  if (reviewerIds.length > 0) {
-    const { placeholders, params } = buildInClause2(reviewerIds);
-    const uRes = await query(
-      `SELECT id, name, display_name, avatar_url, profile_slug, deleted_at
-       FROM shopit_users
-       WHERE id IN (${placeholders})`,
-      params
+  const activeProdIds = activeProducts.map((p) => String(p.id)).filter(Boolean);
+  let enrichedReviews = [];
+  if (activeProdIds.length > 0) {
+    const prodReviewIn = buildInClause2(activeProdIds);
+    const dbRevsRes = await query(
+      `SELECT id, product_id, order_id, reviewer_display_name, rating, comment,
+              seller_reply, seller_replied_at, seller_reply_author, created_at
+       FROM shopit_reviews
+       WHERE product_id IN (${prodReviewIn.placeholders}) AND COALESCE(is_hidden, false) = false
+       ORDER BY created_at DESC`,
+      prodReviewIn.params
     ).catch(() => ({ rows: [] }));
-    for (const ur of uRes.rows) {
-      if (ur.deleted_at) {
-        reviewerMap.set(ur.id, { displayName: "Deleted User" });
-      } else {
-        reviewerMap.set(ur.id, {
-          displayName: ur.display_name || extractFirstName(ur.name || "Member"),
-          avatarUrl: ur.avatar_url || void 0,
-          profileSlug: ur.profile_slug || void 0
-        });
+    if (dbRevsRes.rows.length > 0) {
+      enrichedReviews = dbRevsRes.rows.map((r) => {
+        const first = extractFirstName(String(r.reviewer_display_name || ""));
+        const safeName = first && first !== "Member" ? first : "Verified buyer";
+        return {
+          id: r.id,
+          productId: r.product_id,
+          productTitle: prodTitleMap.get(String(r.product_id)) || void 0,
+          orderId: r.order_id || void 0,
+          reviewerName: safeName,
+          rating: Number(r.rating || 5),
+          comment: String(r.comment || ""),
+          ...r.seller_reply ? {
+            sellerReply: String(r.seller_reply),
+            sellerRepliedAt: r.seller_replied_at ? new Date(r.seller_replied_at).toISOString() : void 0,
+            sellerReplyAuthor: r.seller_reply_author || void 0
+          } : {},
+          date: r.created_at ? new Date(r.created_at).toISOString().split("T")[0] : "",
+          verifiedPurchase: true
+        };
+      });
+    } else {
+      for (const p of activeProducts) {
+        const pRevs = Array.isArray(p.reviews) ? p.reviews : parseJsonSafe(p.reviews, []);
+        for (const r of pRevs) {
+          if (r?.isHidden) continue;
+          const first = extractFirstName(String(r.reviewerName || ""));
+          const safeName = first && first !== "Member" ? first : "Verified buyer";
+          enrichedReviews.push({
+            id: r.id,
+            productId: p.id,
+            productTitle: p.title,
+            orderId: r.orderId || void 0,
+            reviewerName: safeName,
+            rating: Number(r.rating || 5),
+            comment: String(r.comment || ""),
+            ...r.sellerReply ? {
+              sellerReply: String(r.sellerReply),
+              sellerRepliedAt: r.sellerRepliedAt || void 0,
+              sellerReplyAuthor: r.sellerReplyAuthor || void 0
+            } : {},
+            date: r.date || "",
+            verifiedPurchase: Boolean(r.verifiedPurchase ?? true)
+          });
+        }
       }
+      enrichedReviews.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
     }
   }
-  const enrichedReviews = rawReviews.map((r) => {
-    const revInfo = r.reviewerId ? reviewerMap.get(r.reviewerId) : void 0;
-    const displayName = revInfo?.displayName || r.reviewerName || "Verified Shopper";
-    return {
-      id: r.id,
-      productId: r.productId,
-      productTitle: r.productTitle,
-      reviewerId: r.reviewerId || void 0,
-      reviewerName: displayName,
-      reviewerAvatarUrl: revInfo?.avatarUrl || r.reviewerAvatarUrl || void 0,
-      reviewerProfileSlug: revInfo?.profileSlug || r.reviewerProfileSlug || void 0,
-      rating: Number(r.rating || 5),
-      comment: String(r.comment || ""),
-      date: r.date || "",
-      verifiedPurchase: Boolean(r.verifiedPurchase ?? true)
-    };
-  });
   const reviewCount = enrichedReviews.length;
   const averageRating = reviewCount > 0 ? Number((enrichedReviews.reduce((s, r) => s + Number(r.rating || 5), 0) / reviewCount).toFixed(2)) : sellerRow ? parseFloat(String(sellerRow.rating || 5)) : 0;
   const isVerifiedSeller = Boolean(
     sellerRow && (sellerRow.is_verified_seller || sellerRow.verification_status === "verified" || sellerRow.verification_status === "approved")
   );
+  const verificationTier = !isVerifiedSeller ? "none" : sellerRow?.verification_tier === "cac_verified" ? "cac_verified" : "verified";
   const computedBadges = [];
   if (sellerRow) {
     if (isVerifiedSeller) {
@@ -8712,6 +9299,7 @@ async function computeComputedSellerStats(userRow, sellerRow, activeProducts, al
     averageRating,
     reviews: enrichedReviews,
     isVerifiedSeller,
+    verificationTier,
     badges: computedBadges
   };
 }
@@ -8724,7 +9312,8 @@ router2.get("/profiles/me", requireAuth, async (req, res) => {
               s.processing_time, s.delivery_options, s.campus as s_campus, s.location_area as s_area,
               s.location_state as s_state, s.location_city as s_city,
               s.logo_url as s_logo_url, s.banner_url as s_banner_url,
-              s.is_verified_seller, s.verification_status, s.under_18 as s_under_18,
+              s.is_verified_seller, s.verification_status, s.verification_tier,
+              s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
               s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -8766,6 +9355,9 @@ router2.get("/profiles/me", requireAuth, async (req, res) => {
       banner_url: row.s_banner_url,
       is_verified_seller: row.is_verified_seller,
       verification_status: row.verification_status,
+      verification_tier: row.verification_tier,
+      is_suspended: Boolean(row.is_suspended),
+      suspension_reason: row.suspension_reason || void 0,
       vacation_mode: row.vacation_mode,
       created_at: row.s_created_at,
       rating: row.s_rating
@@ -8830,7 +9422,7 @@ router2.get("/profiles/me", requireAuth, async (req, res) => {
         pendingFollowRequestsCount,
         ...stats,
         products: pRes.rows.map(
-          (p) => mapProductRow(p, displayName, row.avatar_url || sellerRow?.logo_url, row.profile_slug)
+          (p) => mapProductRow(p, displayName, row.avatar_url || sellerRow?.logo_url, row.profile_slug, stats.isVerifiedSeller, stats.verificationTier)
         ),
         seller: sellerRow ? {
           id: sellerRow.id,
@@ -8847,6 +9439,9 @@ router2.get("/profiles/me", requireAuth, async (req, res) => {
           bannerUrl: sellerRow.banner_url || row.cover_url || null,
           isVerifiedSeller: stats.isVerifiedSeller,
           verificationStatus: sellerRow.verification_status || "not_started",
+          verificationTier: stats.verificationTier,
+          isSuspended: Boolean(sellerRow.is_suspended),
+          suspensionReason: sellerRow.suspension_reason || void 0,
           vacationMode: Boolean(sellerRow.vacation_mode)
         } : null
       }
@@ -8888,7 +9483,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     const userId = req.user.userId;
     let nextDisplayName;
     if ("displayName" in body) {
-      const cleaned = String(body.displayName || "").trim().replace(/\s+/g, " ");
+      const cleaned = sanitizePlainText(body.displayName, 40).replace(/\s+/g, " ");
       if (cleaned.length < 2 || cleaned.length > 40) {
         return res.status(400).json({ status: false, message: "Display name must be between 2 and 40 characters." });
       }
@@ -8900,7 +9495,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextTagline;
     if ("tagline" in body) {
-      const cleaned = String(body.tagline || "").trim().replace(/\s+/g, " ");
+      const cleaned = sanitizePlainText(body.tagline, MAX_TAGLINE_LENGTH + 20).replace(/\s+/g, " ");
       if (cleaned.length > MAX_TAGLINE_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -8915,7 +9510,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextBio;
     if ("bio" in body) {
-      const cleaned = String(body.bio || "").trim();
+      const cleaned = sanitizePlainText(body.bio, MAX_BIO_LENGTH + 50);
       if (cleaned.length > MAX_BIO_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -8930,7 +9525,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextShopName;
     if ("shopName" in body && body.shopName !== void 0 && body.shopName !== null) {
-      const cleaned = String(body.shopName).trim();
+      const cleaned = sanitizePlainText(body.shopName, 120);
       if (cleaned.length < 2 || cleaned.length > 120) {
         return res.status(400).json({ status: false, message: "Shop name must be between 2 and 120 characters." });
       }
@@ -8942,7 +9537,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextShopBio;
     if ("shopBio" in body && body.shopBio !== void 0 && body.shopBio !== null) {
-      const cleaned = String(body.shopBio).trim();
+      const cleaned = sanitizePlainText(body.shopBio, 1050);
       if (cleaned.length > 1e3) {
         return res.status(400).json({ status: false, message: "Shop bio must be 1000 characters or fewer." });
       }
@@ -8954,7 +9549,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextShopStory;
     if ("shopStory" in body && body.shopStory !== void 0 && body.shopStory !== null) {
-      const cleaned = String(body.shopStory).trim();
+      const cleaned = sanitizePlainText(body.shopStory, MAX_SHOP_STORY_LENGTH + 50);
       if (cleaned.length > MAX_SHOP_STORY_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -8969,7 +9564,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextCraftMaterials;
     if ("craftMaterials" in body && body.craftMaterials !== void 0 && body.craftMaterials !== null) {
-      const cleaned = String(body.craftMaterials).trim();
+      const cleaned = sanitizePlainText(body.craftMaterials, MAX_CRAFT_MATERIALS_LENGTH + 50);
       if (cleaned.length > MAX_CRAFT_MATERIALS_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -9005,7 +9600,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextLocationState;
     if ("locationState" in body) {
-      const cleaned = String(body.locationState || "").trim().slice(0, 60);
+      const cleaned = sanitizePlainText(body.locationState, 60);
       const contactCheck = containsForbiddenContactInfo(cleaned);
       if (contactCheck.blocked) {
         return res.status(400).json({ status: false, message: `State: ${contactCheck.reason}` });
@@ -9014,7 +9609,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextCampus;
     if ("campus" in body) {
-      const cleaned = String(body.campus || "").trim().slice(0, 120);
+      const cleaned = sanitizePlainText(body.campus, 120);
       const contactCheck = containsForbiddenContactInfo(cleaned);
       if (contactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Campus: ${contactCheck.reason}` });
@@ -9023,7 +9618,7 @@ router2.patch("/profiles/me", requireAuth, async (req, res) => {
     }
     let nextArea;
     if ("locationArea" in body) {
-      const cleaned = String(body.locationArea || "").trim().slice(0, 100);
+      const cleaned = sanitizePlainText(body.locationArea, 100);
       const contactCheck = containsForbiddenContactInfo(cleaned);
       if (contactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Location area: ${contactCheck.reason}` });
@@ -9451,6 +10046,7 @@ router2.delete("/profiles/me", requireAuth, async (req, res) => {
       await client.query("DELETE FROM shopit_sessions WHERE user_id = $1", [userId]);
     });
     res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+    res.clearCookie("shopit_csrf", { path: "/" });
     await logAuditEvent({
       action: "ACCOUNT_DELETED_BY_USER",
       actor: { id: userId, email: userRow.email, role: userRow.role },
@@ -9784,32 +10380,40 @@ router2.get("/feed/following", requireAuth, async (req, res) => {
        WHERE p.seller_id IN (${pIn.placeholders})
          AND (p.is_paused IS NOT TRUE)
          AND (p.is_draft IS NOT TRUE)
+         AND COALESCE(s.is_suspended, false) IS NOT TRUE
          AND (u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))`,
       pIn.params
     );
     const total = parseInt(String(countRes.rows[0]?.total || "0"), 10);
     const rowsRes = await query(
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
-              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url
+              u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
+              s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
+              s.verification_tier as s_verif_tier
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
        WHERE p.seller_id IN (${pIn.placeholders})
          AND (p.is_paused IS NOT TRUE)
          AND (p.is_draft IS NOT TRUE)
+         AND COALESCE(s.is_suspended, false) IS NOT TRUE
          AND (u.id IS NULL OR (u.deleted_at IS NULL AND u.is_banned IS NOT TRUE))
        ORDER BY p.created_at DESC
        LIMIT $${pIn.params.length + 1} OFFSET $${pIn.params.length + 2}`,
       [...pIn.params, limit, offset]
     );
-    const products = rowsRes.rows.map(
-      (r) => mapProductRow(
+    const products = rowsRes.rows.map((r) => {
+      const isV = Boolean(r.s_is_verified || r.s_verif_status === "verified" || r.s_verif_status === "approved");
+      const vTier = !isV ? "none" : r.s_verif_tier === "cac_verified" ? "cac_verified" : "verified";
+      return mapProductRow(
         r,
         r.u_display_name || extractFirstName(r.u_name || r.seller_shop_name || "Artisan"),
         r.s_logo_url || r.u_avatar_url || void 0,
-        r.u_profile_slug || void 0
-      )
-    );
+        r.u_profile_slug || void 0,
+        isV,
+        vTier
+      );
+    });
     return res.json({
       status: true,
       products,
@@ -9858,7 +10462,7 @@ router2.post("/blocks", requireAuth, async (req, res) => {
       return res.status(400).json({ status: false, message: check.message });
     }
     const rawTarget = String(check.obj.targetUserId || "").trim();
-    const reason = check.obj.reason ? String(check.obj.reason).trim().slice(0, 200) : null;
+    const reason = check.obj.reason ? sanitizePlainText(check.obj.reason, 200) : null;
     if (!rawTarget) {
       return res.status(400).json({ status: false, message: "targetUserId is required." });
     }
@@ -10090,6 +10694,7 @@ router2.get("/profiles/discover/suggested", optionalAuth, async (req, res) => {
        JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE u.deleted_at IS NULL
          AND u.is_banned IS NOT TRUE
+         AND COALESCE(s.is_suspended, false) = false
          AND COALESCE(s.vacation_mode, false) = false
          AND COALESCE(s.under_18, false) = false
          AND (u.age IS NULL OR u.age >= 18)
@@ -10209,6 +10814,7 @@ router2.get("/profiles/search", optionalAuth, async (req, res) => {
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE u.deleted_at IS NULL
          AND u.is_banned IS NOT TRUE
+         AND COALESCE(s.is_suspended, false) = false
          AND COALESCE(s.under_18, false) = false
          AND (u.age IS NULL OR u.age >= 18)
          AND (
@@ -10360,7 +10966,8 @@ router2.get("/profiles/:slug", optionalAuth, async (req, res) => {
               s.processing_time, s.delivery_options, s.campus as s_campus,
               s.location_area as s_area, s.location_state as s_state, s.location_city as s_city,
               s.logo_url as s_logo_url, s.banner_url as s_banner_url,
-              s.is_verified_seller, s.verification_status, s.under_18 as s_under_18,
+              s.is_verified_seller, s.verification_status, s.verification_tier,
+              s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
               s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -10380,7 +10987,8 @@ router2.get("/profiles/:slug", optionalAuth, async (req, res) => {
                   s.processing_time, s.delivery_options, s.campus as s_campus,
                   s.location_area as s_area, s.location_state as s_state, s.location_city as s_city,
                   s.logo_url as s_logo_url, s.banner_url as s_banner_url,
-                  s.is_verified_seller, s.verification_status, s.under_18 as s_under_18,
+                  s.is_verified_seller, s.verification_status, s.verification_tier,
+                  s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
                   s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
            FROM shopit_users u
            LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -10465,6 +11073,9 @@ router2.get("/profiles/:slug", optionalAuth, async (req, res) => {
       banner_url: row.s_banner_url,
       is_verified_seller: row.is_verified_seller,
       verification_status: row.verification_status,
+      verification_tier: row.verification_tier,
+      is_suspended: Boolean(row.is_suspended),
+      suspension_reason: row.suspension_reason || void 0,
       vacation_mode: row.vacation_mode,
       created_at: row.s_created_at,
       rating: row.s_rating
@@ -10521,7 +11132,7 @@ router2.get("/profiles/:slug", optionalAuth, async (req, res) => {
     const avatarUrl = row.avatar_url || sellerRow?.logo_url || null;
     const coverUrl = row.cover_url || sellerRow?.banner_url || null;
     const mappedProducts = visibleProds.map(
-      (p) => mapProductRow(p, displayName, avatarUrl || void 0, row.profile_slug)
+      (p) => mapProductRow(p, displayName, avatarUrl || void 0, row.profile_slug, stats.isVerifiedSeller, stats.verificationTier)
     );
     let ownerWishlist = [];
     if (isOwner) {
@@ -10610,6 +11221,9 @@ router2.get("/profiles/:slug", optionalAuth, async (req, res) => {
           locationArea: sellerRow.location_area ?? row.location_area ?? "",
           isVerifiedSeller: stats.isVerifiedSeller,
           verificationStatus: sellerRow.verification_status || "not_started",
+          verificationTier: stats.verificationTier,
+          isSuspended: Boolean(sellerRow.is_suspended),
+          suspensionReason: sellerRow.suspension_reason || void 0,
           vacationMode: Boolean(sellerRow.vacation_mode)
         } : null
       }
@@ -10717,20 +11331,31 @@ async function optimizeImageBuffer(mimeType, verifiedBuf) {
   }
 }
 __name(optimizeImageBuffer, "optimizeImageBuffer");
+function buildSafeServerFilename(fileId, mimeType) {
+  const safeId = String(fileId || "file").replace(/[^a-zA-Z0-9_-]/g, "");
+  const cleanMime = String(mimeType || "").toLowerCase();
+  const ext = cleanMime === "image/jpeg" ? "jpg" : cleanMime === "image/png" ? "png" : cleanMime === "image/webp" ? "webp" : cleanMime === "image/gif" ? "gif" : "bin";
+  return `${safeId}.${ext}`;
+}
+__name(buildSafeServerFilename, "buildSafeServerFilename");
 async function processAndValidateUpload(params) {
-  const { dataUrl, fileName, purpose } = params;
+  const { dataUrl, fileName } = params;
   if (typeof dataUrl !== "string" || !dataUrl.trim()) {
     return { valid: false, message: "File data URL is required." };
+  }
+  const trimmedUrl = dataUrl.trim();
+  if (trimmedUrl.length > 6e6) {
+    return { valid: false, statusCode: 413, message: "File rejected: maximum raw upload size is 4 MB." };
   }
   const rawName = String(fileName || "upload").trim();
   const cleanName = rawName.replace(/[\r\n\0/\\]+/g, "_").replace(/[^a-zA-Z0-9._ -]/g, "_").slice(0, 120) || "upload";
   const match = /^data:([a-z0-9+.-]+\/[a-z0-9+.-]+)(?:;[a-z0-9=_-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(
-    dataUrl.trim()
+    trimmedUrl
   );
   if (!match) {
     return {
       valid: false,
-      message: "Invalid file format. Please upload a JPG, PNG, WebP, GIF, PDF, or TXT file."
+      message: "Invalid image format. Only JPG, PNG, WebP, or GIF image files are allowed."
     };
   }
   let mimeType = match[1].toLowerCase();
@@ -10738,68 +11363,36 @@ async function processAndValidateUpload(params) {
   if (mimeType.includes("svg") || mimeType.includes("html") || mimeType.includes("javascript") || mimeType.includes("xml")) {
     return { valid: false, message: "SVG, HTML, and script files are blocked for security." };
   }
+  const isImageMime = mimeType === "image/jpeg" || mimeType === "image/png" || mimeType === "image/webp" || mimeType === "image/gif";
+  if (!isImageMime) {
+    return {
+      valid: false,
+      message: "Only JPG, PNG, WebP, or GIF image files are allowed."
+    };
+  }
   const base64Body = match[2].replace(/\s+/g, "");
   const rawBuf = Buffer.from(base64Body, "base64");
   if (rawBuf.length === 0 || rawBuf.length > MAX_RAW_UPLOAD_BYTES) {
     return { valid: false, statusCode: 413, message: "File rejected: maximum raw upload size is 4 MB." };
   }
-  const isImageMime = mimeType === "image/jpeg" || mimeType === "image/png" || mimeType === "image/webp" || mimeType === "image/gif";
-  if (isImageMime) {
-    const magic = verifyMagicBytesForImage2(mimeType, rawBuf);
-    if (!magic.ok) {
-      return { valid: false, message: magic.message };
-    }
-    const optimized = await optimizeImageBuffer(mimeType, magic.buf);
-    if (!optimized.ok) {
-      return { valid: false, message: optimized.message };
-    }
-    const finalBuf = optimized.buf;
-    const sha256 = crypto10.createHash("sha256").update(finalBuf).digest("hex");
-    return {
-      valid: true,
-      mimeType: optimized.mimeType,
-      sizeBytes: finalBuf.length,
-      base64Data: finalBuf.toString("base64"),
-      cleanName,
-      kind: "image",
-      sha256
-    };
+  const magic = verifyMagicBytesForImage2(mimeType, rawBuf);
+  if (!magic.ok) {
+    return { valid: false, message: magic.message };
   }
-  if (purpose === "chat" && (mimeType === "application/pdf" || mimeType === "text/plain")) {
-    if (mimeType === "application/pdf") {
-      if (rawBuf.length > MAX_PDF_UPLOAD_BYTES) {
-        return { valid: false, statusCode: 413, message: "PDF files must be 2 MB or smaller." };
-      }
-      const hasPdfSig = rawBuf.length >= 5 && rawBuf.subarray(0, 5).toString("ascii") === "%PDF-";
-      if (!hasPdfSig) {
-        return { valid: false, message: "File content does not match a valid PDF document." };
-      }
-    } else {
-      if (rawBuf.length > MAX_TXT_UPLOAD_BYTES) {
-        return { valid: false, statusCode: 413, message: "Text attachments must be 512 KB or smaller." };
-      }
-      if (rawBuf.includes(0)) {
-        return { valid: false, message: "Binary data is not allowed inside a plain-text file." };
-      }
-      const txt = rawBuf.toString("utf8");
-      if (/<script|<iframe|javascript:/i.test(txt)) {
-        return { valid: false, message: "Text attachment contains disallowed script/HTML markup." };
-      }
-    }
-    const sha256 = crypto10.createHash("sha256").update(rawBuf).digest("hex");
-    return {
-      valid: true,
-      mimeType,
-      sizeBytes: rawBuf.length,
-      base64Data: rawBuf.toString("base64"),
-      cleanName,
-      kind: "document",
-      sha256
-    };
+  const optimized = await optimizeImageBuffer(mimeType, magic.buf);
+  if (!optimized.ok) {
+    return { valid: false, message: optimized.message };
   }
+  const finalBuf = optimized.buf;
+  const sha256 = crypto10.createHash("sha256").update(finalBuf).digest("hex");
   return {
-    valid: false,
-    message: purpose === "chat" ? "Only JPG, PNG, WebP, GIF, PDF, or TXT files are allowed in chat." : "Only JPG, PNG, WebP, or GIF image files are allowed for this upload."
+    valid: true,
+    mimeType: optimized.mimeType,
+    sizeBytes: finalBuf.length,
+    base64Data: finalBuf.toString("base64"),
+    cleanName,
+    kind: "image",
+    sha256
   };
 }
 __name(processAndValidateUpload, "processAndValidateUpload");
@@ -11050,11 +11643,12 @@ router3.post("/files/upload", requireAuth, async (req, res) => {
     }
     const fileId = "file_" + crypto11.randomBytes(12).toString("hex");
     const isPublic = PUBLIC_PURPOSES.has(purpose);
+    const serverFileName = buildSafeServerFilename(fileId, validated.mimeType);
     const saved = await fileStorage.saveFile({
       id: fileId,
       ownerId: caller.userId,
       purpose,
-      originalName: validated.cleanName,
+      originalName: serverFileName,
       mimeType: validated.mimeType,
       sizeBytes: validated.sizeBytes,
       sha256: validated.sha256,
@@ -11169,10 +11763,12 @@ router3.get("/files/:id", optionalAuth, async (req, res) => {
       }
     }
     const buf = Buffer.from(String(row.dataBase64 || ""), "base64");
-    const isImage = String(row.mimeType || "").startsWith("image/");
+    const isImage = ["image/jpeg", "image/png", "image/webp", "image/gif"].includes(
+      String(row.mimeType || "").toLowerCase()
+    );
     const forceDownload = req.query.download === "1" || !isImage;
-    const safeFileName = String(row.originalName || "file").replace(/[^a-zA-Z0-9._-]/g, "_");
-    res.setHeader("Content-Type", row.mimeType || "application/octet-stream");
+    const safeFileName = buildSafeServerFilename(row.id, row.mimeType);
+    res.setHeader("Content-Type", isImage ? row.mimeType : "application/octet-stream");
     res.setHeader("Content-Length", String(buf.length));
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
@@ -11218,10 +11814,10 @@ var files_default = router3;
 
 // server/app.ts
 init_minorSafety();
-validateAppSecret();
+validateRequiredServerSecrets();
 var sendAdminAlert2 = sendAdminAlert;
 var IS_PROD2 = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
-if (!isProdRuntime()) {
+if (!isProdRuntime() || !getDatabaseUrl()) {
   runMigration().catch((err) => {
     console.error("[PostgreSQL Startup Migration Error]:", err.message);
   });
@@ -11235,7 +11831,66 @@ if (!isProdRuntime()) {
   });
 }
 var app = express4();
+app.set("trust proxy", 1);
 app.use(cookieParser());
+var CSRF_COOKIE_NAME = "shopit_csrf";
+function isHttpsRequest(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  return Boolean(req.secure || proto === "https");
+}
+__name(isHttpsRequest, "isHttpsRequest");
+function getSessionCookieOptions(req) {
+  const httpsReq = isHttpsRequest(req);
+  return {
+    httpOnly: true,
+    secure: IS_PROD2 || httpsReq,
+    sameSite: !IS_PROD2 && httpsReq ? "none" : "lax",
+    maxAge: 7 * 24 * 60 * 60 * 1e3,
+    path: "/"
+  };
+}
+__name(getSessionCookieOptions, "getSessionCookieOptions");
+function clearSessionCookie(req, res) {
+  const opts = getSessionCookieOptions(req);
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: "/"
+  });
+}
+__name(clearSessionCookie, "clearSessionCookie");
+function getCsrfCookieOptions(req) {
+  const httpsReq = isHttpsRequest(req);
+  return {
+    httpOnly: false,
+    secure: IS_PROD2 || httpsReq,
+    sameSite: !IS_PROD2 && httpsReq ? "none" : "lax",
+    maxAge: 7 * 24 * 60 * 60 * 1e3,
+    path: "/"
+  };
+}
+__name(getCsrfCookieOptions, "getCsrfCookieOptions");
+function issueCsrfCookie(req, res, forceRotate = false) {
+  const existing = String(req.cookies?.[CSRF_COOKIE_NAME] || "");
+  if (!forceRotate && /^[a-f0-9]{64}$/i.test(existing)) {
+    return existing;
+  }
+  const nextToken = crypto12.randomBytes(32).toString("hex");
+  res.cookie(CSRF_COOKIE_NAME, nextToken, getCsrfCookieOptions(req));
+  return nextToken;
+}
+__name(issueCsrfCookie, "issueCsrfCookie");
+function clearCsrfCookie(req, res) {
+  const opts = getCsrfCookieOptions(req);
+  res.clearCookie(CSRF_COOKIE_NAME, {
+    httpOnly: false,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: "/"
+  });
+}
+__name(clearCsrfCookie, "clearCsrfCookie");
 var PRODUCTION_APP_URL = "https://shopitng.vercel.app";
 var REDIRECT_APP_URL = "https://shop-itng-pied.vercel.app";
 var APP_URL = (process.env.APP_URL || PRODUCTION_APP_URL).replace(/\/$/, "");
@@ -11249,29 +11904,22 @@ function normalizeOriginUrl(raw) {
   }
 }
 __name(normalizeOriginUrl, "normalizeOriginUrl");
-function getRequestHostOrigin(req) {
-  if (!req) return "";
-  const hostHeader = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
-  const protoHeader = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim().toLowerCase();
-  if (!hostHeader) return "";
-  const scheme = protoHeader === "http" ? "http" : "https";
-  return normalizeOriginUrl(`${scheme}://${hostHeader}`);
-}
-__name(getRequestHostOrigin, "getRequestHostOrigin");
 function getAllowedOrigins(req) {
   const extra = (process.env.ALLOWED_ORIGINS || "").split(",").map(normalizeOriginUrl).filter(Boolean);
   const ngAllowedHosts = (process.env.NG_ALLOWED_HOSTS || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const vercelDeploymentOrigins = [
+    process.env.APP_PUBLIC_URL || "",
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "",
+    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : ""
+  ].map(normalizeOriginUrl).filter(Boolean);
   const sameHostOrigins = [];
-  const requestHostOrigin = getRequestHostOrigin(req);
-  if (requestHostOrigin) {
-    sameHostOrigins.push(requestHostOrigin);
-  }
-  if (req && (!IS_PROD2 || ngAllowedHosts.length > 0)) {
+  if (req) {
     const hostHeader = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
     const protoHeader = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim().toLowerCase();
     if (hostHeader) {
       const cleanHost = hostHeader.replace(/:\d+$/, "");
-      const isAllowedDynamicHost = !IS_PROD2 && (cleanHost === "localhost" || cleanHost === "127.0.0.1") || ngAllowedHosts.includes(cleanHost);
+      const isCloudRunRuntime = !process.env.VERCEL && Boolean(process.env.K_SERVICE);
+      const isAllowedDynamicHost = !IS_PROD2 && (cleanHost === "localhost" || cleanHost === "127.0.0.1" || cleanHost.endsWith(".run.app")) || isCloudRunRuntime && cleanHost.endsWith(".run.app") || ngAllowedHosts.includes(cleanHost);
       if (isAllowedDynamicHost) {
         sameHostOrigins.push(normalizeOriginUrl(`${protoHeader === "http" ? "http" : "https"}://${hostHeader}`));
       }
@@ -11281,6 +11929,7 @@ function getAllowedOrigins(req) {
     PRODUCTION_APP_URL,
     REDIRECT_APP_URL,
     APP_URL,
+    ...vercelDeploymentOrigins,
     ...sameHostOrigins,
     ...IS_PROD2 ? [] : ["http://localhost:3000", "http://127.0.0.1:3000"]
   ].map(normalizeOriginUrl);
@@ -11303,16 +11952,40 @@ function escapeHtml(raw) {
   return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 __name(escapeHtml, "escapeHtml");
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        frameSrc: ["'self'", "https://checkout.paystack.com", "https://*.paystack.co"],
+        connectSrc: [
+          "'self'",
+          "https://api.paystack.co",
+          "https://checkout.paystack.com",
+          "https://api.brevo.com",
+          "https://*.ingest.sentry.io",
+          "https://*.upstash.io",
+          "https://vitals.vercel-insights.com"
+        ],
+        imgSrc: ["'self'", "data:", "blob:", "https:"],
+        styleSrc: ["'self'", "'unsafe-inline'", "https:"],
+        fontSrc: ["'self'", "data:", "https:"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: IS_PROD2 ? ["'none'"] : ["'self'", "https://aistudio.google.com", "https://*.google.com"]
+      }
+    },
+    crossOriginEmbedderPolicy: false,
+    hsts: { maxAge: 31536e3, includeSubDomains: true, preload: true },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+    frameguard: IS_PROD2 ? { action: "deny" } : false,
+    noSniff: true,
+    xssFilter: true
+  })
+);
 app.use((_req, res, next) => {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
   res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
-  res.setHeader(
-    "Content-Security-Policy",
-    "default-src 'self'; script-src 'self'; frame-src 'self' https://checkout.paystack.com https://*.paystack.co; connect-src 'self' https://api.paystack.co https://checkout.paystack.com https://api.brevo.com https://*.ingest.sentry.io https://*.upstash.io https://vitals.vercel-insights.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https:; font-src 'self' data: https:;"
-  );
   next();
 });
 app.use(
@@ -11339,7 +12012,7 @@ app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-session-token, verif-hash"
+    "Content-Type, Authorization, x-session-token, x-csrf-token, verif-hash"
   );
   if (req.method === "OPTIONS") {
     if (originHeader && !isOriginAllowed) {
@@ -11347,10 +12020,14 @@ app.use((req, res, next) => {
     }
     return res.status(204).end();
   }
-  if (originHeader && !isOriginAllowed && !["GET", "HEAD"].includes(req.method)) {
+  if (originHeader && !isOriginAllowed) {
     return res.status(403).json({ status: false, error: "CORS_ORIGIN_FORBIDDEN", message: "Origin not allowed." });
   }
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+  if (req.method === "GET" || req.method === "HEAD") {
+    issueCsrfCookie(req, res, false);
+  }
+  const isCsrfExemptPath = req.path === "/cron/daily" || req.path === "/cron/escrow" || req.path === "/api/cron/daily" || req.path === "/api/cron/escrow" || req.path === "/activity/track" || req.path === "/api/activity/track";
+  if (!isCsrfExemptPath && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
     const hasCookieSession = Boolean(req.cookies?.[SESSION_COOKIE_NAME]);
     const hasExplicitTokenHeader = Boolean(req.headers.authorization || req.headers["x-session-token"]);
     if (hasCookieSession && !hasExplicitTokenHeader) {
@@ -11366,6 +12043,12 @@ app.use((req, res, next) => {
       const isTrustedSameOrigin = Boolean(effectiveOrigin && allowedOrigins.includes(effectiveOrigin)) || !originHeader && !refererOrigin && secFetchSite === "same-origin";
       if (!isTrustedSameOrigin) {
         return res.status(403).json({ status: false, error: "CSRF_ORIGIN_FORBIDDEN", message: "Invalid request origin." });
+      }
+      const csrfCookie = String(req.cookies?.[CSRF_COOKIE_NAME] || "");
+      const csrfHeader = String(req.headers["x-csrf-token"] || "");
+      const csrfMatches = csrfCookie.length >= 32 && csrfHeader.length === csrfCookie.length && crypto12.timingSafeEqual(Buffer.from(csrfCookie), Buffer.from(csrfHeader));
+      if (!csrfMatches) {
+        return res.status(403).json({ status: false, error: "CSRF_TOKEN_INVALID", message: "Invalid or missing CSRF token." });
       }
     }
   }
@@ -11489,6 +12172,15 @@ router4.get("/platform/config", async (_req, res) => {
 });
 router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
   try {
+    const clientIp = req.ip || "unknown";
+    const signupLimit = await checkAndRecordRateLimit(`signup_ip:${clientIp}`, 15, 15 * 60 * 1e3);
+    if (!signupLimit.allowed) {
+      return res.status(429).json({
+        status: false,
+        error: "RATE_LIMITED",
+        message: "Too many signup attempts. Please wait a few minutes and try again."
+      });
+    }
     const {
       name,
       email,
@@ -11508,8 +12200,11 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
       return res.status(400).json({ status: false, message: "Name, email, and password are required." });
     }
     const cleanEmail = String(email).trim().toLowerCase();
-    const cleanName = String(name).trim();
+    const cleanName = sanitizePlainText(name, 120);
     const cleanPassword = String(password).trim();
+    const cleanShopName = shopName ? sanitizePlainText(shopName, 120) : "";
+    const cleanBioInput = bio ? sanitizePlainText(bio, 200) : "";
+    const cleanGuardianName = guardianName ? sanitizePlainText(guardianName, 120) : "";
     if (cleanName.length < 2 || cleanName.length > 120) {
       return res.status(400).json({ status: false, message: "Name must be between 2 and 120 characters." });
     }
@@ -11517,14 +12212,14 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
     if (nameContactCheck.blocked) {
       return res.status(400).json({ status: false, message: `Name: ${nameContactCheck.reason}` });
     }
-    if (shopName) {
-      const shopContactCheck = containsForbiddenContactInfo(String(shopName));
+    if (cleanShopName) {
+      const shopContactCheck = containsForbiddenContactInfo(cleanShopName);
       if (shopContactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Shop name: ${shopContactCheck.reason}` });
       }
     }
-    if (bio) {
-      const bioContactCheck = containsForbiddenContactInfo(String(bio));
+    if (cleanBioInput) {
+      const bioContactCheck = containsForbiddenContactInfo(cleanBioInput);
       if (bioContactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Bio: ${bioContactCheck.reason}` });
       }
@@ -11560,11 +12255,11 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
     const userId = `user_${Date.now()}_${crypto12.randomBytes(4).toString("hex")}`;
     const passwordHash = hashPassword(cleanPassword);
     const defaultDisplayName = extractFirstName(cleanName);
-    const resolvedState = location?.state ? String(location.state).trim() : userRole === "seller" ? "Lagos" : "";
-    const resolvedCity = location?.city ? String(location.city).trim() : resolvedState;
-    const resolvedCampus = campus ? String(campus).trim() : "";
-    const resolvedArea = String(locationArea || location?.area || resolvedCampus || "").trim();
-    const resolvedBio = bio ? String(bio).trim().slice(0, 200) : "";
+    const resolvedState = location?.state ? sanitizePlainText(location.state, 100) : userRole === "seller" ? "Lagos" : "";
+    const resolvedCity = location?.city ? sanitizePlainText(location.city, 100) : resolvedState;
+    const resolvedCampus = campus ? sanitizePlainText(campus, 120) : "";
+    const resolvedArea = sanitizePlainText(locationArea || location?.area || resolvedCampus || "", 120);
+    const resolvedBio = cleanBioInput;
     const isVerifiedEmail = true;
     const initialPrivacy = isMinorAccount({ age: parsedAge }) ? UNDER_18_PRIVACY_SETTINGS : DEFAULT_PRIVACY_SETTINGS;
     const txResult = await withTransaction(async (client) => {
@@ -11605,17 +12300,17 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
           isVerifiedEmail,
           parsedAge,
           parsedAge < 18 ? Boolean(hasGuardianConsent) : true,
-          guardianName ? String(guardianName).trim() : null
+          cleanGuardianName || null
         ]
       );
       let sellerProfile = null;
       if (userRole === "seller") {
-        const cleanShop = (shopName || `${defaultDisplayName}'s Shop`).trim();
+        const cleanShop = cleanShopName || `${defaultDisplayName}'s Shop`;
         const sellerInsert = await client.query(
           `INSERT INTO shopit_sellers (
             id, user_id, shop_name, owner_name, email, bio, campus, location_state, location_city, location_area,
-            is_verified_seller, verification_status, under_18, guardian_consent, guardian_name, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 'not_started', $11, $12, $13, NOW(), NOW())
+            is_verified_seller, verification_status, verification_tier, under_18, guardian_consent, guardian_name, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 'not_started', 'none', $11, $12, $13, NOW(), NOW())
           RETURNING *`,
           [
             userId,
@@ -11623,14 +12318,14 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
             cleanShop,
             defaultDisplayName,
             cleanEmail,
-            bio ? String(bio).trim() : "",
+            cleanBioInput,
             resolvedCampus,
             resolvedState || "Lagos",
             resolvedCity || resolvedState || "Lagos",
             resolvedArea || "Nigeria",
             parsedAge < 18,
             Boolean(hasGuardianConsent),
-            guardianName ? String(guardianName).trim() : null
+            cleanGuardianName || null
           ]
         );
         sellerProfile = sellerInsert.rows[0];
@@ -11707,16 +12402,11 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
       isVerifiedSeller: false,
       mustChangePassword: false
     });
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD2,
-      sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1e3,
-      path: "/"
-    });
-    const signupShopName = txResult.sellerProfile?.shop_name || (shopName ? String(shopName).trim() : void 0);
-    const signupCampus = txResult.sellerProfile?.campus || (campus ? String(campus).trim() : void 0);
-    const signupArea = txResult.sellerProfile?.location_area || location?.area || void 0;
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
+    issueCsrfCookie(req, res, true);
+    const signupShopName = txResult.sellerProfile?.shop_name || (cleanShopName || void 0);
+    const signupCampus = txResult.sellerProfile?.campus || (resolvedCampus || void 0);
+    const signupArea = txResult.sellerProfile?.location_area || resolvedArea || void 0;
     await logAuditEvent({
       action: "USER_REGISTERED",
       actor: { id: userId, email: cleanEmail, role: userRole },
@@ -11728,7 +12418,7 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
         age: parsedAge,
         isUnder18: parsedAge < 18,
         hasGuardianConsent: parsedAge < 18 ? Boolean(hasGuardianConsent) : true,
-        guardianName: guardianName ? String(guardianName).trim() : null,
+        guardianName: cleanGuardianName || null,
         shopName: signupShopName || null,
         campus: signupCampus || null,
         locationArea: signupArea || null,
@@ -11743,7 +12433,7 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
       `Name: <strong>${escapeHtml(cleanName)}</strong><br/>
        Email: <strong>${escapeHtml(cleanEmail)}</strong><br/>
        Role: <strong>${escapeHtml(userRole.toUpperCase())}</strong><br/>
-       Age: <strong>${parsedAge}</strong>${parsedAge < 18 && guardianName ? ` (Guardian: ${escapeHtml(guardianName)})` : ""}<br/>
+       Age: <strong>${parsedAge}</strong>${parsedAge < 18 && cleanGuardianName ? ` (Guardian: ${escapeHtml(cleanGuardianName)})` : ""}<br/>
        ${signupShopName ? `Shop: <strong>${escapeHtml(signupShopName)}</strong> (${escapeHtml(signupCampus || "Campus")})<br/>` : ""}
        Registered At: <strong>${(/* @__PURE__ */ new Date()).toISOString()}</strong>`
     ).catch(() => {
@@ -11759,7 +12449,6 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
     }
     return res.status(201).json({
       status: true,
-      sessionToken: token,
       user: {
         id: txResult.savedUser.id,
         email: txResult.savedUser.email,
@@ -11824,6 +12513,7 @@ router4.post("/auth/login", async (req, res) => {
     }
     const userRes = await query(
       `SELECT u.*, s.id as seller_id, s.shop_name, s.verification_status, s.is_verified_seller,
+              s.verification_tier, s.is_suspended, s.suspension_reason,
               s.bio as s_bio, s.campus as s_campus, s.location_state as s_location_state,
               s.location_city as s_location_city, s.location_area as s_location_area
        FROM shopit_users u
@@ -11888,7 +12578,23 @@ router4.post("/auth/login", async (req, res) => {
       });
     }
     await clearLoginFailures(cleanEmail);
-    await query("UPDATE shopit_users SET last_login_at = NOW(), last_seen_at = NOW(), updated_at = NOW() WHERE id = $1", [userRow.id]);
+    if (needsPasswordRehash(userRow.password_hash)) {
+      const upgradedHash = hashPassword(cleanPassword);
+      await query(
+        "UPDATE shopit_users SET password_hash = $1, last_login_at = NOW(), last_seen_at = NOW(), updated_at = NOW() WHERE id = $2",
+        [upgradedHash, userRow.id]
+      );
+      await logAuditEvent({
+        action: "PASSWORD_HASH_UPGRADED",
+        actor: { id: userRow.id, email: userRow.email, role: userRow.role },
+        target: { type: "user", id: userRow.id },
+        details: { algorithm: "bcrypt" },
+        ip: req.ip,
+        userAgent: req.get("user-agent")
+      });
+    } else {
+      await query("UPDATE shopit_users SET last_login_at = NOW(), last_seen_at = NOW(), updated_at = NOW() WHERE id = $1", [userRow.id]);
+    }
     const { token } = await createSession({
       userId: userRow.id,
       email: userRow.email,
@@ -11900,13 +12606,8 @@ router4.post("/auth/login", async (req, res) => {
       mustChangePassword: Boolean(userRow.must_change_password),
       tokenVersion: Number(userRow.token_version || 1)
     });
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD2,
-      sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1e3,
-      path: "/"
-    });
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
+    issueCsrfCookie(req, res, true);
     await logAuditEvent({
       action: "USER_LOGIN",
       actor: { id: userRow.id, email: userRow.email, role: userRow.role },
@@ -11946,11 +12647,15 @@ router4.post("/auth/login", async (req, res) => {
       lastLoginAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     if (userRow.role === "seller" || userRow.seller_id) {
+      const isV = Boolean(userRow.is_verified_seller || userRow.verification_status === "verified" || userRow.verification_status === "approved");
       sanitizedUser.sellerProfile = {
         id: userRow.seller_id || userRow.id,
         shopName: userRow.shop_name || `${sanitizedUser.displayName}'s Shop`,
-        verificationStatus: userRow.verification_status || "not_started",
-        isVerifiedSeller: Boolean(userRow.is_verified_seller),
+        verificationStatus: isV ? "verified" : userRow.verification_status || "not_started",
+        verificationTier: isV ? userRow.verification_tier === "cac_verified" ? "cac_verified" : "verified" : "none",
+        isVerifiedSeller: isV,
+        isSuspended: Boolean(userRow.is_suspended),
+        suspensionReason: userRow.suspension_reason || void 0,
         bio: userRow.s_bio || userRow.bio || "",
         locationState: userRow.s_location_state || userRow.location_state || "Lagos",
         campus: userRow.s_campus || userRow.campus || "",
@@ -11959,7 +12664,6 @@ router4.post("/auth/login", async (req, res) => {
     }
     return res.json({
       status: true,
-      sessionToken: token,
       user: sanitizedUser,
       mustChangePassword: Boolean(userRow.must_change_password),
       message: "Login successful."
@@ -11984,16 +12688,17 @@ router4.post("/auth/logout", async (req, res) => {
       });
     }
   }
-  res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+  clearSessionCookie(req, res);
+  clearCsrfCookie(req, res);
   return res.json({ status: true, message: "Logged out successfully." });
 });
 router4.post("/auth/change-password", requireAuth, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    if (!newPassword || String(newPassword).trim().length < 8) {
-      return res.status(400).json({ status: false, message: "New password must be at least 8 characters long." });
+    const cleanNew = String(newPassword || "").trim();
+    if (cleanNew.length < 8 || cleanNew.length > 128) {
+      return res.status(400).json({ status: false, message: "New password must be between 8 and 128 characters long." });
     }
-    const cleanNew = String(newPassword).trim();
     const userId = req.user.userId;
     const userRes = await query(
       "SELECT u.id, u.email, u.name, u.role, u.sub_role, s.id AS seller_id, s.is_verified_seller, u.password_hash, u.must_change_password FROM shopit_users u LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id) WHERE u.id = $1",
@@ -12014,33 +12719,24 @@ router4.post("/auth/change-password", requireAuth, async (req, res) => {
       [newHash, userId]
     );
     await revokeUserSessions(userId);
-    const { token } = await createSession({
-      userId,
-      email: req.user.email,
-      name: req.user.name,
-      role: req.user.role,
-      subRole: req.user.subRole,
-      sellerId: req.user.sellerId,
-      isVerifiedSeller: req.user.isVerifiedSeller,
-      mustChangePassword: false
-    });
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD2,
-      sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1e3,
-      path: "/"
-    });
+    clearSessionCookie(req, res);
+    clearCsrfCookie(req, res);
     await logAuditEvent({
       action: "PASSWORD_CHANGED",
       actor: { id: req.user.userId, email: req.user.email, role: req.user.role },
       target: { type: "user", id: userId },
+      details: { loggedOutEverywhere: true },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
-    return res.json({ status: true, sessionToken: token, message: "Password changed successfully." });
+    return res.json({
+      status: true,
+      loggedOutEverywhere: true,
+      message: "Password changed and all active sessions have been signed out. Please log in again."
+    });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Change Password Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Unable to update password right now." });
   }
 });
 router4.post("/auth/reset-password", async (req, res) => {
@@ -12059,8 +12755,8 @@ router4.post("/auth/reset-password", async (req, res) => {
     if (cleanCode.length !== 6) {
       return res.status(400).json({ status: false, message: "Reset code must be a 6-digit number." });
     }
-    if (cleanPassword.length < 8) {
-      return res.status(400).json({ status: false, message: "New password must be at least 8 characters long." });
+    if (cleanPassword.length < 8 || cleanPassword.length > 128) {
+      return res.status(400).json({ status: false, message: "New password must be between 8 and 128 characters long." });
     }
     const otpResult = await verifyAndConsumeOtp(cleanEmail, "password_reset", cleanCode);
     if (!otpResult.success) {
@@ -12070,25 +12766,22 @@ router4.post("/auth/reset-password", async (req, res) => {
         attemptsRemaining: otpResult.attemptsRemaining
       });
     }
-    let userId;
-    const userCheck = await query("SELECT id FROM shopit_users WHERE LOWER(email) = LOWER($1)", [cleanEmail]);
-    const newHash = hashPassword(cleanPassword);
+    const userCheck = await query("SELECT id FROM shopit_users WHERE LOWER(email) = LOWER($1) AND deleted_at IS NULL", [cleanEmail]);
     if (userCheck.rows.length === 0) {
-      const newId = `user_${Date.now()}_${crypto12.randomBytes(4).toString("hex")}`;
-      const namePart = cleanEmail.split("@")[0];
-      const displayName = namePart.charAt(0).toUpperCase() + namePart.slice(1);
-      const profileSlug = displayName.toLowerCase().replace(/[^a-z0-9]/g, "") + Math.floor(Math.random() * 1e3);
-      const insRes = await query(
-        `INSERT INTO shopit_users (id, email, name, display_name, profile_slug, password_hash, role, is_verified_email, age, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'buyer', true, 21, NOW(), NOW()) RETURNING id`,
-        [newId, cleanEmail, displayName, displayName, profileSlug, newHash]
-      );
-      userId = insRes.rows[0].id;
-    } else {
-      userId = userCheck.rows[0].id;
-      await query("UPDATE shopit_users SET password_hash = $1, updated_at = NOW() WHERE id = $2", [newHash, userId]);
+      return res.status(400).json({
+        status: false,
+        message: "Invalid or expired reset code."
+      });
     }
+    const userId = userCheck.rows[0].id;
+    const newHash = hashPassword(cleanPassword);
+    await query("UPDATE shopit_users SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2", [
+      newHash,
+      userId
+    ]);
     await revokeUserSessions(userId);
+    clearSessionCookie(req, res);
+    clearCsrfCookie(req, res);
     await logAuditEvent({
       action: "PASSWORD_RESET_COMPLETED",
       actor: { id: userId, email: cleanEmail, role: "user" },
@@ -12231,13 +12924,8 @@ router4.post("/auth/change-email/confirm", requireAuth, async (req, res) => {
       sellerId: req.user.sellerId,
       isVerifiedSeller: req.user.isVerifiedSeller
     });
-    res.cookie(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: IS_PROD2,
-      sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1e3,
-      path: "/"
-    });
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
+    issueCsrfCookie(req, res, true);
     await logAuditEvent({
       action: "EMAIL_CHANGED",
       actor: { id: userId, email: cleanNewEmail, role: uRow.role },
@@ -12249,10 +12937,10 @@ router4.post("/auth/change-email/confirm", requireAuth, async (req, res) => {
     return res.json({
       status: true,
       email: cleanNewEmail,
-      sessionToken: token,
       message: "Your email address has been updated and older sessions signed out."
     });
   } catch (err) {
+    console.error("[Change Email Confirm Error]:", err?.message || err);
     return res.status(500).json({ status: false, message: "Failed to confirm email change." });
   }
 });
@@ -12277,7 +12965,8 @@ async function loadHydratedUserProfile(userId) {
             s.id as seller_id, s.shop_name, s.bio as s_bio, s.shop_story, s.craft_materials, s.processing_time, s.delivery_options,
             s.location_state as s_location_state, s.campus as s_campus, s.location_area as s_area,
             s.vacation_mode, s.logo_url as s_logo_url, s.banner_url as s_banner_url, s.is_verified_seller as seller_is_verified,
-            s.verification_status as seller_verification_status,
+            s.verification_status as seller_verification_status, s.verification_tier as seller_verification_tier,
+            s.is_suspended as seller_is_suspended, s.suspension_reason as seller_suspension_reason,
             s.verified_legal_name, s.verified_nin_last4, s.verified_at
      FROM shopit_users u
      LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -12340,7 +13029,10 @@ async function loadHydratedUserProfile(userId) {
       shopName: row.shop_name || `${displayName}'s Shop`,
       ownerName: displayName,
       verificationStatus: currentStatus,
+      verificationTier: isVerified ? row.seller_verification_tier === "cac_verified" ? "cac_verified" : "verified" : "none",
       isVerifiedSeller: isVerified,
+      isSuspended: Boolean(row.seller_is_suspended),
+      suspensionReason: row.seller_suspension_reason || void 0,
       bio: row.s_bio || row.bio || "",
       shopStory: row.shop_story || "",
       craftMaterials: row.craft_materials || "",
@@ -12807,16 +13499,18 @@ router4.delete("/admin/users/:id", requireAdmin, async (req, res) => {
     });
     return res.json({ status: true, message: "User deleted from database." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Admin Delete User Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to delete user." });
   }
 });
 router4.post("/admin/users/:id/ban", requireModerator, async (req, res) => {
   try {
     const { id } = req.params;
     const { isBanned, banReason } = req.body;
+    const cleanBanReason = banReason ? sanitizePlainText(banReason, 300) : null;
     await query(
       "UPDATE shopit_users SET is_banned = $1, ban_reason = $2, updated_at = NOW() WHERE id = $3",
-      [Boolean(isBanned), banReason || null, id]
+      [Boolean(isBanned), cleanBanReason, id]
     );
     if (Boolean(isBanned)) {
       await revokeUserSessions(id);
@@ -12825,23 +13519,25 @@ router4.post("/admin/users/:id/ban", requireModerator, async (req, res) => {
       action: isBanned ? "ADMIN_USER_BANNED" : "ADMIN_USER_UNBANNED",
       actor: { id: req.user.userId, email: req.user.email, role: req.user.role },
       target: { type: "user", id },
-      details: { banReason },
+      details: { banReason: cleanBanReason },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
     return res.json({ status: true, message: `User ban status updated to ${Boolean(isBanned)}.` });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Admin Ban User Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update user ban status." });
   }
 });
 router4.post("/admin/users/:id/reset-password", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const { newPassword } = req.body;
-    if (!newPassword || String(newPassword).trim().length < 8) {
-      return res.status(400).json({ status: false, message: "New password must be at least 8 characters." });
+    const cleanNew = String(newPassword || "").trim();
+    if (cleanNew.length < 8 || cleanNew.length > 128) {
+      return res.status(400).json({ status: false, message: "New password must be between 8 and 128 characters." });
     }
-    const hash = hashPassword(String(newPassword).trim());
+    const hash = hashPassword(cleanNew);
     await query("UPDATE shopit_users SET password_hash = $1, updated_at = NOW() WHERE id = $2", [hash, id]);
     await revokeUserSessions(id);
     await logAuditEvent({
@@ -12853,34 +13549,39 @@ router4.post("/admin/users/:id/reset-password", requireAdmin, async (req, res) =
     });
     return res.json({ status: true, message: "User password updated and active sessions revoked." });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Admin Reset Password Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to reset user password." });
   }
 });
 router4.post("/admin/sellers/:id/verify", requireModerator, async (req, res) => {
   try {
     const { id } = req.params;
-    const { isVerified } = req.body;
+    const { isVerified, reason } = req.body;
     const status = isVerified ? "verified" : "rejected";
+    const nextTier = isVerified ? "verified" : "none";
+    const cleanReason = reason ? sanitizePlainText(reason, 300) : null;
     await withTransaction(async (client) => {
       const updateRes = await client.query(
         `UPDATE shopit_sellers
          SET is_verified_seller = $1,
              verification_status = $2,
+             verification_tier = $3,
+             verification_rejection_reason = $4,
              verified_at = CASE WHEN $1 = true THEN NOW() ELSE NULL END,
              updated_at = NOW()
-         WHERE id = $3 OR user_id = $3 OR LOWER(email) = LOWER($3)`,
-        [Boolean(isVerified), status, id]
+         WHERE id = $5 OR user_id = $5 OR LOWER(email) = LOWER($5)`,
+        [Boolean(isVerified), status, nextTier, isVerified ? null : cleanReason, id]
       );
       if (updateRes.rowCount === 0) {
         await client.query(
           `INSERT INTO shopit_sellers (
-             id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verified_at, created_at, updated_at
+             id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verification_tier, verified_at, created_at, updated_at
            )
-           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
+           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, $3, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
            FROM shopit_users u
-           WHERE u.id = $3 OR LOWER(u.email) = LOWER($3)
-           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, updated_at = NOW()`,
-          [Boolean(isVerified), status, id]
+           WHERE u.id = $4 OR LOWER(u.email) = LOWER($4)
+           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, verification_tier = $3, updated_at = NOW()`,
+          [Boolean(isVerified), status, nextTier, id]
         );
       }
       await client.query(
@@ -12892,12 +13593,13 @@ router4.post("/admin/sellers/:id/verify", requireModerator, async (req, res) => 
       );
       await client.query(
         `UPDATE shopit_verifications
-         SET status = $1, reviewed_by = $2, reviewed_at = NOW(),
+         SET status = $1, verification_tier = $2, reviewed_by = $3, reviewed_at = NOW(),
+             rejection_reason = $4,
              document_url = '[Deleted after review decision]',
              selfie_url = '[Deleted after review decision]',
              updated_at = NOW()
-         WHERE seller_id = $3 OR user_id = $3 OR id = $3`,
-        [status, req.user.email, id]
+         WHERE seller_id = $5 OR user_id = $5 OR id = $5`,
+        [status, nextTier, req.user.email, isVerified ? null : cleanReason, id]
       );
       await client.query(
         `DELETE FROM shopit_verification_documents
@@ -12910,6 +13612,7 @@ router4.post("/admin/sellers/:id/verify", requireModerator, async (req, res) => 
       action: isVerified ? "ADMIN_SELLER_VERIFIED" : "ADMIN_SELLER_REJECTED",
       actor: { id: req.user.userId, email: req.user.email, role: req.user.role },
       target: { type: "seller", id },
+      details: { reason: cleanReason, verificationTier: nextTier },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
@@ -12917,10 +13620,12 @@ router4.post("/admin/sellers/:id/verify", requireModerator, async (req, res) => 
       status: true,
       isVerifiedSeller: Boolean(isVerified),
       verificationStatus: status,
+      verificationTier: nextTier,
       message: `Seller verification updated to ${Boolean(isVerified)}.`
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Admin Seller Verify Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update seller verification." });
   }
 });
 router4.get("/admin/payout-accounts/pending", requireAdmin, async (_req, res) => {
@@ -12953,7 +13658,8 @@ router4.get("/admin/payout-accounts/pending", requireAdmin, async (_req, res) =>
     }
     return res.json({ status: true, pendingApprovals });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[admin/pending-guardian-approvals] Failed:", err);
+    return res.status(500).json({ status: false, message: "Failed to load pending payout approvals." });
   }
 });
 router4.post("/admin/wallets/:sellerId/payout-accounts/:accountId/approve", requireAdmin, async (req, res) => {
@@ -12994,7 +13700,8 @@ router4.post("/admin/wallets/:sellerId/payout-accounts/:accountId/approve", requ
       account: updated.find((a) => a.id === accountId)
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[admin/payout-accounts/approve] Failed:", err);
+    return res.status(500).json({ status: false, message: "Failed to approve guardian payout account." });
   }
 });
 router4.patch("/admin/orders/:orderId/hold", requireAdmin, async (req, res) => {
@@ -13018,7 +13725,8 @@ router4.patch("/admin/orders/:orderId/hold", requireAdmin, async (req, res) => {
     });
     return res.json({ status: true, orderId, adminHold: Boolean(upd.rows[0].admin_hold) });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[admin/orders/hold] Failed:", err);
+    return res.status(500).json({ status: false, message: "Failed to update order hold status." });
   }
 });
 router4.all("/admin/users/wipe-non-admins", requireAdmin, (_req, res) => {
@@ -13544,7 +14252,8 @@ router4.get("/admin/export-data", requireAdmin, async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="shopit-backup-${Date.now()}.json"`);
     return res.send(JSON.stringify(exportPayload, null, 2));
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Admin Export Data Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to export platform data." });
   }
 });
 router4.get("/payments/config", (_req, res) => {
@@ -13608,7 +14317,8 @@ router4.get("/payments/banks", requireAuth, async (_req, res) => {
     })).sort((a, b) => a.name.localeCompare(b.name));
     return res.json({ status: true, banks });
   } catch (err) {
-    return res.status(502).json({ status: false, message: `Bank list lookup failed: ${err.message}` });
+    console.error("[Paystack Banks Lookup Error]:", err?.message || err);
+    return res.status(502).json({ status: false, message: "Unable to load Nigerian banks right now." });
   }
 });
 router4.post("/payments/resolve-account", requireAuth, async (req, res) => {
@@ -13656,7 +14366,8 @@ router4.post("/payments/resolve-account", requireAuth, async (req, res) => {
       bankCode
     });
   } catch (err) {
-    return res.status(502).json({ status: false, message: `Account verification error: ${err.message}` });
+    console.error("[Paystack Resolve Account Error]:", err?.message || err);
+    return res.status(502).json({ status: false, message: "Bank account verification temporarily unavailable." });
   }
 });
 router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async (req, res) => {
@@ -13719,6 +14430,13 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         const p = pRes.rows[0];
         if (String(p.seller_id) === String(user.userId) || user.sellerId && String(p.seller_id) === String(user.sellerId)) {
           throw Object.assign(new Error("You cannot buy your own product."), { statusCode: 400 });
+        }
+        const sellerStatusRes = await client.query(
+          "SELECT is_suspended FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1",
+          [p.seller_id]
+        );
+        if (sellerStatusRes.rows[0]?.is_suspended) {
+          throw Object.assign(new Error(`"${p.title}" is currently unavailable because the seller is suspended.`), { statusCode: 403 });
         }
         const currentStock = Math.max(0, parseInt(String(p.stock || "0"), 10));
         if (Boolean(p.is_sold_out) || currentStock < qty) {
@@ -13809,7 +14527,7 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
           discountTotalKobo,
           appliedCouponCode,
           grandTotalKobo,
-          paymentMethod || "paystack_card",
+          paymentMethod || "online",
           reference,
           handshakeOtp,
           campus || deliveryArea || "",
@@ -13821,7 +14539,7 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         `INSERT INTO shopit_payments (
           reference, order_id, amount_kobo, currency, channel, status, webhook_received, customer_email, updated_at
         ) VALUES ($1, $2, $3, 'NGN', $4, 'pending_payment', false, $5, NOW())`,
-        [reference, orderId, grandTotalKobo, paymentMethod || "card", buyerEmail]
+        [reference, orderId, grandTotalKobo, paymentMethod && paymentMethod !== "paystack" ? paymentMethod : "online", buyerEmail]
       );
       return {
         orderId,
@@ -13837,8 +14555,9 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         }
       };
     });
-    const callbackOrigin = (process.env.APP_PUBLIC_URL || req.get("origin") || "https://shopitng.vercel.app").replace(/\/$/, "");
-    const selectedChannels = paymentMethod === "paystack_card" ? ["card"] : paymentMethod === "paystack_transfer" ? ["bank_transfer"] : paymentMethod === "paystack_ussd" ? ["ussd"] : ["card", "bank_transfer", "ussd"];
+    const rawReqOrigin = req.get("origin") ? normalizeOriginUrl(String(req.get("origin"))) : "";
+    const safeReqOrigin = rawReqOrigin && getAllowedOrigins(req).includes(rawReqOrigin) ? rawReqOrigin : "";
+    const callbackOrigin = (process.env.APP_PUBLIC_URL || safeReqOrigin || APP_URL).replace(/\/$/, "");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12e3);
     let paystackRes = null;
@@ -13856,7 +14575,6 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
           currency: "NGN",
           reference: initializedOrder.reference,
           callback_url: `${callbackOrigin}/?view=order_success&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
-          channels: selectedChannels,
           metadata: {
             orderId: initializedOrder.orderId,
             buyerId: user.userId,
@@ -13921,7 +14639,10 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
   } catch (err) {
     const code = err?.statusCode || 500;
     if (code >= 500) console.error("[Payment Init Error]:", err.message);
-    return res.status(code).json({ status: false, message: err.message || "Internal server error initializing payment." });
+    return res.status(code).json({
+      status: false,
+      message: code >= 500 ? "Unable to initialize payment right now. Please try again." : err.message || "Invalid checkout request."
+    });
   }
 });
 router4.get("/webhooks/paystack", (_req, res) => {
@@ -13948,6 +14669,8 @@ router4.get("/payments/verify/:reference", requirePaymentsEnabled, requireAuth, 
     }
     if (["paid", "packed", "shipped", "delivered", "completed"].includes(order.status)) {
       const amountInKobo = parseInt(String(order.grand_total_kobo || "0"), 10);
+      const payMetaRes = await query("SELECT channel FROM shopit_payments WHERE reference = $1 LIMIT 1", [reference]);
+      const recordedChannel = payMetaRes.rows[0]?.channel || (order.payment_method && order.payment_method !== "online" ? String(order.payment_method).replace(/^paystack_/, "") : void 0);
       return res.json({
         status: true,
         isPaid: true,
@@ -13957,6 +14680,7 @@ router4.get("/payments/verify/:reference", requirePaymentsEnabled, requireAuth, 
         amountInKobo,
         amountNaira: koboToNaira(amountInKobo),
         currency: "NGN",
+        ...recordedChannel ? { channel: recordedChannel } : {},
         message: "Transaction already verified and paid."
       });
     }
@@ -13989,19 +14713,23 @@ router4.get("/payments/verify/:reference", requirePaymentsEnabled, requireAuth, 
           message: "Checkout order expired or was cancelled before payment."
         });
       }
+      const gatewayStatus = String(verifyData?.data?.status || "pending").toLowerCase();
+      const isTerminalFailure = ["failed", "abandoned", "reversed", "cancelled"].includes(gatewayStatus);
       return res.json({
         status: true,
         isPaid: false,
         orderStatus: order.status,
-        gatewayStatus: verifyData?.data?.status || "pending",
-        message: verifyData?.message || "Payment not yet confirmed with Paystack."
+        orderId: order.id,
+        amountNaira: koboToNaira(order.grand_total_kobo || 0),
+        gatewayStatus,
+        message: isTerminalFailure ? verifyData?.data?.gateway_response || (gatewayStatus === "abandoned" ? "Payment was cancelled before completion. You were not charged." : "Payment was not completed on Paystack. Please try again.") : "Your payment is pending confirmation from Paystack. Bank transfers and USSD payments can take a moment."
       });
     }
     if (String(verifyData.data.reference || "").trim() !== reference) {
       return res.status(400).json({ status: false, isPaid: false, message: "Verified reference mismatch." });
     }
     const confirmedAmountKobo = Math.round(Number(verifyData.data.amount || 0));
-    const channel = String(verifyData.data.channel || "card");
+    const channel = String(verifyData.data.channel || "online").toLowerCase();
     const settlement = await commitPaidOrderTransaction({
       reference,
       confirmedAmountKobo,
@@ -14217,7 +14945,7 @@ router4.post("/payments/refund", requirePaymentsEnabled, requireAdmin, async (re
     return res.json({ status: true, message: "Refund processed atomically.", data: refundData.data });
   } catch (err) {
     console.error("[Refund Error]:", err.message);
-    return res.status(500).json({ status: false, message: `Refund processing failed: ${err.message}` });
+    return res.status(500).json({ status: false, message: "Refund processing failed. Please try again." });
   }
 });
 router4.get("/payments/payments", requirePaymentsEnabled, requireFinance, async (_req, res) => {
@@ -14225,7 +14953,8 @@ router4.get("/payments/payments", requirePaymentsEnabled, requireFinance, async 
     const payRes = await query("SELECT * FROM shopit_payments ORDER BY created_at DESC LIMIT 200");
     return res.json({ status: true, payments: payRes.rows });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[List Payments Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Unable to fetch payments." });
   }
 });
 router4.get("/payments/events", requirePaymentsEnabled, requireAdmin, async (_req, res) => {
@@ -14239,7 +14968,8 @@ router4.get("/payments/events", requirePaymentsEnabled, requireAdmin, async (_re
     }));
     return res.json({ status: true, events, processedCount: events.length });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Payment Events Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Unable to fetch payment events." });
   }
 });
 var withdrawalLocks = /* @__PURE__ */ new Map();
@@ -14523,7 +15253,8 @@ router4.post("/payments/transfer", requirePayoutsEnabled, requireAuth, async (re
         }
         await client.query("UPDATE shopit_payouts SET status = 'failed', updated_at = NOW() WHERE id = $1", [transferCode]);
       });
-      return res.status(502).json({ status: false, message: `Payout failed and balance restored: ${gatewayErr.message}` });
+      console.error("[Paystack Payout Gateway Error]:", gatewayErr?.message || gatewayErr);
+      return res.status(502).json({ status: false, message: "Payout could not be completed by payment provider. Your balance has been restored." });
     }
     if (amountNum >= 5e4) {
       await sendAdminAlert2(
@@ -14552,7 +15283,10 @@ router4.post("/payments/transfer", requirePayoutsEnabled, requireAuth, async (re
   } catch (err) {
     const code = err?.statusCode || 500;
     if (code >= 500) console.error("[Withdrawal Error]:", err.message);
-    return res.status(code).json({ status: false, message: err.message || "Withdrawal failed." });
+    return res.status(code).json({
+      status: false,
+      message: code >= 500 ? "Withdrawal failed. Please try again later." : err.message || "Withdrawal failed."
+    });
   }
 });
 router4.post("/email/send", requireAdmin, async (req, res) => {
@@ -14636,6 +15370,9 @@ router4.post("/auth/send-otp", async (req, res) => {
     }
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanPurpose = String(purpose).trim();
+    if (!cleanEmail || cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ status: false, message: "Please enter a valid email address." });
+    }
     if (cleanPurpose === "withdrawal" || cleanPurpose === "payout_account") {
       const token = extractToken(req);
       const session = token ? await getSession(token) : null;
@@ -14704,7 +15441,7 @@ router4.post("/auth/send-otp", async (req, res) => {
       rendered.html,
       metadata?.name
     ).catch(() => false);
-    if (IS_PROD2 && !emailSent && cleanPurpose !== "password_reset") {
+    if (IS_PROD2 && !emailSent) {
       await deleteOtpRecord(cleanEmail, cleanPurpose).catch(() => {
       });
       return res.status(503).json({
@@ -14724,8 +15461,8 @@ router4.post("/auth/send-otp", async (req, res) => {
     return res.json({
       status: true,
       emailDelivered: Boolean(emailSent),
-      devCode: !emailSent ? code : void 0,
-      message: cleanPurpose === "password_reset" ? !emailSent ? `Verification code generated: ${code}` : "If an account with this email exists, a 6-digit verification code has been sent." : emailSent ? "A 6-digit verification code has been sent to your email." : `Verification code generated: ${code}`
+      ...!IS_PROD2 && !emailSent ? { devCode: code } : {},
+      message: cleanPurpose === "password_reset" ? !IS_PROD2 && !emailSent ? `Verification code generated: ${code}` : "If an account with this email exists, a 6-digit verification code has been sent." : emailSent ? "A 6-digit verification code has been sent to your email." : !IS_PROD2 ? `Verification code generated: ${code}` : "A 6-digit verification code has been sent to your email."
     });
   } catch (err) {
     console.error("[Server Error in /api/auth/send-otp]", err.message);
@@ -14794,13 +15531,33 @@ router4.post("/reports", optionalAuth, async (req, res) => {
       return res.status(429).json({ status: false, message: "Too many report submissions. Please wait a bit." });
     }
     const { targetType, targetId, targetTitle, reporterEmail, reason, details } = req.body;
-    if (!targetType || !targetId || !reason) {
-      return res.status(400).json({ status: false, message: "targetType, targetId, and reason are required" });
+    const allowedTargetTypes = ["product", "seller", "review", "chat", "chat_message"];
+    if (!targetType || !allowedTargetTypes.includes(String(targetType)) || !targetId || !reason) {
+      return res.status(400).json({ status: false, message: "Valid targetType, targetId, and reason are required." });
     }
     const reportId = `REP_${Date.now()}_${crypto12.randomInt(1e3, 1e4)}`;
     const resolvedEmail = req.user?.email || reporterEmail || void 0;
     let finalDetails = String(details || "").trim();
-    if (String(targetType) === "chat" && req.user) {
+    if (String(targetType) === "chat_message" && req.user) {
+      try {
+        const msgRowRes = await query(
+          `SELECT m.id, m.conversation_id, m.sender_id, m.sender_masked_name, m.sender_role, m.content, m.created_at,
+                  c.buyer_id, c.seller_id
+           FROM shopit_chat_messages m
+           JOIN shopit_chat_conversations c ON c.id = m.conversation_id
+           WHERE m.id = $1 LIMIT 1`,
+          [String(targetId).trim()]
+        );
+        const mRow = msgRowRes.rows[0];
+        const isParticipant = mRow && (mRow.buyer_id === req.user.userId || mRow.seller_id === req.user.userId || req.user.sellerId && mRow.seller_id === req.user.sellerId || req.user.role === "admin" || String(req.user.role) === "moderator");
+        if (isParticipant) {
+          finalDetails = `${finalDetails ? `${finalDetails}
+
+` : ""}Flagged Message (${mRow.conversation_id}): "${String(mRow.content || "").slice(0, 300)}"`;
+        }
+      } catch {
+      }
+    } else if (String(targetType) === "chat" && req.user) {
       try {
         const convRes = await query(
           "SELECT id, buyer_id, seller_id FROM shopit_chat_conversations WHERE id = $1 LIMIT 1",
@@ -14855,16 +15612,17 @@ router4.post("/reports", optionalAuth, async (req, res) => {
     const newReport = {
       id: reportId,
       targetType,
-      targetId: String(targetId).slice(0, 120),
-      targetTitle: String(targetTitle || "Marketplace Item / User").slice(0, 200),
-      reporterEmail: resolvedEmail ? String(resolvedEmail).slice(0, 200) : void 0,
-      reason: String(reason).slice(0, 200),
-      details: finalDetails.slice(0, 2e3),
-      status: "open",
+      targetId: sanitizePlainText(targetId, 120),
+      targetTitle: sanitizePlainText(targetTitle || "Marketplace Item / User", 200),
+      reporterId: req.user?.userId || void 0,
+      reporterEmail: resolvedEmail ? sanitizePlainText(resolvedEmail, 200) : void 0,
+      reason: sanitizePlainText(reason, 200),
+      details: sanitizePlainText(finalDetails, 2e3),
+      status: "new",
       actionLogs: [
         {
           action: "Report Submitted",
-          note: `Flagged for: ${String(reason).slice(0, 150)}`,
+          note: `Flagged for: ${sanitizePlainText(reason, 150)}`,
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
         }
       ],
@@ -14897,8 +15655,13 @@ router4.post("/reports", optionalAuth, async (req, res) => {
        Details: ${escapeHtml(newReport.details || "None provided")}<br/>
        Reporter: ${escapeHtml(newReport.reporterEmail || "Anonymous")}`
     );
-    return res.json({ status: true, reportId, message: "Report received. Our moderation team will investigate promptly." });
+    return res.json({
+      status: true,
+      reportId,
+      message: "Thank you. Your report has been saved for moderation review. Your identity is kept strictly confidential."
+    });
   } catch (err) {
+    console.error("[Report Submit Error]:", err?.message || err);
     return res.status(500).json({ status: false, message: "Internal server error filing report." });
   }
 });
@@ -14907,28 +15670,177 @@ router4.get("/reports", requireModerator, async (_req, res) => {
     const reports = await getAllReportRecords();
     return res.json({ status: true, reports });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[List Reports Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to load reports." });
   }
 });
 router4.patch("/reports/:id", requireModerator, async (req, res) => {
   try {
     const { id } = req.params;
     const { status, actionNote } = req.body;
-    if (!["open", "reviewing", "resolved"].includes(status)) {
-      return res.status(400).json({ status: false, message: "Invalid status. Must be open, reviewing, or resolved." });
+    const cleanNote = actionNote ? sanitizePlainText(actionNote, 400) : void 0;
+    if (!["new", "open", "reviewing", "resolved", "dismissed"].includes(status)) {
+      return res.status(400).json({ status: false, message: "Invalid status. Must be new, reviewing, resolved, or dismissed." });
     }
-    await updateReportStatus(id, status, actionNote);
+    await updateReportStatus(id, status, cleanNote);
     await logAuditEvent({
       action: "REPORT_STATUS_UPDATED",
       actor: { id: req.user.userId, email: req.user.email, role: req.user.role },
       target: { type: "report", id },
-      details: { status, actionNote },
+      details: { status, actionNote: cleanNote },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
     return res.json({ status: true, message: `Report status updated to ${status}.` });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Update Report Status Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update report status." });
+  }
+});
+router4.post("/admin/reports/:id/action", requireModerator, async (req, res) => {
+  try {
+    const adminUser = req.user;
+    const { id } = req.params;
+    const action = String(req.body?.action || "").trim();
+    const note = sanitizePlainText(req.body?.note || "", 400);
+    if (!["warn", "suspend_seller", "unsuspend_seller", "remove_product", "dismiss"].includes(action)) {
+      return res.status(400).json({ status: false, message: "Invalid moderation action." });
+    }
+    const repRes = await query("SELECT * FROM shopit_reports WHERE id = $1 LIMIT 1", [id]);
+    if (repRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Report not found." });
+    }
+    const report = repRes.rows[0];
+    let targetSellerId = null;
+    let targetUserId = null;
+    let targetProductId = null;
+    if (report.target_type === "product") {
+      targetProductId = report.target_id;
+      const pRes = await query("SELECT seller_id FROM shopit_products WHERE id = $1 LIMIT 1", [targetProductId]);
+      targetSellerId = pRes.rows[0]?.seller_id || null;
+    } else if (report.target_type === "seller") {
+      targetSellerId = report.target_id;
+    } else if (report.target_type === "review") {
+      const rRes = await query("SELECT seller_id, product_id, reviewer_id FROM shopit_reviews WHERE id = $1 LIMIT 1", [report.target_id]);
+      targetSellerId = rRes.rows[0]?.seller_id || null;
+      targetProductId = rRes.rows[0]?.product_id || null;
+      targetUserId = rRes.rows[0]?.reviewer_id || null;
+    } else if (report.target_type === "chat") {
+      const cRes = await query("SELECT buyer_id, seller_id FROM shopit_chat_conversations WHERE id = $1 LIMIT 1", [report.target_id]);
+      targetSellerId = cRes.rows[0]?.seller_id || null;
+      if (cRes.rows[0]) {
+        const repId = report.reporter_id;
+        targetUserId = repId && repId === cRes.rows[0].seller_id ? cRes.rows[0].buyer_id : cRes.rows[0].seller_id || cRes.rows[0].buyer_id;
+      }
+    } else if (report.target_type === "chat_message") {
+      const mRes = await query(
+        `SELECT m.sender_id, c.seller_id
+         FROM shopit_chat_messages m
+         LEFT JOIN shopit_chat_conversations c ON c.id = m.conversation_id
+         WHERE m.id = $1 LIMIT 1`,
+        [report.target_id]
+      );
+      targetUserId = mRes.rows[0]?.sender_id || null;
+      targetSellerId = mRes.rows[0]?.seller_id || mRes.rows[0]?.sender_id || null;
+    }
+    if (targetSellerId && !targetUserId) {
+      const sRes = await query("SELECT user_id FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1", [targetSellerId]);
+      targetUserId = sRes.rows[0]?.user_id || targetSellerId;
+    }
+    if (action === "warn") {
+      const notifyUserId = targetUserId || targetSellerId;
+      if (notifyUserId) {
+        const warningText = note ? `Trust & Safety warning regarding ${report.reason}: ${note}` : `You received a community safety warning regarding "${report.reason}". Please review Shop It marketplace guidelines to avoid account suspension.`;
+        await query(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+           VALUES ($1, $2, $3, $4, 'warning', false, NOW())`,
+          [
+            `notif_warn_${Date.now()}_${crypto12.randomBytes(2).toString("hex")}`,
+            notifyUserId,
+            "Safety & Policy Warning",
+            warningText
+          ]
+        );
+      }
+      await updateReportStatus(id, "resolved", note || "Warning issued to reported user/seller.", "Warning Issued");
+    } else if (action === "suspend_seller") {
+      const suspendTarget = targetSellerId || targetUserId;
+      if (!suspendTarget) {
+        return res.status(400).json({ status: false, message: "Could not identify a seller associated with this report." });
+      }
+      const suspReason = note || `Suspended after report review (${report.reason})`;
+      await withTransaction(async (client) => {
+        await client.query(
+          `UPDATE shopit_sellers
+           SET is_suspended = true, suspension_reason = $1, suspended_at = NOW(), updated_at = NOW()
+           WHERE id = $2 OR user_id = $2`,
+          [suspReason, suspendTarget]
+        );
+        await client.query(
+          `UPDATE shopit_products
+           SET is_paused = true, updated_at = NOW()
+           WHERE seller_id = $1 OR seller_id IN (SELECT id FROM shopit_sellers WHERE user_id = $1 OR id = $1)`,
+          [suspendTarget]
+        );
+        if (targetUserId) {
+          await client.query(
+            `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+             VALUES ($1, $2, $3, $4, 'warning', false, NOW())`,
+            [
+              `notif_susp_${Date.now()}_${crypto12.randomBytes(2).toString("hex")}`,
+              targetUserId,
+              "Seller Account Suspended",
+              `Your Shop It seller privileges have been suspended (${suspReason}). You cannot list or sell items until reviewed by Trust & Safety.`
+            ]
+          );
+        }
+      });
+      await updateReportStatus(id, "resolved", suspReason, "Seller Suspended");
+    } else if (action === "unsuspend_seller") {
+      const suspendTarget = targetSellerId || targetUserId;
+      if (!suspendTarget) {
+        return res.status(400).json({ status: false, message: "Could not identify a seller associated with this report." });
+      }
+      await query(
+        `UPDATE shopit_sellers
+         SET is_suspended = false, suspension_reason = NULL, suspended_at = NULL, updated_at = NOW()
+         WHERE id = $1 OR user_id = $1`,
+        [suspendTarget]
+      );
+      await updateReportStatus(id, "resolved", note || "Seller suspension lifted.", "Seller Unsuspended");
+    } else if (action === "remove_product") {
+      if (!targetProductId) {
+        return res.status(400).json({ status: false, message: "No product listing is linked to this report." });
+      }
+      await query("DELETE FROM shopit_products WHERE id = $1", [targetProductId]);
+      if (targetUserId) {
+        await query(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+           VALUES ($1, $2, $3, $4, 'warning', false, NOW())`,
+          [
+            `notif_remprod_${Date.now()}_${crypto12.randomBytes(2).toString("hex")}`,
+            targetUserId,
+            "Listing Removed by Moderation",
+            note ? `A product listing was removed after a safety review: ${note}` : "A product listing was removed after a Trust & Safety review."
+          ]
+        );
+      }
+      await updateReportStatus(id, "resolved", note || `Removed product ${targetProductId}.`, "Product Removed");
+    } else if (action === "dismiss") {
+      await updateReportStatus(id, "dismissed", note || "Report dismissed after review.", "Report Dismissed");
+    }
+    await logAuditEvent({
+      action: `ADMIN_REPORT_${action.toUpperCase()}`,
+      actor: { id: adminUser.userId, email: adminUser.email, role: adminUser.role },
+      target: { type: "report", id },
+      details: { action, note, targetSellerId, targetProductId },
+      ip: req.ip,
+      userAgent: req.get("user-agent")
+    });
+    return res.json({ status: true, action, message: `Moderation action '${action}' applied.` });
+  } catch (err) {
+    console.error("[Admin Report Action Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to apply moderation action." });
   }
 });
 async function verifyWithNigerianIdentityApi(nin, fullName, dob) {
@@ -14999,7 +15911,8 @@ router4.post(
       });
       return res.json({ status: true, requestId: reqId, message: "Verification submitted for review." });
     } catch (err) {
-      return res.status(500).json({ status: false, message: err.message });
+      console.error("[Legacy Verification Submit Error]:", err?.message || err);
+      return res.status(500).json({ status: false, message: "Failed to submit verification." });
     }
   }
 );
@@ -15116,8 +16029,8 @@ router4.post(
             id, seller_id, user_id, shop_name, owner_name, id_type,
             id_number_masked, full_nin_last4, nin_last4, id_hash,
             document_url, selfie_url, under_18, guardian_name,
-            status, notes, reviewed_by, reviewed_at, submitted_at, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW(), NOW(), NOW())`,
+            status, verification_tier, notes, reviewed_by, reviewed_at, submitted_at, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW(), NOW(), NOW())`,
           [
             submissionId,
             resolvedSellerId,
@@ -15134,6 +16047,7 @@ router4.post(
             Boolean(under18),
             guardianFullName ? String(guardianFullName).trim() : null,
             finalStatus,
+            finalStatus === "verified" ? "verified" : "none",
             `Submission via portal (${apiResult.provider}). Liveness: ${Math.round(Number(livenessScore) || 90)}%`,
             finalStatus === "verified" ? apiResult.provider : null,
             finalStatus === "verified" ? (/* @__PURE__ */ new Date()).toISOString() : null
@@ -15141,7 +16055,9 @@ router4.post(
         );
         await client.query(
           `UPDATE shopit_sellers
-           SET verification_status = $1, is_verified_seller = $2, verified_legal_name = $3,
+           SET verification_status = $1, is_verified_seller = $2,
+               verification_tier = CASE WHEN $2 = true THEN 'verified' ELSE 'none' END,
+               verified_legal_name = $3,
                verified_nin_last4 = $4,
                under_18 = COALESCE($5, under_18),
                guardian_name = COALESCE($6, guardian_name),
@@ -15179,10 +16095,11 @@ router4.post(
         status: true,
         verificationId: submissionId,
         verificationStatus: finalStatus,
+        verificationTier: finalStatus === "verified" ? "verified" : "none",
         maskedNin,
         ownerName: fullName,
         verifiedAt: finalStatus === "verified" ? (/* @__PURE__ */ new Date()).toISOString() : void 0,
-        message: finalStatus === "verified" ? "Identity verification succeeded. Your Verified Artisan badge is active!" : "Verification submitted successfully. Your documents have been queued for Trust & Safety review."
+        message: finalStatus === "verified" ? "Identity verification succeeded. Your Verified badge is active!" : "Verification submitted successfully. Your documents have been queued for Trust & Safety review."
       });
     } catch (err) {
       console.error("Error in /api/verification/submit:", err.message);
@@ -15198,7 +16115,7 @@ router4.get(
     try {
       const { sellerId } = req.params;
       const sellerRes = await query(
-        `SELECT s.is_verified_seller, s.verification_status, s.verification_rejection_reason,
+        `SELECT s.is_verified_seller, s.verification_status, s.verification_tier, s.verification_rejection_reason,
                 s.verified_legal_name, s.verified_nin_last4, s.verified_at
          FROM shopit_sellers s
          WHERE s.id = $1 OR s.user_id = $1`,
@@ -15206,16 +16123,18 @@ router4.get(
       );
       const sellerRow = sellerRes.rows[0];
       const verifRes = await query(
-        "SELECT status, rejection_reason, admin_notes FROM shopit_verifications WHERE seller_id = $1 OR user_id = $1 ORDER BY submitted_at DESC LIMIT 1",
+        "SELECT status, verification_tier, rejection_reason, admin_notes FROM shopit_verifications WHERE seller_id = $1 OR user_id = $1 ORDER BY submitted_at DESC LIMIT 1",
         [sellerId]
       );
       const isVerified = Boolean(
         sellerRow?.is_verified_seller || sellerRow?.verification_status === "verified" || sellerRow?.verification_status === "approved" || verifRes.rows[0]?.status === "verified" || verifRes.rows[0]?.status === "approved"
       );
       const verifStatus = isVerified ? "verified" : verifRes.rows[0]?.status || sellerRow?.verification_status || "not_started";
+      const verifTier = isVerified ? sellerRow?.verification_tier === "cac_verified" || verifRes.rows[0]?.verification_tier === "cac_verified" ? "cac_verified" : "verified" : "none";
       return res.json({
         status: true,
         verificationStatus: verifStatus,
+        verificationTier: verifTier,
         isVerified,
         maskedNin: sellerRow?.verified_nin_last4 ? `******${sellerRow.verified_nin_last4}` : void 0,
         ownerName: sellerRow?.verified_legal_name,
@@ -15231,7 +16150,7 @@ router4.get(
 router4.get("/verification/admin/queue", requireModerator, async (_req, res) => {
   try {
     const dbRes = await query(`
-      SELECT v.*, s.shop_name as seller_shop_name, s.owner_name as seller_owner_name
+      SELECT v.*, s.shop_name as seller_shop_name, s.owner_name as seller_owner_name, s.verification_tier as s_verification_tier
       FROM shopit_verifications v
       LEFT JOIN shopit_sellers s ON (s.id = v.seller_id OR s.user_id = v.seller_id)
       ORDER BY v.submitted_at DESC
@@ -15251,6 +16170,7 @@ router4.get("/verification/admin/queue", requireModerator, async (_req, res) => 
       under18: Boolean(row.under_18),
       guardianName: row.guardian_name,
       status: row.status,
+      verificationTier: row.status === "verified" ? row.s_verification_tier || row.verification_tier || "verified" : "none",
       rejectionReason: row.rejection_reason,
       adminNotes: row.admin_notes || row.notes,
       reviewedBy: row.reviewed_by,
@@ -15267,7 +16187,8 @@ router4.get("/verification/admin/queue", requireModerator, async (_req, res) => 
       auditLogs: auditRes.rows
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Verification Admin Queue Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to load verification queue." });
   }
 });
 router4.post("/verification/admin/review", requireModerator, async (req, res) => {
@@ -15275,7 +16196,8 @@ router4.post("/verification/admin/review", requireModerator, async (req, res) =>
     const user = req.user;
     const sellerTarget = req.body.sellerId || req.body.requestId || req.body.targetId;
     const rawAction = req.body.action || req.body.decision;
-    const reason = req.body.reason || req.body.rejectionReason;
+    const rawReason = req.body.reason ?? req.body.rejectionReason;
+    const reason = rawReason ? String(rawReason).trim().slice(0, 300) : null;
     const reviewedBy = user.email;
     if (!sellerTarget) {
       return res.status(400).json({ status: false, message: "sellerId or requestId is required." });
@@ -15285,53 +16207,87 @@ router4.post("/verification/admin/review", requireModerator, async (req, res) =>
       return res.status(400).json({ status: false, message: "Invalid action." });
     }
     const isVerified = action === "verified";
+    const nextTier = isVerified ? req.body.verificationTier === "cac_verified" ? "cac_verified" : "verified" : "none";
+    let targetUserIdForNotif = null;
     await withTransaction(async (client) => {
+      const targetMatchRes = await client.query(
+        `SELECT v.seller_id, v.user_id, s.id as s_id, s.user_id as s_user_id
+         FROM shopit_verifications v
+         LEFT JOIN shopit_sellers s ON (s.id = v.seller_id OR s.user_id = v.seller_id)
+         WHERE v.id = $1 OR v.seller_id = $1 OR v.user_id = $1
+         LIMIT 1`,
+        [sellerTarget]
+      );
+      const resolvedSellerKey = targetMatchRes.rows[0]?.s_id || targetMatchRes.rows[0]?.seller_id || sellerTarget;
+      targetUserIdForNotif = targetMatchRes.rows[0]?.s_user_id || targetMatchRes.rows[0]?.user_id || null;
       const sellerUpdate = await client.query(
         `UPDATE shopit_sellers
-         SET is_verified_seller = $1, verification_status = $2,
+         SET is_verified_seller = $1, verification_status = $2, verification_tier = $3,
              verified_at = CASE WHEN $1 = true THEN NOW() ELSE NULL END,
-             verification_rejection_reason = $3, updated_at = NOW()
-         WHERE id = $4 OR user_id = $4 OR LOWER(email) = LOWER($4)`,
-        [isVerified, action, isVerified ? null : reason || null, sellerTarget]
+             verification_rejection_reason = $4, updated_at = NOW()
+         WHERE id = $5 OR user_id = $5 OR LOWER(email) = LOWER($5)`,
+        [isVerified, action, nextTier, isVerified ? null : reason, resolvedSellerKey]
       );
       if (sellerUpdate.rowCount === 0) {
         await client.query(
-          `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verified_at, created_at, updated_at)
-           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
-           FROM shopit_users u WHERE u.id = $3 OR LOWER(u.email) = LOWER($3)
-           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, updated_at = NOW()`,
-          [isVerified, action, sellerTarget]
+          `INSERT INTO shopit_sellers (id, user_id, shop_name, owner_name, email, is_verified_seller, verification_status, verification_tier, verified_at, created_at, updated_at)
+           SELECT u.id, u.id, COALESCE(u.name || '''s Shop', 'Artisan Shop'), u.name, u.email, $1, $2, $3, CASE WHEN $1 = true THEN NOW() ELSE NULL END, NOW(), NOW()
+           FROM shopit_users u WHERE u.id = $4 OR LOWER(u.email) = LOWER($4)
+           ON CONFLICT (id) DO UPDATE SET is_verified_seller = $1, verification_status = $2, verification_tier = $3, updated_at = NOW()`,
+          [isVerified, action, nextTier, resolvedSellerKey]
         );
+      }
+      if (!targetUserIdForNotif) {
+        const uLookup = await client.query(
+          `SELECT id FROM shopit_users WHERE id = $1 OR id IN (SELECT user_id FROM shopit_sellers WHERE id = $1) LIMIT 1`,
+          [resolvedSellerKey]
+        );
+        targetUserIdForNotif = uLookup.rows[0]?.id || null;
       }
       await client.query(
         `UPDATE shopit_users
          SET role = CASE WHEN $1 = true AND role = 'buyer' THEN 'seller' ELSE role END, updated_at = NOW()
          WHERE id = $2 OR LOWER(email) = LOWER($2) OR id IN (SELECT user_id FROM shopit_sellers WHERE id = $2)`,
-        [isVerified, sellerTarget]
+        [isVerified, resolvedSellerKey]
       );
       await client.query(
         `UPDATE shopit_verifications
-         SET status = $1, reviewed_by = $2, reviewed_at = NOW(),
-             rejection_reason = $3, admin_notes = $3, notes = $3,
+         SET status = $1, verification_tier = $2, reviewed_by = $3, reviewed_at = NOW(),
+             rejection_reason = $4, admin_notes = $4, notes = COALESCE($4, notes),
              document_url = '[Deleted after review decision]',
              selfie_url = '[Deleted after review decision]',
              updated_at = NOW()
-         WHERE seller_id = $4 OR user_id = $4 OR id = $4`,
-        [action, reviewedBy, reason || null, sellerTarget]
+         WHERE seller_id = $5 OR user_id = $5 OR id = $5 OR seller_id = $6`,
+        [action, nextTier, reviewedBy, isVerified ? null : reason, sellerTarget, resolvedSellerKey]
       );
+      if (targetUserIdForNotif) {
+        const notifTitle = isVerified ? "Seller Verification Approved" : action === "needs_resubmission" ? "Verification Needs Resubmission" : "Seller Verification Rejected";
+        const notifMessage = isVerified ? "Congratulations! Your seller ID has been verified and your Verified badge is now live on your shop and listings." : reason ? `Your verification update (${action}): ${reason}` : "Your verification request was not approved at this time. You can review details in your Seller Dashboard.";
+        await client.query(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, created_at)
+           VALUES ($1, $2, $3, $4, $5, false, NOW())`,
+          [
+            `notif_verif_${Date.now()}_${crypto12.randomBytes(2).toString("hex")}`,
+            targetUserIdForNotif,
+            notifTitle,
+            notifMessage,
+            isVerified ? "success" : "warning"
+          ]
+        );
+      }
       await client.query(
         `DELETE FROM shopit_verification_documents
-         WHERE seller_id = $1
+         WHERE seller_id = $1 OR seller_id = $2
             OR seller_id IN (SELECT seller_id FROM shopit_verifications WHERE id = $1 OR seller_id = $1 OR user_id = $1)
             OR seller_id IN (SELECT id FROM shopit_sellers WHERE id = $1 OR user_id = $1 OR LOWER(email) = LOWER($1))`,
-        [sellerTarget]
+        [sellerTarget, resolvedSellerKey]
       );
     });
     await logAuditEvent({
       action: `VERIFICATION_${action.toUpperCase()}`,
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: "seller", id: sellerTarget },
-      details: { reason, imagesPurgedImmediately: true },
+      details: { reason, verificationTier: nextTier, imagesPurgedImmediately: true },
       ip: req.ip,
       userAgent: req.get("user-agent")
     });
@@ -15340,11 +16296,13 @@ router4.post("/verification/admin/review", requireModerator, async (req, res) =>
       sellerId: sellerTarget,
       isVerifiedSeller: isVerified,
       verificationStatus: action,
+      verificationTier: nextTier,
       imagesDeletedImmediately: true,
       message: `Seller verification status updated to '${action}'. Uploaded ID/selfie images have been deleted immediately.`
     });
   } catch (err) {
-    return res.status(500).json({ status: false, message: err.message });
+    console.error("[Verification Admin Review Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update verification status." });
   }
 });
 router4.get("/verification/document/:docId", requireModerator, async (req, res) => {
@@ -15409,7 +16367,8 @@ router4.post(
       });
       return res.json({ status: true, message: "Identification documents permanently purged." });
     } catch (err) {
-      return res.status(500).json({ status: false, message: err.message });
+      console.error("[NDPA Purge Error]:", err?.message || err);
+      return res.status(500).json({ status: false, message: "Failed to purge identification documents." });
     }
   }
 );

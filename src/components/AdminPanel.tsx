@@ -51,6 +51,7 @@ import { formatNaira, calculateServiceFee, getPricingBreakdown } from '../utils/
 import { AdminSubRole, LedgerEntryType, Order } from '../types';
 import { PAYMENT_CONFIG } from '../utils/paymentService';
 import { EscrowReceiptModal } from './EscrowReceiptModal';
+import { withCsrfHeaders } from '../utils/csrf';
 
 const AdminProtectedDocImage: React.FC<{ src: string; alt: string; className?: string }> = ({ src, alt, className }) => {
   const [resolvedUrl, setResolvedUrl] = useState<string>(src.startsWith('/api/verification/document/') ? '' : src);
@@ -62,10 +63,8 @@ const AdminProtectedDocImage: React.FC<{ src: string; alt: string; className?: s
     }
     let active = true;
     let objectUrl = '';
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
     fetch(src, {
       credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
     })
       .then(res => (res.ok ? res.blob() : null))
       .then(blob => {
@@ -126,6 +125,8 @@ export const AdminPanel: React.FC = () => {
     updateEmergencyControls,
     adminAuditLogs,
     retryMarketplaceLoad,
+    logout,
+    openAuthModal,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<AdminSubRole>(adminSubRole || 'activity');
@@ -181,14 +182,12 @@ export const AdminPanel: React.FC = () => {
   ) => {
     setModeratingUserId(userId);
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/moderate-profile`, {
         method: 'PATCH',
         credentials: 'include',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-        },
+        }),
         body: JSON.stringify({ action, reason: `Moderator ${label}` }),
       });
       const data = await res.json().catch(() => ({}));
@@ -207,10 +206,8 @@ export const AdminPanel: React.FC = () => {
   const handleOpenReportedChats = async (focusConvId?: string) => {
     setReportedChatsModal({ isOpen: true, loading: true, items: [], focusConvId });
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       const res = await fetch('/api/admin/reported-chats', {
         credentials: 'include',
-        headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
       });
       const data = await res.json().catch(() => ({}));
       setReportedChatsModal({
@@ -305,10 +302,7 @@ export const AdminPanel: React.FC = () => {
   const [togglingHoldOrderId, setTogglingHoldOrderId] = useState<string | null>(null);
   const [heldOrderOverrides, setHeldOrderOverrides] = useState<Record<string, boolean>>({});
 
-  const getAuthHeaders = (): Record<string, string> => {
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
-    return token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {};
-  };
+  const getAuthHeaders = (): Record<string, string> => withCsrfHeaders();
 
   const fetchPayments = async () => {
     if (currentUser?.role !== 'admin') return;
@@ -936,17 +930,13 @@ export const AdminPanel: React.FC = () => {
                   notify(msg, 'error');
                   return;
                 }
-                if (data.sessionToken) {
-                  try {
-                    localStorage.setItem('shopit_session_token', data.sessionToken);
-                  } catch {}
-                }
                 setAdminError(null);
                 setAdminErrorCode(null);
                 setInitialNewPw('');
                 setInitialConfirmPw('');
-                await refreshCurrentUser();
-                notify('Permanent password saved! Admin Panel unlocked.', 'success');
+                logout();
+                openAuthModal('login');
+                notify('Permanent password saved! Please sign in with your new password.', 'success');
               } catch {
                 const msg = 'Network error updating password. Please try again.';
                 setInitialPwError(msg);

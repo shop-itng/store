@@ -4,6 +4,7 @@ import { getTrustCopy } from '../../shared/trustAndLegalCopy';
 import { formatNaira } from '../utils/pricing';
 import { LocationPicker } from './LocationPicker';
 import { Campus, SavedAddress } from '../types';
+import { withCsrfHeaders } from '../utils/csrf';
 import {
   X,
   ShieldCheck,
@@ -206,13 +207,11 @@ export const CheckoutModal: React.FC = () => {
     setProcessingStage('Connecting to Paystack...');
 
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       const response = await fetch('/api/payments/initialize', {
         method: 'POST',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-        },
+        }),
         credentials: 'include',
         body: JSON.stringify({
           email: cleanBuyerEmail,

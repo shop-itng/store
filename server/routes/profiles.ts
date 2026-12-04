@@ -34,6 +34,7 @@ import {
   sanitizeDeliveryOptions,
   sanitizeNotificationPrefs,
   sanitizePrivacySettings,
+  sanitizePlainText,
 } from '../lib/validation.js';
 import { checkAndRecordRateLimit } from '../db/otpStore.js';
 import { sendBrevoDirect } from '../lib/payments.js';
@@ -78,13 +79,13 @@ function sanitizeSavedAddresses(
     if (!raw || typeof raw !== 'object') continue;
     const obj = raw as Record<string, any>;
     const id = String(obj.id || `addr_${Date.now()}_${cleanList.length}`).trim().slice(0, 64);
-    const label = String(obj.label || 'Delivery Address').trim().slice(0, 40);
-    const recipientName = String(obj.recipientName || '').trim().slice(0, 80);
-    const street = String(obj.street || '').trim().slice(0, 180);
-    const area = String(obj.area || '').trim().slice(0, 80);
-    const state = String(obj.state || '').trim().slice(0, 60);
-    const campus = obj.campus ? String(obj.campus).trim().slice(0, 120) : '';
-    const landmark = obj.landmark ? String(obj.landmark).trim().slice(0, 120) : '';
+    const label = sanitizePlainText(obj.label || 'Delivery Address', 40);
+    const recipientName = sanitizePlainText(obj.recipientName || '', 80);
+    const street = sanitizePlainText(obj.street || '', 180);
+    const area = sanitizePlainText(obj.area || '', 80);
+    const state = sanitizePlainText(obj.state || '', 60);
+    const campus = obj.campus ? sanitizePlainText(obj.campus, 120) : '';
+    const landmark = obj.landmark ? sanitizePlainText(obj.landmark, 120) : '';
     if (!street || !area || !state) {
       return { valid: false, message: 'Each delivery address must include street, area, and state.' };
     }
@@ -628,7 +629,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextDisplayName: string | undefined;
     if ('displayName' in body) {
-      const cleaned = String(body.displayName || '').trim().replace(/\s+/g, ' ');
+      const cleaned = sanitizePlainText(body.displayName, 40).replace(/\s+/g, ' ');
       if (cleaned.length < 2 || cleaned.length > 40) {
         return res.status(400).json({ status: false, message: 'Display name must be between 2 and 40 characters.' });
       }
@@ -641,7 +642,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextTagline: string | undefined;
     if ('tagline' in body) {
-      const cleaned = String(body.tagline || '').trim().replace(/\s+/g, ' ');
+      const cleaned = sanitizePlainText(body.tagline, MAX_TAGLINE_LENGTH + 20).replace(/\s+/g, ' ');
       if (cleaned.length > MAX_TAGLINE_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -657,7 +658,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextBio: string | undefined;
     if ('bio' in body) {
-      const cleaned = String(body.bio || '').trim();
+      const cleaned = sanitizePlainText(body.bio, MAX_BIO_LENGTH + 50);
       if (cleaned.length > MAX_BIO_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -673,7 +674,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextShopName: string | undefined;
     if ('shopName' in body && body.shopName !== undefined && body.shopName !== null) {
-      const cleaned = String(body.shopName).trim();
+      const cleaned = sanitizePlainText(body.shopName, 120);
       if (cleaned.length < 2 || cleaned.length > 120) {
         return res.status(400).json({ status: false, message: 'Shop name must be between 2 and 120 characters.' });
       }
@@ -686,7 +687,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextShopBio: string | undefined;
     if ('shopBio' in body && body.shopBio !== undefined && body.shopBio !== null) {
-      const cleaned = String(body.shopBio).trim();
+      const cleaned = sanitizePlainText(body.shopBio, 1050);
       if (cleaned.length > 1000) {
         return res.status(400).json({ status: false, message: 'Shop bio must be 1000 characters or fewer.' });
       }
@@ -699,7 +700,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextShopStory: string | undefined;
     if ('shopStory' in body && body.shopStory !== undefined && body.shopStory !== null) {
-      const cleaned = String(body.shopStory).trim();
+      const cleaned = sanitizePlainText(body.shopStory, MAX_SHOP_STORY_LENGTH + 50);
       if (cleaned.length > MAX_SHOP_STORY_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -715,7 +716,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextCraftMaterials: string | undefined;
     if ('craftMaterials' in body && body.craftMaterials !== undefined && body.craftMaterials !== null) {
-      const cleaned = String(body.craftMaterials).trim();
+      const cleaned = sanitizePlainText(body.craftMaterials, MAX_CRAFT_MATERIALS_LENGTH + 50);
       if (cleaned.length > MAX_CRAFT_MATERIALS_LENGTH) {
         return res.status(400).json({
           status: false,
@@ -757,7 +758,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextLocationState: string | undefined;
     if ('locationState' in body) {
-      const cleaned = String(body.locationState || '').trim().slice(0, 60);
+      const cleaned = sanitizePlainText(body.locationState, 60);
       const contactCheck = containsForbiddenContactInfo(cleaned);
       if (contactCheck.blocked) {
         return res.status(400).json({ status: false, message: `State: ${contactCheck.reason}` });
@@ -767,7 +768,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextCampus: string | undefined;
     if ('campus' in body) {
-      const cleaned = String(body.campus || '').trim().slice(0, 120);
+      const cleaned = sanitizePlainText(body.campus, 120);
       const contactCheck = containsForbiddenContactInfo(cleaned);
       if (contactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Campus: ${contactCheck.reason}` });
@@ -777,7 +778,7 @@ router.patch('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res:
 
     let nextArea: string | undefined;
     if ('locationArea' in body) {
-      const cleaned = String(body.locationArea || '').trim().slice(0, 100);
+      const cleaned = sanitizePlainText(body.locationArea, 100);
       const contactCheck = containsForbiddenContactInfo(cleaned);
       if (contactCheck.blocked) {
         return res.status(400).json({ status: false, message: `Location area: ${contactCheck.reason}` });
@@ -1276,6 +1277,7 @@ router.delete('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res
     });
 
     res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    res.clearCookie('shopit_csrf', { path: '/' });
 
     await logAuditEvent({
       action: 'ACCOUNT_DELETED_BY_USER',
@@ -1755,7 +1757,7 @@ router.post('/blocks', requireAuth, async (req: AuthenticatedRequest, res: Respo
       return res.status(400).json({ status: false, message: check.message });
     }
     const rawTarget = String(check.obj.targetUserId || '').trim();
-    const reason = check.obj.reason ? String(check.obj.reason).trim().slice(0, 200) : null;
+    const reason = check.obj.reason ? sanitizePlainText(check.obj.reason, 200) : null;
     if (!rawTarget) {
       return res.status(400).json({ status: false, message: 'targetUserId is required.' });
     }

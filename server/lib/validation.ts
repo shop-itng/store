@@ -78,6 +78,19 @@ export function rejectUnknownFields(
   return { ok: true, obj };
 }
 
+export function sanitizePlainText(raw: unknown, maxLen = 1000): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/(?:javascript|vbscript)\s*:/gi, '')
+    .replace(/data\s*:\s*text\/html/gi, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
 const PHONE_REGEX = /(\+?234|0)[789][01]\d{8}|(?:\d[\s.-]*){7,}/;
 const EMAIL_REGEX = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
 const URL_REGEX = /(https?:\/\/|www\.|[a-z0-9-]+\.(com|ng|net|org|io|me|ly|co|app|dev|xyz|link)(\/|$|\s))/i;
@@ -88,7 +101,7 @@ export function containsForbiddenContactInfo(text: string): {
   reason?: string;
 } {
   if (!text) return { blocked: false };
-  const normalized = text.replace(/\u200B/g, '');
+  const normalized = text.replace(/[\u200B-\u200D\uFEFF]/g, '');
   if (EMAIL_REGEX.test(normalized)) {
     return { blocked: true, reason: 'Email addresses are not allowed in public text fields.' };
   }
@@ -182,7 +195,7 @@ export function sanitizeDeliveryOptions(
   const rawSpots = Array.isArray(src.pickupSpots) ? src.pickupSpots : [];
   const pickupSpots: string[] = [];
   for (const item of rawSpots.slice(0, 5)) {
-    const spot = String(item || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    const spot = sanitizePlainText(item, 80).replace(/\s+/g, ' ');
     if (!spot) continue;
     const contact = containsForbiddenContactInfo(spot);
     if (contact.blocked) {
@@ -381,9 +394,13 @@ export function validateAndSanitizeUploadFile(params: {
       sha256: string;
     }
   | { valid: false; message: string } {
-  const { dataUrl, fileName, purpose } = params;
+  const { dataUrl, fileName } = params;
   if (typeof dataUrl !== 'string' || !dataUrl.trim()) {
     return { valid: false, message: 'File data URL is required.' };
+  }
+  const trimmedUrl = dataUrl.trim();
+  if (trimmedUrl.length > 6_000_000) {
+    return { valid: false, message: 'File size exceeds the 4 MB upload limit.' };
   }
 
   const rawName = String(fileName || 'upload').trim();
@@ -392,9 +409,9 @@ export function validateAndSanitizeUploadFile(params: {
     .replace(/[^a-zA-Z0-9._ -]/g, '_')
     .slice(0, 120) || 'upload';
 
-  const match = /^data:([a-z0-9+.-]+\/[a-z0-9+.-]+)(?:;[a-z0-9=_-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  const match = /^data:([a-z0-9+.-]+\/[a-z0-9+.-]+)(?:;[a-z0-9=_-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmedUrl);
   if (!match) {
-    return { valid: false, message: 'Invalid file format. Please upload a JPG, PNG, WebP, GIF, PDF, or TXT file.' };
+    return { valid: false, message: 'Invalid image format. Only JPG, PNG, WebP, or GIF image files are allowed.' };
   }
 
   let mimeType = match[1].toLowerCase();
@@ -410,72 +427,40 @@ export function validateAndSanitizeUploadFile(params: {
     return { valid: false, message: 'SVG, HTML, and script files are blocked for security.' };
   }
 
-  const base64Body = match[2].replace(/\s+/g, '');
-  const buf = Buffer.from(base64Body, 'base64');
-  const MAX_BYTES = 4 * 1024 * 1024; // 4 MB strict limit
-  if (buf.length === 0 || buf.length > MAX_BYTES) {
-    return { valid: false, message: 'File size must be between 1 byte and 4 MB.' };
-  }
-
   const isImageMime =
     mimeType === 'image/jpeg' ||
     mimeType === 'image/png' ||
     mimeType === 'image/webp' ||
     mimeType === 'image/gif';
 
-  if (isImageMime) {
-    const verified = verifyMagicBytesForImage(mimeType, buf);
-    if (!verified.ok) {
-      return { valid: false, message: verified.message };
-    }
-    const finalBuf = verified.buf;
-    const sha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
+  if (!isImageMime) {
     return {
-      valid: true,
-      mimeType,
-      sizeBytes: finalBuf.length,
-      base64Data: finalBuf.toString('base64'),
-      cleanName,
-      kind: 'image',
-      sha256,
+      valid: false,
+      message: 'Only JPG, PNG, WebP, or GIF image files are allowed.',
     };
   }
 
-  // Document uploads are strictly limited to chat attachments (PDF & plain text)
-  if (purpose === 'chat' && (mimeType === 'application/pdf' || mimeType === 'text/plain')) {
-    if (mimeType === 'application/pdf') {
-      const hasPdfSig = buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
-      if (!hasPdfSig) {
-        return { valid: false, message: 'File content does not match a valid PDF document.' };
-      }
-    } else {
-      // Plain text: disallow null bytes & active script/HTML markup
-      if (buf.includes(0)) {
-        return { valid: false, message: 'Binary data is not allowed inside a plain-text file.' };
-      }
-      const txt = buf.toString('utf8');
-      if (/<script|<iframe|javascript:/i.test(txt)) {
-        return { valid: false, message: 'Text attachment contains disallowed script/HTML markup.' };
-      }
-    }
-    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-    return {
-      valid: true,
-      mimeType,
-      sizeBytes: buf.length,
-      base64Data: buf.toString('base64'),
-      cleanName,
-      kind: 'document',
-      sha256,
-    };
+  const base64Body = match[2].replace(/\s+/g, '');
+  const buf = Buffer.from(base64Body, 'base64');
+  const MAX_BYTES = 4 * 1024 * 1024; // 4 MB strict limit
+  if (buf.length === 0 || buf.length > MAX_BYTES) {
+    return { valid: false, message: 'Image size must be between 1 byte and 4 MB.' };
   }
 
+  const verified = verifyMagicBytesForImage(mimeType, buf);
+  if (!verified.ok) {
+    return { valid: false, message: verified.message };
+  }
+  const finalBuf = verified.buf;
+  const sha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
   return {
-    valid: false,
-    message:
-      purpose === 'chat'
-        ? 'Only JPG, PNG, WebP, GIF, PDF, or TXT files are allowed in chat.'
-        : 'Only JPG, PNG, WebP, or GIF image files are allowed for this upload.',
+    valid: true,
+    mimeType,
+    sizeBytes: finalBuf.length,
+    base64Data: finalBuf.toString('base64'),
+    cleanName,
+    kind: 'image',
+    sha256,
   };
 }
 

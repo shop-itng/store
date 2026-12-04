@@ -13,7 +13,7 @@ import {
   rejectUnknownFields,
   type UploadFilePurpose,
 } from '../lib/validation.js';
-import { fileStorage, processAndValidateUpload } from '../lib/fileStorage.js';
+import { buildSafeServerFilename, fileStorage, processAndValidateUpload } from '../lib/fileStorage.js';
 
 const router = express.Router();
 
@@ -127,12 +127,13 @@ router.post('/files/upload', requireAuth, async (req: AuthenticatedRequest, res:
 
     const fileId = 'file_' + crypto.randomBytes(12).toString('hex');
     const isPublic = PUBLIC_PURPOSES.has(purpose);
+    const serverFileName = buildSafeServerFilename(fileId, validated.mimeType);
 
     const saved = await fileStorage.saveFile({
       id: fileId,
       ownerId: caller.userId,
       purpose,
-      originalName: validated.cleanName,
+      originalName: serverFileName,
       mimeType: validated.mimeType,
       sizeBytes: validated.sizeBytes,
       sha256: validated.sha256,
@@ -269,11 +270,13 @@ router.get('/files/:id', optionalAuth, async (req: AuthenticatedRequest, res: Re
     }
 
     const buf = Buffer.from(String(row.dataBase64 || ''), 'base64');
-    const isImage = String(row.mimeType || '').startsWith('image/');
+    const isImage = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(
+      String(row.mimeType || '').toLowerCase()
+    );
     const forceDownload = req.query.download === '1' || !isImage;
-    const safeFileName = String(row.originalName || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeFileName = buildSafeServerFilename(row.id, row.mimeType);
 
-    res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Type', isImage ? row.mimeType : 'application/octet-stream');
     res.setHeader('Content-Length', String(buf.length));
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader(

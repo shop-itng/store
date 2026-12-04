@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { withCsrfHeaders } from '../utils/csrf';
 import { OPERATOR_INFO, getLegalAndHelpCopy } from '../../shared/trustAndLegalCopy';
 import {
   ShieldCheck,
@@ -80,7 +81,8 @@ export const LegalAndHelpPages: React.FC<LegalPagesProps> = ({ initialSlug = 'te
     try {
       const resp = await fetch('/api/support/contact', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
         body: JSON.stringify({
           name: contactName,
           email: contactEmail,

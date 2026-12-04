@@ -1,4 +1,4 @@
-import { safeStorageGet } from './safeStorage';
+import { withCsrfHeaders } from './csrf';
 
 export type UploadPurpose =
   | 'avatar'
@@ -15,19 +15,24 @@ export interface UploadedFileResult {
   originalName: string;
   mimeType: string;
   sizeBytes: number;
-  kind: 'image' | 'document';
+  kind: 'image';
   purpose: UploadPurpose;
   isPublic: boolean;
   createdAt: string;
 }
 
-const getUploadAuthHeaders = (): Record<string, string> => {
-  const token = safeStorageGet('shopit_session_token');
-  return {
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+const getUploadAuthHeaders = (): Record<string, string> =>
+  withCsrfHeaders({
     'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-  };
-};
+  });
 
 function readAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -95,38 +100,31 @@ export async function uploadFileToServer(
   let fileName = options?.fileName || 'upload.jpg';
 
   if (typeof input === 'string') {
-    if (!input.startsWith('data:')) {
-      throw new Error('Expected a file or data URL for upload.');
+    if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(input)) {
+      throw new Error('Only JPEG, PNG, WEBP, or GIF image uploads are permitted.');
     }
     dataUrl = input;
     const approxBytes = Math.floor((input.length * 3) / 4);
     const mimeMatch = /^data:([^;]+);/.exec(input);
-    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const mime = mimeMatch ? mimeMatch[1].toLowerCase() : 'image/jpeg';
     if (approxBytes > 4 * 1024 * 1024) {
-      throw new Error('Selected file is larger than 4 MB. Please pick a smaller file.');
+      throw new Error('Selected image is larger than 4 MB. Please pick a smaller image.');
     }
     dataUrl = await compressImageIfNeeded(dataUrl, mime, approxBytes);
   } else {
     fileName = options?.fileName || (input instanceof File ? input.name : 'upload.jpg');
-    const mime = input.type || '';
+    const mime = (input.type || '').toLowerCase();
     if (input.size <= 0) {
       throw new Error('Selected file is empty.');
     }
-    if (mime === 'application/pdf') {
-      if (input.size > 2 * 1024 * 1024) {
-        throw new Error('PDF documents must be smaller than 2 MB.');
-      }
-    } else if (mime === 'text/plain') {
-      if (input.size > 512 * 1024) {
-        throw new Error('Text documents must be smaller than 512 KB.');
-      }
-    } else if (input.size > 4 * 1024 * 1024) {
-      throw new Error('Files must be smaller than 4 MB before compression.');
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
+      throw new Error('Only JPEG, PNG, WEBP, or GIF images are allowed.');
+    }
+    if (input.size > 4 * 1024 * 1024) {
+      throw new Error('Images must be smaller than 4 MB before compression.');
     }
     const rawUrl = await readAsDataUrl(input);
-    dataUrl = mime.startsWith('image/')
-      ? await compressImageIfNeeded(rawUrl, mime, input.size)
-      : rawUrl;
+    dataUrl = await compressImageIfNeeded(rawUrl, mime, input.size);
   }
 
   const res = await fetch('/api/files/upload', {

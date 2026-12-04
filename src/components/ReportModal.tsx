@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Flag, X, CheckCircle2, AlertTriangle, Lock } from 'lucide-react';
-import { safeStorageGet } from '../utils/safeStorage';
+import { withCsrfHeaders } from '../utils/csrf';
 
 export interface ReportTarget {
   targetType: 'product' | 'seller' | 'review' | 'chat' | 'chat_message';
@@ -61,13 +61,11 @@ export const ReportModal: React.FC<Props> = ({
     setErrorMsg('');
 
     try {
-      const token = safeStorageGet('shopit_session_token');
       const res = await fetch('/api/reports', {
         method: 'POST',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-        },
+        }),
         credentials: 'include',
         body: JSON.stringify({
           targetType: target.targetType,

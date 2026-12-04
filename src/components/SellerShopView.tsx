@@ -144,10 +144,7 @@ export const SellerShopView: React.FC<SellerShopViewProps> = ({ slugOrId, onBack
     setCoverError(false);
     setAvatarError(false);
     try {
-      const token =
-        typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       const res = await fetch(`/api/profiles/${encodeURIComponent(slugOrId)}`, {
-        headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
         credentials: 'include',
       });
       const data = await res.json().catch(() => ({}));

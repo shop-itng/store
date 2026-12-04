@@ -23,6 +23,7 @@ import {
   DEFAULT_PRIVACY_SETTINGS,
   UNDER_18_PRIVACY_SETTINGS,
 } from '../utils/profileConstants';
+import { withCsrfHeaders } from '../utils/csrf';
 
 export const AccountSettingsView: React.FC = () => {
   const {
@@ -81,9 +82,7 @@ export const AccountSettingsView: React.FC = () => {
   // Hydrate latest notification & privacy preferences from /api/profiles/me + blocked accounts
   useEffect(() => {
     if (!currentUser?.id) return;
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
     fetch('/api/profiles/me', {
-      headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
       credentials: 'include',
     })
       .then(r => r.json())
@@ -135,13 +134,11 @@ export const AccountSettingsView: React.FC = () => {
     }
     setChangingPassword(true);
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('shopit_session_token') : null;
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
-        headers: {
+        headers: withCsrfHeaders({
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {}),
-        },
+        }),
         credentials: 'include',
         body: JSON.stringify({
           currentPassword: currentPassword.trim(),
@@ -153,14 +150,12 @@ export const AccountSettingsView: React.FC = () => {
         notify(data.message || 'Failed to update password.', 'error');
         return;
       }
-      if (data.sessionToken && typeof localStorage !== 'undefined') {
-        localStorage.setItem('shopit_session_token', data.sessionToken);
-      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      await refreshCurrentUser();
-      notify('Password updated and older sessions signed out!', 'success');
+      logout();
+      openAuthModal('login');
+      notify('Password updated! All sessions were signed out — please sign in with your new password.', 'success');
     } catch {
       notify('Network error updating password.', 'error');
     } finally {

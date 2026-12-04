@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
 import { formatNaira } from '../utils/pricing';
-import { safeStorageGet } from '../utils/safeStorage';
 import { checkLinksAndPhones } from '../utils/antiBypass';
 import { getTrustCopy } from '../../shared/trustAndLegalCopy';
 import {
@@ -82,10 +81,8 @@ export const OrdersView: React.FC = () => {
 
     if (ref && verifiedRefHandled.current !== ref) {
       verifiedRefHandled.current = ref;
-      const token = safeStorageGet('shopit_session_token');
       const query = transactionId ? `?transaction_id=${encodeURIComponent(transactionId)}` : '';
       fetch(`/api/payments/verify/${encodeURIComponent(ref)}${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {},
         credentials: 'include',
       })
         .then(res => res.json())

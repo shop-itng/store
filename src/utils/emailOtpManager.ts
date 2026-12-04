@@ -10,6 +10,7 @@
  * - Rate limiting: 5 requests per email and 10 per device per 15 minutes (enforced in database).
  * - Device tracking for new-device login security challenges.
  */
+import { withCsrfHeaders } from './csrf';
 
 export type OtpPurpose =
   | 'signup'
@@ -117,7 +118,7 @@ export async function generateEmailOtp(
   try {
     const res = await fetch('/api/auth/send-otp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
       credentials: 'include',
       body: JSON.stringify({
         email: cleanEmail,
@@ -175,7 +176,7 @@ export async function verifyEmailOtp(
   try {
     const res = await fetch('/api/auth/verify-otp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
       credentials: 'include',
       body: JSON.stringify({
         email: cleanEmail,

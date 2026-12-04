@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import pg from 'pg';
 import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 
 if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
   dotenv.config({ override: false });
@@ -47,18 +48,27 @@ export function resetMigrationVerificationState(): void {
   lastMigrationResult = null;
 }
 
-// Password Hashing using PBKDF2 with SHA-256 and 600,000 iterations + 32-byte unique salt
+const BCRYPT_ROUNDS = 12;
+
+// Password Hashing using bcrypt (adaptive salted cost 12)
 export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(32).toString('hex');
-  const hash = crypto.pbkdf2Sync(password, salt, 600000, 32, 'sha256').toString('hex');
-  return `pbkdf2_sha256$600000$${salt}$${hash}`;
+  return bcrypt.hashSync(password, BCRYPT_ROUNDS);
+}
+
+export function needsPasswordRehash(storedHash: string): boolean {
+  return typeof storedHash !== 'string' || !storedHash.startsWith('$2');
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
   try {
     if (!storedHash || typeof storedHash !== 'string') return false;
 
-    // Standard PBKDF2-SHA256 format: pbkdf2_sha256$iterations$salt$hash
+    // Primary bcrypt format ($2a$, $2b$, $2y$)
+    if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
+      return bcrypt.compareSync(password, storedHash);
+    }
+
+    // Legacy PBKDF2-SHA256 format: pbkdf2_sha256$iterations$salt$hash
     if (storedHash.startsWith('pbkdf2_sha256$')) {
       const parts = storedHash.split('$');
       if (parts.length !== 4) return false;
@@ -179,6 +189,8 @@ export function buildPgPoolConfig(dbUrl: string): pg.PoolConfig {
   let ssl: pg.PoolConfig['ssl'];
   if (sslMode === 'disable' || (isLocalHost && !sslMode)) {
     ssl = false;
+  } else if (isProdRuntime() && !isLocalHost) {
+    ssl = { rejectUnauthorized: true };
   } else if (sslMode === 'no-verify' || sslMode === 'allow' || sslMode === 'prefer' || (isLocalHost && sslMode === 'require')) {
     ssl = { rejectUnauthorized: false };
   } else {
@@ -224,9 +236,15 @@ export async function getPool(): Promise<any> {
     }
   }
 
-  // Fail closed in production / Vercel environments — never fall back to in-memory database
-  if (isProduction) {
+  // Fail closed on Vercel serverless or when external DB is explicitly required
+  const mustRequireExternalDb =
+    Boolean(process.env.VERCEL) ||
+    String(process.env.REQUIRE_DATABASE_URL || '').toLowerCase() === 'true';
+  if (mustRequireExternalDb) {
     throw new Error('CRITICAL: DATABASE_URL is not configured in production environment.');
+  }
+  if (isProduction) {
+    console.warn('[Database WARNING] No DATABASE_URL configured; falling back to in-memory pg-mem for single-container runtime.');
   }
 
   // Local development / test fallback only
@@ -259,7 +277,7 @@ export async function getPool(): Promise<any> {
 }
 
 async function ensureSchemaReady(): Promise<void> {
-  if (isProdRuntime()) {
+  if (isProdRuntime() && Boolean(getDatabaseUrl())) {
     if (prodSchemaVerified) return;
     const status = await verifyDatabaseSchema();
     if (!status.ok) {
@@ -279,7 +297,7 @@ export async function query(text: string, params?: any[]): Promise<any> {
   try {
     return await pool.query(text, params);
   } catch (err: any) {
-    if (err?.code === '42P01' && !isProdRuntime()) {
+    if (err?.code === '42P01' && (!isProdRuntime() || isPgMem)) {
       console.warn('[PostgreSQL Query Recovery] Missing relation detected (42P01). Re-running migration in non-production runtime.');
       migrationCompleted = false;
       await runMigration();
@@ -303,7 +321,7 @@ export async function withTransaction<T>(fn: (client: any) => Promise<T>): Promi
     try {
       await client.query('ROLLBACK');
     } catch {}
-    if (err?.code === '42P01' && !isProdRuntime()) {
+    if (err?.code === '42P01' && (!isProdRuntime() || isPgMem)) {
       migrationCompleted = false;
     }
     throw err;
@@ -411,8 +429,8 @@ export async function pingPostgres(): Promise<{
       };
     }
 
-    // Never auto-run DDL in production on cold start or /api/health
-    if (!isProdRuntime() && !migrationCompleted) {
+    // Never auto-run DDL against external production DBs; initialize in-memory pg-mem if no DB URL
+    if ((!isProdRuntime() || isPgMem) && !migrationCompleted) {
       await runMigration();
     }
 
@@ -467,7 +485,7 @@ export async function getDatabaseHealthStats(): Promise<{
 
   try {
     const pool = await getPool();
-    if (!isProdRuntime() && !migrationCompleted) {
+    if ((!isProdRuntime() || isPgMem) && !migrationCompleted) {
       await runMigration();
     }
 
@@ -1044,6 +1062,7 @@ export async function runMigration(): Promise<MigrationResult> {
       account_number VARCHAR(32),
       account_name VARCHAR(255),
       transfer_code VARCHAR(128),
+      paystack_transfer_code VARCHAR(128),
       flw_transfer_id VARCHAR(64),
       status VARCHAR(32) NOT NULL DEFAULT 'pending',
       provider_response JSONB,
@@ -1358,6 +1377,7 @@ export async function runMigration(): Promise<MigrationResult> {
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_orders_ref_unique ON shopit_orders (payment_reference);',
     'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS account_name VARCHAR(255);',
     'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS transfer_code VARCHAR(128);',
+    'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS paystack_transfer_code VARCHAR(128);',
     'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS flw_transfer_id VARCHAR(64);',
 
     // 6. shopit_wallets (kobo-only money columns)
