@@ -3078,7 +3078,7 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           discountTotalKobo,
           appliedCouponCode,
           grandTotalKobo,
-          paymentMethod || 'paystack_card',
+          paymentMethod || 'online',
           reference,
           handshakeOtp,
           campus || deliveryArea || '',
@@ -3091,7 +3091,7 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
         `INSERT INTO shopit_payments (
           reference, order_id, amount_kobo, currency, channel, status, webhook_received, customer_email, updated_at
         ) VALUES ($1, $2, $3, 'NGN', $4, 'pending_payment', false, $5, NOW())`,
-        [reference, orderId, grandTotalKobo, paymentMethod || 'card', buyerEmail]
+        [reference, orderId, grandTotalKobo, paymentMethod && paymentMethod !== 'paystack' ? paymentMethod : 'online', buyerEmail]
       );
 
       return {
@@ -3110,16 +3110,10 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
     });
 
     const callbackOrigin = (process.env.APP_PUBLIC_URL || req.get('origin') || 'https://shopitng.vercel.app').replace(/\/$/, '');
-    const selectedChannels =
-      paymentMethod === 'paystack_card'
-        ? ['card']
-        : paymentMethod === 'paystack_transfer'
-          ? ['bank_transfer']
-          : paymentMethod === 'paystack_ussd'
-            ? ['ussd']
-            : ['card', 'bank_transfer', 'ussd'];
 
-    // Call Paystack Initialize Transaction API
+    // Call Paystack Initialize Transaction API without restricting channels
+    // so Paystack shows every payment method enabled on the merchant account
+    // (Card, Bank Transfer, USSD, Pay with Bank, OPay, Visa QR, Apple Pay, etc.)
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     let paystackRes: Response | null = null;
@@ -3137,7 +3131,6 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           currency: 'NGN',
           reference: initializedOrder.reference,
           callback_url: `${callbackOrigin}/?view=order_success&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
-          channels: selectedChannels,
           metadata: {
             orderId: initializedOrder.orderId,
             buyerId: user.userId,
@@ -3240,6 +3233,12 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
 
     if (['paid', 'packed', 'shipped', 'delivered', 'completed'].includes(order.status)) {
       const amountInKobo = parseInt(String(order.grand_total_kobo || '0'), 10);
+      const payMetaRes = await dbQuery('SELECT channel FROM shopit_payments WHERE reference = $1 LIMIT 1', [reference]);
+      const recordedChannel =
+        payMetaRes.rows[0]?.channel ||
+        (order.payment_method && order.payment_method !== 'online'
+          ? String(order.payment_method).replace(/^paystack_/, '')
+          : undefined);
       return res.json({
         status: true,
         isPaid: true,
@@ -3249,6 +3248,7 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
         amountInKobo,
         amountNaira: koboToNaira(amountInKobo),
         currency: 'NGN',
+        ...(recordedChannel ? { channel: recordedChannel } : {}),
         message: 'Transaction already verified and paid.',
       });
     }
@@ -3285,12 +3285,21 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
           message: 'Checkout order expired or was cancelled before payment.',
         });
       }
+      const gatewayStatus = String(verifyData?.data?.status || 'pending').toLowerCase();
+      const isTerminalFailure = ['failed', 'abandoned', 'reversed', 'cancelled'].includes(gatewayStatus);
       return res.json({
         status: true,
         isPaid: false,
         orderStatus: order.status,
-        gatewayStatus: verifyData?.data?.status || 'pending',
-        message: verifyData?.message || 'Payment not yet confirmed with Paystack.',
+        orderId: order.id,
+        amountNaira: koboToNaira(order.grand_total_kobo || 0),
+        gatewayStatus,
+        message: isTerminalFailure
+          ? verifyData?.data?.gateway_response ||
+            (gatewayStatus === 'abandoned'
+              ? 'Payment was cancelled before completion. You were not charged.'
+              : 'Payment was not completed on Paystack. Please try again.')
+          : 'Your payment is pending confirmation from Paystack. Bank transfers and USSD payments can take a moment.',
       });
     }
 
@@ -3299,7 +3308,7 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
     }
 
     const confirmedAmountKobo = Math.round(Number(verifyData.data.amount || 0));
-    const channel = String(verifyData.data.channel || 'card');
+    const channel = String(verifyData.data.channel || 'online').toLowerCase();
 
     const settlement = await commitPaidOrderTransaction({
       reference,

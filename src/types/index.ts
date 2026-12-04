@@ -390,7 +390,17 @@ export interface Order {
   couponCode?: string;
   grandTotal: number;
   status: OrderStatus;
-  paymentMethod: 'paystack_card' | 'paystack_transfer' | 'paystack_ussd' | 'paystack_bank' | 'paystack_qr' | 'online';
+  paymentMethod:
+    | 'paystack_card'
+    | 'paystack_transfer'
+    | 'paystack_bank_transfer'
+    | 'paystack_ussd'
+    | 'paystack_bank'
+    | 'paystack_opay'
+    | 'paystack_qr'
+    | 'paystack_apple_pay'
+    | 'online'
+    | string;
   paymentReference: string;
   packedPhotoUrl?: string; // Uploaded by seller before dispatch
   createdAt: string;
@@ -491,7 +501,7 @@ export interface PaymentWebhookEvent {
   amount: number;
   customerEmail: string;
   orderId: string;
-  channel: 'card' | 'bank_transfer' | 'ussd' | 'opay';
+  channel: 'card' | 'bank_transfer' | 'ussd' | 'bank' | 'opay' | 'qr' | 'apple_pay' | 'online' | string;
 }
 
 

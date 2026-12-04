@@ -150,13 +150,18 @@ export default async function handler(req: any, res: any) {
     });
     const verifyData = await verifyRes.json().catch(() => ({}));
 
-    if (!verifyRes.ok || !verifyData?.status || verifyData?.data?.status !== 'success') {
+    if (
+      !verifyRes.ok ||
+      !verifyData?.status ||
+      verifyData?.data?.status !== 'success' ||
+      String(verifyData?.data?.reference || '').trim() !== reference
+    ) {
       logWebhookLine(logEvent, logReference, 'upstream-verify-failed');
       return res.status(200).json({ status: false, message: 'Paystack transaction not successful upon re-verify' });
     }
 
     const confirmedAmountKobo = Math.round(Number(verifyData.data.amount || 0));
-    const channel = String(verifyData.data.channel || 'card');
+    const channel = String(verifyData.data.channel || 'online').toLowerCase();
     const customerEmail = verifyData.data.customer?.email || '';
 
     const settlement = await commitPaidOrderTransaction({

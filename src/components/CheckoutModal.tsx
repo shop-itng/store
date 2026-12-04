@@ -612,7 +612,7 @@ export const CheckoutModal: React.FC = () => {
         )}
 
         {/* Prominent 1-Click Pay with Paystack CTA */}
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <button
             type="button"
             onClick={() => void handleCompletePayment()}
@@ -634,9 +634,23 @@ export const CheckoutModal: React.FC = () => {
             )}
           </button>
 
-          <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] text-center flex items-center justify-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-[#9FE870] shrink-0" />
-            <span>Pay securely on Paystack using Card, Bank Transfer, or USSD.</span>
+          <div className="rounded-2xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-neutral-200/70 dark:border-[#27272A] px-3 py-2.5 space-y-2">
+            <div className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] text-center flex items-center justify-center gap-1.5 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870] shrink-0" />
+              <span>Pay securely on Paystack with any Nigerian method:</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {['Card', 'Bank Transfer', 'USSD', 'Pay with Bank', 'OPay', 'Visa QR', 'Apple Pay'].map(
+                method => (
+                  <span
+                    key={method}
+                    className="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#15161C] border border-neutral-200 dark:border-[#27272A] text-[10px] font-bold text-[#111111] dark:text-[#E4E4E7]"
+                  >
+                    {method}
+                  </span>
+                )
+              )}
+            </div>
           </div>
         </div>
       </div>

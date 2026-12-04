@@ -244,7 +244,7 @@ interface AppContextType {
   setLastCompletedOrder: (summary: OrderSuccessSummary | null) => void;
   paymentVerification: PaymentReturnVerification | null;
   setPaymentVerification: (state: PaymentReturnVerification | null) => void;
-  verifyPaymentReference: (ref: string, transactionId?: string | null) => Promise<void>;
+  verifyPaymentReference: (ref: string, transactionId?: string | null, options?: { silent?: boolean }) => Promise<void>;
 
   // Orders & Escrow
   orders: Order[];
@@ -4307,17 +4307,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const verifyPaymentReference = useCallback(
-    async (ref: string, transactionId?: string | null) => {
+    async (ref: string, transactionId?: string | null, options?: { silent?: boolean }) => {
       const cleanRef = String(ref || '').trim();
       if (!cleanRef) return;
-      setPaymentVerification(prev => ({
-        status: 'verifying',
-        reference: cleanRef,
-        orderId: prev?.orderId,
-        amountPaid: prev?.amountPaid,
-        paymentMethod: prev?.paymentMethod,
-        message: 'Confirming your payment with Paystack...',
-      }));
+      if (!options?.silent) {
+        setPaymentVerification(prev => ({
+          status: 'verifying',
+          reference: cleanRef,
+          orderId: prev?.orderId,
+          amountPaid: prev?.amountPaid,
+          paymentMethod: prev?.paymentMethod,
+          message: 'Confirming your payment with Paystack...',
+        }));
+      }
+
+      const formatChannelLabel = (raw?: string) => {
+        const key = String(raw || '').trim().toLowerCase().replace(/^paystack_/, '');
+        if (!key || key === 'online') return 'Paystack Checkout';
+        const labels: Record<string, string> = {
+          card: 'Card',
+          bank_transfer: 'Bank Transfer',
+          transfer: 'Bank Transfer',
+          ussd: 'USSD',
+          bank: 'Pay with Bank',
+          opay: 'OPay',
+          qr: 'Visa QR',
+          apple_pay: 'Apple Pay',
+          mobile_money: 'Mobile Money',
+        };
+        const formatted =
+          labels[key] ||
+          key
+            .split('_')
+            .filter(Boolean)
+            .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ');
+        return `Paystack (${formatted})`;
+      };
 
       try {
         const query = transactionId ? `?transaction_id=${encodeURIComponent(transactionId)}` : '';
@@ -4330,9 +4356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const orderStatus = String(data?.orderStatus || '').toLowerCase();
 
         if (res.ok && data?.isPaid === true) {
-          const channelText = data.channel
-            ? `Paystack (${String(data.channel).replace('_', ' ').toUpperCase()})`
-            : 'Paystack Checkout';
+          const channelText = formatChannelLabel(data.channel);
           const amountNaira = Number(data.amountNaira || 0);
           const orderId = data.orderId || cleanRef;
 
@@ -4362,11 +4386,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
+        const isClientRejection = res.status >= 400 && res.status < 500;
         if (
           data?.expired === true ||
           orderStatus === 'cancelled' ||
           ['failed', 'abandoned', 'reversed', 'cancelled'].includes(gatewayStatus) ||
-          !res.ok
+          isClientRejection
         ) {
           const failMsg =
             data?.message ||
@@ -4397,7 +4422,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const pendingMsg =
           data?.message ||
-          'Your payment is pending confirmation from Paystack. Tap "Check Payment Status" in a few seconds.';
+          'Your payment is pending confirmation from Paystack. Bank transfers and USSD payments can take a moment.';
         setPaymentVerification({
           status: 'pending',
           reference: cleanRef,
@@ -4414,11 +4439,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         }
       } catch {
-        setPaymentVerification({
+        setPaymentVerification(prev => ({
           status: 'pending',
           reference: cleanRef,
+          orderId: prev?.orderId,
+          amountPaid: prev?.amountPaid,
           message: 'Could not reach Paystack right now. Tap "Check Payment Status" to retry.',
-        });
+        }));
         _setActiveView('order_success');
       }
     },

@@ -133,7 +133,7 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
     checkoutTitle: 'Paystack Checkout',
     checkoutStatusBadge: 'PAYSTACK',
     checkoutSubtitle:
-      'Card, Bank Transfer & USSD handled securely by Paystack · Payment held until delivery confirmation',
+      'Card, Bank Transfer, USSD, OPay, Visa QR & more via Paystack · Payment held until delivery confirmation',
     checkoutBoxTitle: 'How Payment Hold Works',
     checkoutBoxPill: '5-Day Window',
     checkoutBoxBody: PAYMENT_HOLD_STATEMENT,

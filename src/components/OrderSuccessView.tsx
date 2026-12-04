@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { formatNaira } from '../utils/pricing';
 import {
@@ -49,12 +49,51 @@ export const OrderSuccessView: React.FC = () => {
     matchedOrder?.grandTotal ??
     0;
 
+  const formatOrderMethod = (raw?: string) => {
+    const key = String(raw || '').trim().toLowerCase().replace(/^paystack_/, '');
+    if (!key || key === 'online') return 'Paystack Checkout';
+    const labels: Record<string, string> = {
+      card: 'Card',
+      bank_transfer: 'Bank Transfer',
+      transfer: 'Bank Transfer',
+      ussd: 'USSD',
+      bank: 'Pay with Bank',
+      opay: 'OPay',
+      qr: 'Visa QR',
+      apple_pay: 'Apple Pay',
+      mobile_money: 'Mobile Money',
+    };
+    const formatted =
+      labels[key] ||
+      key
+        .split('_')
+        .filter(Boolean)
+        .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+    return `Paystack (${formatted})`;
+  };
+
   const paymentMethod =
     paymentVerification?.paymentMethod ||
     lastCompletedOrder?.paymentMethod ||
-    (matchedOrder?.paymentMethod
-      ? `Paystack (${matchedOrder.paymentMethod.replace('paystack_', '').replace('_', ' ').toUpperCase()})`
-      : 'Paystack Checkout');
+    formatOrderMethod(matchedOrder?.paymentMethod);
+
+  const [isManualChecking, setIsManualChecking] = useState(false);
+
+  useEffect(() => {
+    if (status !== 'pending' || !activeRef) return;
+    let attempts = 0;
+    const maxAttempts = 12; // ~60 seconds of automatic checks for Bank Transfer / USSD
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > maxAttempts) {
+        window.clearInterval(timer);
+        return;
+      }
+      void verifyPaymentReference(activeRef, null, { silent: true });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [status, activeRef, verifyPaymentReference]);
 
   if (status === 'verifying') {
     return (
@@ -192,11 +231,19 @@ export const OrderSuccessView: React.FC = () => {
             {activeRef && (
               <button
                 type="button"
-                onClick={() => void verifyPaymentReference(activeRef)}
-                className="flex-1 h-12 btn-brand-primary text-sm flex items-center justify-center gap-2"
+                disabled={isManualChecking}
+                onClick={async () => {
+                  setIsManualChecking(true);
+                  try {
+                    await verifyPaymentReference(activeRef);
+                  } finally {
+                    setIsManualChecking(false);
+                  }
+                }}
+                className="flex-1 h-12 btn-brand-primary text-sm flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                <RefreshCw className="w-4 h-4" />
-                <span>Check Payment Status</span>
+                <RefreshCw className={`w-4 h-4 ${isManualChecking ? 'animate-spin' : ''}`} />
+                <span>{isManualChecking ? 'Checking...' : 'Check Payment Status'}</span>
               </button>
             )}
             <button

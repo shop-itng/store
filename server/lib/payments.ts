@@ -418,7 +418,8 @@ export async function commitPaidOrderTransaction(params: {
     }
 
     const expectedKobo = Number(order.grand_total_kobo || 0);
-    if (Number(params.confirmedAmountKobo) < expectedKobo) {
+    const confirmedKobo = Number(params.confirmedAmountKobo);
+    if (!Number.isFinite(confirmedKobo) || confirmedKobo <= 0 || confirmedKobo !== expectedKobo) {
       return {
         found: true,
         committed: false,
@@ -501,24 +502,37 @@ export async function commitPaidOrderTransaction(params: {
       } as SettleOrderResult;
     }
 
+    const cleanChannel = String(params.channel || 'online')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .slice(0, 32);
+    const confirmedPaymentMethod = cleanChannel ? `paystack_${cleanChannel}` : 'online';
+
     // 1. Update order strictly from pending_payment -> paid
     await client.query(
       `UPDATE shopit_orders
        SET status = 'paid',
+           payment_method = $2,
            stock_reserved = true,
            paid_at = COALESCE(paid_at, NOW()),
            auto_release_at = NOW() + INTERVAL '5 days',
            updated_at = NOW()
        WHERE id = $1 AND status = 'pending_payment'`,
-      [order.id]
+      [order.id, confirmedPaymentMethod]
     );
 
     // 2. Append order status history
     await client.query(
       `INSERT INTO shopit_order_status_history (
         id, order_id, previous_status, new_status, changed_by, notes, created_at
-      ) VALUES ($1, $2, 'pending_payment', 'paid', $3, 'Payment verified via Flutterwave into 5-day escrow', NOW())`,
-      [`osh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`, order.id, params.source]
+      ) VALUES ($1, $2, 'pending_payment', 'paid', $3, $4, NOW())`,
+      [
+        `osh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        order.id,
+        params.source,
+        `Payment verified via Paystack (${cleanChannel || 'online'}) into 5-day escrow`,
+      ]
     );
 
     // 3. Decrement product stock atomically ONLY if not already reserved at init; mark coupon usage
