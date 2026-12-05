@@ -13,7 +13,6 @@ import {
   Coupon,
   SellerWallet,
   LedgerEntry,
-  PaymentWebhookEvent,
   ChatMessage,
   Conversation,
   DisputeTicket,
@@ -21,7 +20,6 @@ import {
   AntiBypassFlag,
   AdminSubRole,
   FeeSettings,
-  SafePickupSpot,
   BroadcastAnnouncement,
   EmergencyControls,
   AdminAuditLog,
@@ -39,7 +37,6 @@ import {
   OrderSuccessSummary,
   PaymentReturnVerification,
 } from '../types';
-import { VALID_COUPONS, INITIAL_SAFE_SPOTS } from '../data/mockData';
 import { getPricingBreakdown, DEFAULT_FEE_SETTINGS } from '../utils/pricing';
 import { checkNumbersInText } from '../utils/antiBypass';
 import { NigerianLocation } from '../types';
@@ -250,8 +247,8 @@ interface AppContextType {
   updateOrderStatus: (
     orderId: string,
     status: OrderStatus,
-    extra?: { packedPhotoUrl?: string; disputeReason?: string; handshakeOtp?: string }
-  ) => void;
+    extra?: { packedPhotoUrl?: string; disputeReason?: string; handshakeOtp?: string; notes?: string }
+  ) => Promise<boolean>;
   confirmItemReceived: (orderId: string) => void;
   cancelOrder: (orderId: string) => void;
   openDispute: (orderId: string, reason: string, evidencePhotoUrl?: string) => void;
@@ -259,8 +256,7 @@ interface AppContextType {
   replyToProductReview: (productId: string, reviewId: string, reply: string) => Promise<{ status: boolean; message?: string }>;
   buyerActiveOrdersCount: number;
 
-  // Phase 4: Campus Safe Logistics & Handshake OTP Verification
-  safePickupSpots: SafePickupSpot[];
+  // Handshake OTP Verification
   verifyHandshakeOtp: (orderId: string, inputOtp: string) => Promise<{ success: boolean; message: string }>;
 
   // Quick-List Product & Catalog Management
@@ -337,7 +333,6 @@ interface AppContextType {
   wallets: Record<string, SellerWallet>;
   currentWallet: SellerWallet | null;
   ledgerEntries: LedgerEntry[];
-  paymentWebhooks: PaymentWebhookEvent[];
   activeWithdrawalOtp: { code: string; email: string; expiresAt: number; amount: number } | null;
   sendWithdrawalOtp: (amount: number, accountInfo?: { bank_name?: string; last4?: string }) => Promise<{ success: boolean; error?: string; waitSeconds?: number }>;
   requestWithdrawal: (amount: number, payoutAccountId: string, otpCode: string) => Promise<boolean>;
@@ -392,7 +387,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [wallets, setWallets] = useState<Record<string, SellerWallet>>({});
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
-  const [paymentWebhooks] = useState<PaymentWebhookEvent[]>([]);
 
   // Rule 4: Send an Email OTP before every withdrawal
   const [activeWithdrawalOtp, setActiveWithdrawalOtp] = useState<{
@@ -461,12 +455,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     } catch {}
-    return { state: 'Lagos', city: 'Lagos Mainland', area: 'Yaba' };
+    return { state: '', city: '', area: '' };
   });
 
   const getDeliveryFee = (sellerLoc?: NigerianLocation) => {
     return calculateDeliveryFee(
-      sellerLoc || { state: 'Lagos', city: 'Lagos Mainland', area: 'Yaba' },
+      sellerLoc || { state: '', city: '', area: '' },
       userLocation
     );
   };
@@ -687,15 +681,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(interval);
   }, []);
 
-  // Phase 4: Campus Safe Pickup Spots (verified static locations)
-  const [safePickupSpots] = useState<SafePickupSpot[]>(INITIAL_SAFE_SPOTS);
   const [isQuickListModalOpen, setIsQuickListModalOpen] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isVerificationModalOpen, setIsVerificationModalOpen] = useState<boolean>(false);
   const openVerificationModal = () => setIsVerificationModalOpen(true);
   const closeVerificationModal = () => setIsVerificationModalOpen(false);
 
-  // Phase 3: Locked Chat States (hydrated from PostgreSQL)
+  // Locked Chat States (hydrated from PostgreSQL)
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({});
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -704,7 +696,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     targetInfo?: { orderId?: string; productId?: string; sellerId?: string };
   } | null>(null);
 
-  // Phase 3: Admin & Moderation States (populated strictly from server DB for admins)
+  // Admin & Moderation States (populated strictly from server DB for admins)
   const [adminSubRole, setAdminSubRole] = useState<AdminSubRole>('activity');
   const [verificationRequests, setVerificationRequests] = useState<SellerVerificationRequest[]>([]);
   const [disputes, setDisputes] = useState<DisputeTicket[]>([]);
@@ -716,13 +708,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Site-wide Broadcast, Platform Killswitches & Audit Trail (hydrated authoritatively from PostgreSQL)
   const [broadcastAnnouncement, setBroadcastAnnouncement] = useState<BroadcastAnnouncement>({
-    id: 'broad_default',
+    id: '',
     isActive: false,
-    title: 'Campus Safety & Verified Handshake Advisory',
-    message: 'All campus craft handoffs must be verified using the 4-digit Handshake PIN at public campus pickup spots.',
+    title: '',
+    message: '',
     tone: 'info',
-    createdAt: new Date().toISOString(),
-    author: 'Shop It Safety Desk',
+    createdAt: '',
+    author: '',
   });
 
   const [emergencyControls, setEmergencyControls] = useState<EmergencyControls>({
@@ -2150,39 +2142,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanCode = code.trim().toUpperCase();
     if (!cleanCode) return false;
 
-    if (currentUser?.id) {
-      try {
-        const res = await fetch('/api/coupons/validate', {
-          method: 'POST',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          credentials: 'include',
-          body: JSON.stringify({ code: cleanCode, subtotal: currentTotal }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.status || !data.coupon) {
-          notify(data.message || 'Invalid or ineligible promo code.', 'error');
-          return false;
-        }
-        setAppliedCoupon(data.coupon);
-        notify(`Promo code ${data.coupon.code} applied: ₦${Number(data.coupon.discountAmount).toLocaleString()} discount!`, 'success');
-        return true;
-      } catch {
-        // fall through to offline/preview check below only if network unreachable
-      }
+    if (!currentUser?.id) {
+      notify('Please sign in to apply a promo code.', 'info');
+      return false;
     }
 
-    const coupon = VALID_COUPONS.find(c => c.code === cleanCode);
-    if (!coupon) {
-      notify('Invalid promo code.', 'error');
+    try {
+      const res = await fetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({ code: cleanCode, subtotal: currentTotal }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status || !data.coupon) {
+        notify(data.message || 'Invalid or ineligible promo code.', 'error');
+        return false;
+      }
+      setAppliedCoupon(data.coupon);
+      notify(`Promo code ${data.coupon.code} applied: ₦${Number(data.coupon.discountAmount).toLocaleString()} discount!`, 'success');
+      return true;
+    } catch {
+      notify('Could not validate promo code right now. Please try again.', 'error');
       return false;
     }
-    if (currentTotal < coupon.minOrder) {
-      notify(`This coupon requires a minimum order of ₦${coupon.minOrder.toLocaleString()}`, 'error');
-      return false;
-    }
-    setAppliedCoupon(coupon);
-    notify(`Promo code ${coupon.code} applied: ₦${coupon.discountAmount.toLocaleString()} discount!`, 'success');
-    return true;
   };
 
   const removeCoupon = () => {
@@ -2194,8 +2177,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateOrderStatus = async (
     orderId: string,
     status: OrderStatus,
-    extra?: { packedPhotoUrl?: string; disputeReason?: string; handshakeOtp?: string }
-  ) => {
+    extra?: { packedPhotoUrl?: string; disputeReason?: string; handshakeOtp?: string; notes?: string }
+  ): Promise<boolean> => {
     try {
       const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
         method: 'PATCH',
@@ -2203,7 +2186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         credentials: 'include',
         body: JSON.stringify({
           status,
-          notes: extra?.disputeReason || `Order marked as ${status}`,
+          notes: extra?.notes || extra?.disputeReason || `Order marked as ${status}`,
           packedPhotoUrl: extra?.packedPhotoUrl,
           handshakeOtp: extra?.handshakeOtp,
         }),
@@ -2211,13 +2194,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.status === false) {
         notify(data.message || `Could not update order to ${status}.`, 'error');
-        return;
+        return false;
       }
 
       const now = new Date().toISOString();
       setOrders(prev =>
         prev.map(ord => {
           if (ord.id === orderId) {
+            if (data.order) {
+              return { ...ord, ...data.order };
+            }
             const updated: Order = { ...ord, status };
             if (status === 'packed') {
               updated.packedAt = now;
@@ -2240,7 +2226,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (status === 'packed') {
         notify('Order marked as Packed with photo verification!', 'success');
       } else if (status === 'shipped') {
-        notify('Order dispatched/shipped to campus drop point!', 'info');
+        notify('Order marked as Out for delivery!', 'info');
       } else if (status === 'delivered') {
         notify('Order delivered! Buyer notified to inspect.', 'info');
       } else if (status === 'completed') {
@@ -2248,8 +2234,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       await refreshFinancials();
+      return true;
     } catch (err: any) {
       notify(err.message || 'Network error updating order status.', 'error');
+      return false;
     }
   };
 
@@ -3872,12 +3860,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Administrator session required.', 'error');
       return false;
     }
-    if (userId === 'admin_adeyinka_joseph') {
-      notify('Master Admin account cannot be deleted.', 'error');
+    const targetUser = registeredUsers.find(u => u.id === userId);
+    if (userId === currentUser.id || targetUser?.role === 'admin') {
+      notify('Administrator accounts cannot be deleted here.', 'error');
       return false;
     }
-
-    const targetUser = registeredUsers.find(u => u.id === userId);
     const targetEmail = targetUser?.email;
 
     try {
@@ -3923,8 +3910,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Administrator session required.', 'error');
       return false;
     }
-    if (userId === 'admin_adeyinka_joseph') {
-      notify('Master Admin account cannot be suspended.', 'error');
+    const targetUser = registeredUsers.find(u => u.id === userId);
+    if (userId === currentUser.id || targetUser?.role === 'admin') {
+      notify('Administrator accounts cannot be suspended.', 'error');
       return false;
     }
 
@@ -4094,10 +4082,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAdminAuditLog('PRODUCT_FORCE_DELETED', `Deleted product listing #${productId} from marketplace`, productId);
   };
 
-  const adminForceReleaseEscrow = (orderId: string) => {
-    confirmItemReceived(orderId);
-    notify(`[Moderator Override] Funds released for Order #${orderId} to seller available balance.`, 'success');
-    addAdminAuditLog('ESCROW_FORCE_RELEASED', `Order funds released directly to seller for order #${orderId}`, orderId);
+  const adminForceReleaseEscrow = async (orderId: string) => {
+    const ok = await updateOrderStatus(orderId, 'completed', {
+      notes: 'Moderator released held payment to seller available balance',
+    });
+    if (ok) {
+      addAdminAuditLog('ESCROW_FORCE_RELEASED', `Order funds released directly to seller for order #${orderId}`, orderId);
+    }
   };
 
   const adminForceRefundOrder = (orderId: string, notes?: string) => {
@@ -4956,8 +4947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateEmergencyControls,
         adminAuditLogs,
         addAdminAuditLog,
-        // Phase 4: Campus Safe Logistics & Handshake OTP
-        safePickupSpots,
+        // Handshake OTP
         verifyHandshakeOtp,
         // Quick-List
         isQuickListModalOpen,
@@ -4972,7 +4962,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         wallets,
         currentWallet,
         ledgerEntries,
-        paymentWebhooks,
         activeWithdrawalOtp,
         sendWithdrawalOtp,
         requestWithdrawal,

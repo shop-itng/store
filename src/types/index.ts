@@ -1,5 +1,5 @@
 export type UserRole = 'buyer' | 'seller' | 'admin';
-export type AdminSubRole = 'activity' | 'moderator' | 'accounts' | 'finance' | 'support' | 'emergency' | 'payments' | 'reports' | 'reviews';
+export type AdminSubRole = 'activity' | 'orders' | 'moderator' | 'accounts' | 'finance' | 'support' | 'emergency' | 'payments' | 'reports' | 'reviews';
 export type VerificationTier = 'none' | 'verified' | 'cac_verified';
 
 
@@ -203,7 +203,6 @@ export type AppView =
   | 'order_success'
   | 'admin'
   | 'chat'
-  | 'campus_logistics'
   | 'terms'
   | 'privacy'
   | 'refunds'
@@ -372,6 +371,17 @@ export interface OrderItem {
   deliveryFee: number;
 }
 
+export interface OrderStatusHistoryEntry {
+  id: string;
+  orderId: string;
+  previousStatus?: string | null;
+  newStatus: string;
+  changedBy?: string | null;
+  changedByName?: string;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface Order {
   id: string; // e.g. "ORD-84192"
   buyerId: string;
@@ -380,8 +390,13 @@ export interface Order {
   buyerProfileSlug?: string;
   buyerName?: string; // Visible only to admin, NOT seller!
   buyerEmail?: string;
+  sellerDisplayName?: string;
+  sellerAvatarUrl?: string;
+  sellerProfileSlug?: string;
+  campus?: string;
   deliveryArea: string;
   pickupPoint?: string;
+  notes?: string;
   items: OrderItem[];
   itemsSubtotal: number;
   serviceFeeTotal: number;
@@ -411,9 +426,10 @@ export interface Order {
   autoReleaseAt: string; // 5-day auto-release timer
   disputeReason?: string;
   adminHold?: boolean;
+  statusHistory?: OrderStatusHistoryEntry[];
   hasReview: boolean;
   reviewedProductIds?: string[];
-  // Phase 4: Campus Safe Logistics & Handshake Verification
+  // Campus Safe Logistics & Handshake Verification
   handshakeOtp?: string; // e.g. "4912"
   handshakeVerified?: boolean;
   runnerId?: string;
@@ -767,23 +783,6 @@ export interface AntiBypassFlag {
   detectedPatterns: string[];
   timestamp: string;
   status: 'warning_issued' | 'chat_locked' | 'account_frozen' | 'reviewed';
-}
-
-// ==========================================
-// PHASE 4: CAMPUS LOGISTICS, CAMPUS PICKUP SPOTS & HANDSHAKE OTP
-// ==========================================
-
-export interface SafePickupSpot {
-  id: string;
-  campus: Campus;
-  name: string;
-  landmark: string;
-  operatingHours: string;
-  securityLevel: 'manned_porter' | 'campus_security_post' | 'cctv_monitored' | 'open_quad';
-  securityBadgeText: string;
-  activeOrdersCount: number;
-  directionsTip: string;
-  contactPorterTitle?: string;
 }
 
 

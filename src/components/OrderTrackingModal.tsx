@@ -17,6 +17,7 @@ interface Props {
   onClose: () => void;
   onConfirmReceived?: (orderId: string) => void;
   onReportIssue?: (orderId: string) => void;
+  viewerRole?: 'buyer' | 'seller' | 'admin';
   isLoading?: boolean;
   error?: string | null;
   onRetry?: () => void;
@@ -27,6 +28,7 @@ export const OrderTrackingModal: React.FC<Props> = ({
   onClose,
   onConfirmReceived,
   onReportIssue,
+  viewerRole = 'buyer',
   isLoading = false,
   error = null,
   onRetry,
@@ -100,7 +102,7 @@ export const OrderTrackingModal: React.FC<Props> = ({
         {/* Vertical 4-Milestone Timeline */}
         <OrderProgressTracker
           order={order}
-          viewerRole="buyer"
+          viewerRole={viewerRole}
           paymentsEnabled={paymentsEnabled}
           isLoading={isLoading}
           error={error}

@@ -23,8 +23,6 @@ export interface TrustModeCopy {
   homeWelcomeSubtitle: string;
   homeTrustPrimary: string;
   homeTrustSecondary: string;
-  pickupDirectoryTitle: string;
-  pickupDirectorySubtitle: string;
   checkoutTitle: string;
   checkoutStatusBadge: string;
   checkoutSubtitle: string;
@@ -127,9 +125,6 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
       'Marketplace for Nigerian teens and youth to buy and sell handmade beads, scent oils, crochet wear, fashion, and crafts.',
     homeTrustPrimary: PAYMENT_HOLD_STATEMENT,
     homeTrustSecondary: 'Delivery arranged by buyer',
-    pickupDirectoryTitle: 'Campus Pickup Spots',
-    pickupDirectorySubtitle:
-      'Public, well-lit campus hubs for inspecting crafts before confirming delivery with your 4-digit Handshake PIN.',
     checkoutTitle: 'Paystack Checkout',
     checkoutStatusBadge: 'PAYSTACK',
     checkoutSubtitle:
@@ -201,9 +196,6 @@ export const TRUST_COPY_BY_MODE: Record<'enabled' | 'disabled', TrustModeCopy> =
       'Marketplace for Nigerian teens and youth to discover handmade beads, scent oils, crochet wear, fashion, and crafts.',
     homeTrustPrimary: PAYMENTS_DISABLED_STATEMENT,
     homeTrustSecondary: 'Campus pickup or local meetup',
-    pickupDirectoryTitle: 'Campus Pickup Spots',
-    pickupDirectorySubtitle:
-      'Public, well-lit campus hubs where buyers and sellers can meet in person.',
     checkoutTitle: 'Direct Order Arrangement',
     checkoutStatusBadge: 'PAYMENTS OFF',
     checkoutSubtitle: 'Online payments are currently turned off',

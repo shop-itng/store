@@ -2578,18 +2578,25 @@ router.put('/admin/broadcast', requireModerator, async (req: AuthenticatedReques
     const body = req.body || {};
     const validTones = new Set(['info', 'warning', 'emergency', 'promo']);
     const nextTone = body.tone && validTones.has(String(body.tone)) ? String(body.tone) : current.tone;
-    const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 140) : current.title;
-    const nextMessage = body.message !== undefined ? String(body.message).trim().slice(0, 500) : current.message;
+    const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 140) : String(current.title || '').trim();
+    const nextMessage = body.message !== undefined ? String(body.message).trim().slice(0, 500) : String(current.message || '').trim();
     const nextActive = body.isActive !== undefined ? Boolean(body.isActive) : Boolean(current.isActive);
 
+    if (nextActive && !nextTitle && !nextMessage) {
+      return res.status(400).json({
+        status: false,
+        message: 'Enter a headline or announcement message before activating the banner.',
+      });
+    }
+
     const updated = {
-      id: `broad_${Date.now()}`,
-      isActive: nextActive,
-      title: nextTitle || 'Platform Notice',
-      message: nextMessage || '',
+      id: nextTitle || nextMessage ? `broad_${Date.now()}` : '',
+      isActive: nextActive && Boolean(nextTitle || nextMessage),
+      title: nextTitle,
+      message: nextMessage,
       tone: nextTone as 'info' | 'warning' | 'emergency' | 'promo',
-      createdAt: new Date().toISOString(),
-      author: user.name || user.email || 'Shop It Safety Desk',
+      createdAt: nextTitle || nextMessage ? new Date().toISOString() : '',
+      author: nextTitle || nextMessage ? (user.name || user.email || 'Admin') : '',
     };
 
     await setPlatformSetting('broadcast', updated, user.email);
@@ -4936,7 +4943,7 @@ router.post(
             guardianFullName ? String(guardianFullName).trim() : null,
             finalStatus,
             finalStatus === 'verified' ? 'verified' : 'none',
-            `Submission via portal (${apiResult.provider}). Liveness: ${Math.round(Number(livenessScore) || 90)}%`,
+            livenessScore ? `Submission via portal (${apiResult.provider}). Liveness: ${Math.round(Number(livenessScore))}%` : `Submission via portal (${apiResult.provider}).`,
             finalStatus === 'verified' ? apiResult.provider : null,
             finalStatus === 'verified' ? new Date().toISOString() : null,
           ]

@@ -126,7 +126,7 @@ export async function getPaymentServerConfig(): Promise<{
       isSecretConfigured: false,
       isWebhookSecretConfigured: false,
       webhookPath: '/api/webhooks/paystack',
-      webhookUrl: 'https://shop-itng-pied.vercel.app/api/webhooks/paystack',
+      webhookUrl: typeof window !== 'undefined' ? `${window.location.origin}/api/webhooks/paystack` : '/api/webhooks/paystack',
     };
   }
 }

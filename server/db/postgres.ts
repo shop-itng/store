@@ -1849,13 +1849,13 @@ export async function runMigration(): Promise<MigrationResult> {
     {
       key: 'broadcast',
       value: {
-        id: 'broad_default',
+        id: '',
         isActive: false,
-        title: 'Campus Safety & Verified Handshake Advisory',
-        message: 'All campus order pickups must be verified using the 4-digit Handshake OTP at daylight campus pickup spots.',
+        title: '',
+        message: '',
         tone: 'info',
-        createdAt: new Date().toISOString(),
-        author: 'Shop It Safety Desk',
+        createdAt: '',
+        author: '',
       },
     },
     {
@@ -1890,6 +1890,40 @@ export async function runMigration(): Promise<MigrationResult> {
       throw seedErr;
     }
   }
+
+  // Clean up any legacy untouched system broadcast seed containing placeholder text
+  try {
+    const existingBroadcast = await pool.query(
+      `SELECT value, updated_by FROM shopit_platform_settings WHERE key = 'broadcast' LIMIT 1`
+    );
+    if (existingBroadcast.rows.length > 0) {
+      const bRow = existingBroadcast.rows[0];
+      const val = typeof bRow.value === 'string' ? JSON.parse(bRow.value) : bRow.value;
+      const isLegacyDecoySeed =
+        bRow.updated_by === 'system' &&
+        (val?.id === 'broad_default' ||
+          String(val?.title || '').includes('Campus Safety & Verified Handshake Advisory') ||
+          String(val?.author || '') === 'Shop It Safety Desk');
+      if (isLegacyDecoySeed) {
+        await pool.query(
+          `UPDATE shopit_platform_settings
+           SET value = $1, updated_at = NOW()
+           WHERE key = 'broadcast' AND updated_by = 'system'`,
+          [
+            JSON.stringify({
+              id: '',
+              isActive: false,
+              title: '',
+              message: '',
+              tone: 'info',
+              createdAt: '',
+              author: '',
+            }),
+          ]
+        );
+      }
+    }
+  } catch {}
 
   // Seed default coupons into PostgreSQL (DB-authoritative coupon validation)
   const seedCoupons = [
@@ -2120,13 +2154,13 @@ export async function applyMigrationIndexes(
 }
 
 export const DEFAULT_BROADCAST_SETTING = {
-  id: 'broad_default',
+  id: '',
   isActive: false,
-  title: 'Campus Safety & Verified Handshake Advisory',
-  message: 'All campus order pickups must be verified using the 4-digit Handshake OTP at daylight campus pickup spots.',
+  title: '',
+  message: '',
   tone: 'info',
-  createdAt: new Date().toISOString(),
-  author: 'Shop It Safety Desk',
+  createdAt: '',
+  author: '',
 };
 
 export const DEFAULT_EMERGENCY_CONTROLS = {
@@ -2146,8 +2180,18 @@ export const DEFAULT_FEE_SETTINGS_DB = {
 export async function getPlatformSetting<T = Record<string, any>>(key: string, fallback: T): Promise<T> {
   try {
     const res = await query('SELECT value FROM shopit_platform_settings WHERE key = $1', [key]);
-    if (res.rows.length > 0 && res.rows[0].value && typeof res.rows[0].value === 'object') {
-      return { ...fallback, ...res.rows[0].value };
+    if (res.rows.length > 0 && res.rows[0].value !== null && res.rows[0].value !== undefined) {
+      let parsed = res.rows[0].value;
+      if (typeof parsed === 'string') {
+        try {
+          parsed = JSON.parse(parsed);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (parsed && typeof parsed === 'object') {
+        return { ...fallback, ...parsed };
+      }
     }
   } catch (err: any) {
     console.warn(`[Platform Setting Read Warning (${key})]:`, err?.message || err);

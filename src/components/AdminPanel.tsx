@@ -46,11 +46,13 @@ import {
   Star,
   EyeOff,
   MessageSquare,
+  Truck,
 } from 'lucide-react';
 import { formatNaira, calculateServiceFee, getPricingBreakdown } from '../utils/pricing';
-import { AdminSubRole, LedgerEntryType, Order } from '../types';
-import { PAYMENT_CONFIG } from '../utils/paymentService';
+import { AdminSubRole, LedgerEntryType, Order, OrderStatus } from '../types';
+import { PAYMENT_CONFIG, getPaymentServerEvents } from '../utils/paymentService';
 import { EscrowReceiptModal } from './EscrowReceiptModal';
+import { OrderTrackingModal } from './OrderTrackingModal';
 import { withCsrfHeaders } from '../utils/csrf';
 
 const AdminProtectedDocImage: React.FC<{ src: string; alt: string; className?: string }> = ({ src, alt, className }) => {
@@ -101,7 +103,6 @@ export const AdminPanel: React.FC = () => {
     orders,
     wallets,
     ledgerEntries,
-    paymentWebhooks,
     toggleWalletFreeze,
     sellers,
     products,
@@ -112,6 +113,8 @@ export const AdminPanel: React.FC = () => {
     // Moderator Super-Powers & Account Governance (from server DB)
     refreshCurrentUser,
     refreshAdminData,
+    refreshOrders,
+    updateOrderStatus,
     deleteUserAccount,
     banUserAccount,
     adminResetUserPassword,
@@ -275,10 +278,52 @@ export const AdminPanel: React.FC = () => {
 
   const [selectedAdminReceiptOrder, setSelectedAdminReceiptOrder] = useState<Order | null>(null);
 
-  // Flutterwave Live Payments audit state
+  // Live Payments & Webhook Events audit state
   const [paymentsList, setPaymentsList] = useState<any[]>([]);
+  const [webhookEvents, setWebhookEvents] = useState<any[]>([]);
   const [loadingPayments, setLoadingPayments] = useState(false);
   const [recheckingRef, setRecheckingRef] = useState<string | null>(null);
+
+  // Admin Orders & Tracking state (from Neon Postgres /api/admin/orders)
+  const [adminOrders, setAdminOrders] = useState<Order[]>([]);
+  const [adminOrdersSummary, setAdminOrdersSummary] = useState<{
+    total: number;
+    pendingPayment: number;
+    paid: number;
+    packed: number;
+    shipped: number;
+    delivered: number;
+    completed: number;
+    disputed: number;
+    cancelled: number;
+    refunded: number;
+  }>({
+    total: 0,
+    pendingPayment: 0,
+    paid: 0,
+    packed: 0,
+    shipped: 0,
+    delivered: 0,
+    completed: 0,
+    disputed: 0,
+    cancelled: 0,
+    refunded: 0,
+  });
+  const [adminOrdersTotal, setAdminOrdersTotal] = useState(0);
+  const [adminOrdersPage, setAdminOrdersPage] = useState(1);
+  const [adminOrdersTotalPages, setAdminOrdersTotalPages] = useState(1);
+  const [loadingAdminOrders, setLoadingAdminOrders] = useState(false);
+  const [adminOrdersError, setAdminOrdersError] = useState<string | null>(null);
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
+  const [trackingModalOrder, setTrackingModalOrder] = useState<Order | null>(null);
+  const [loadingTrackingOrder, setLoadingTrackingOrder] = useState(false);
+  const [trackingOrderError, setTrackingOrderError] = useState<string | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [editOrderStatus, setEditOrderStatus] = useState<OrderStatus>('packed');
+  const [editOrderNotes, setEditOrderNotes] = useState('');
+  const [savingOrderUpdate, setSavingOrderUpdate] = useState(false);
+  const [adminWallets, setAdminWallets] = useState<Record<string, any>>({});
 
   // User Reports queue state (Part 2 Item 4)
   const [reportsList, setReportsList] = useState<any[]>([]);
@@ -304,17 +349,127 @@ export const AdminPanel: React.FC = () => {
 
   const getAuthHeaders = (): Record<string, string> => withCsrfHeaders();
 
+  const fetchAdminOrders = async (
+    page = 1,
+    statusOverride?: string,
+    qOverride?: string
+  ) => {
+    if (currentUser?.role !== 'admin') return;
+    setLoadingAdminOrders(true);
+    setAdminOrdersError(null);
+    try {
+      const activeStatus = statusOverride !== undefined ? statusOverride : orderStatusFilter;
+      const activeQ = (qOverride !== undefined ? qOverride : orderSearchQuery).trim();
+      const qs = new URLSearchParams();
+      qs.set('page', String(page));
+      qs.set('limit', '25');
+      if (activeStatus && activeStatus !== 'all') qs.set('status', activeStatus);
+      if (activeQ) qs.set('q', activeQ);
+
+      const res = await fetch(`/api/admin/orders?${qs.toString()}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status) {
+        setAdminOrdersError(data.message || `Unable to load orders (HTTP ${res.status}).`);
+        return;
+      }
+      setAdminOrders(Array.isArray(data.orders) ? data.orders : []);
+      if (data.summary) setAdminOrdersSummary(data.summary);
+      setAdminOrdersTotal(Number(data.total || 0));
+      setAdminOrdersPage(Number(data.page || page));
+      setAdminOrdersTotalPages(Number(data.totalPages || 1));
+    } catch (e: any) {
+      setAdminOrdersError(e?.message || 'Network error loading orders.');
+    } finally {
+      setLoadingAdminOrders(false);
+    }
+  };
+
+  const fetchAdminWallets = async () => {
+    if (currentUser?.role !== 'admin') return;
+    try {
+      const res = await fetch('/api/admin/wallets', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status && (data.wallets || data.walletsBySeller)) {
+        setAdminWallets(data.wallets || data.walletsBySeller);
+      }
+    } catch (e) {
+      console.error('Failed to load admin wallets:', e);
+    }
+  };
+
+  const handleOpenOrderTracking = async (order: Order) => {
+    setTrackingModalOrder(order);
+    setLoadingTrackingOrder(true);
+    setTrackingOrderError(null);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status && data.order) {
+        setTrackingModalOrder(data.order);
+        setAdminOrders(prev => prev.map(o => (o.id === data.order.id ? data.order : o)));
+      } else if (!res.ok) {
+        setTrackingOrderError(data.message || 'Could not refresh tracking history.');
+      }
+    } catch (e: any) {
+      setTrackingOrderError(e?.message || 'Network error refreshing tracking.');
+    } finally {
+      setLoadingTrackingOrder(false);
+    }
+  };
+
+  const handleSaveOrderStatusUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder) return;
+    const trimmedNotes = editOrderNotes.trim();
+    if (editOrderStatus === editingOrder.status && !trimmedNotes) {
+      notify('Select a new status or enter a tracking update note.', 'error');
+      return;
+    }
+    setSavingOrderUpdate(true);
+    try {
+      const ok = await updateOrderStatus(editingOrder.id, editOrderStatus, {
+        notes: trimmedNotes || undefined,
+      });
+      if (ok) {
+        setEditingOrder(null);
+        setEditOrderNotes('');
+        await Promise.all([
+          fetchAdminOrders(adminOrdersPage),
+          refreshOrders(),
+          fetchAdminWallets(),
+        ]);
+      }
+    } finally {
+      setSavingOrderUpdate(false);
+    }
+  };
+
   const fetchPayments = async () => {
     if (currentUser?.role !== 'admin') return;
     setLoadingPayments(true);
     try {
-      const res = await fetch('/api/payments/payments', {
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
-      const data = await res.json();
+      const [payRes, events] = await Promise.all([
+        fetch('/api/payments/payments', {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        }),
+        getPaymentServerEvents(),
+      ]);
+      const data = await payRes.json();
       if (data.status && Array.isArray(data.payments)) {
         setPaymentsList(data.payments);
+      }
+      if (Array.isArray(events)) {
+        setWebhookEvents(events);
       }
     } catch (e) {
       console.error('Failed to load payments:', e);
@@ -824,12 +979,17 @@ export const AdminPanel: React.FC = () => {
       setDbUsersTotal(0);
       setMetricsData(null);
       setPaymentsList([]);
+      setWebhookEvents([]);
+      setAdminOrders([]);
+      setAdminWallets({});
       setReportsList([]);
       setPendingGuardianPayouts([]);
       setActivityEvents([]);
       return;
     }
     refreshAdminData('admin');
+    fetchAdminOrders(1);
+    fetchAdminWallets();
     fetchPayments();
     fetchReports();
     fetchMetrics();
@@ -846,6 +1006,9 @@ export const AdminPanel: React.FC = () => {
       fetchNewUsersFeed(newUsersPage);
       fetchActivityLogs(activityPage);
       fetchDbUsers(dbUsersPage);
+      if (activeTab === 'orders' || activeTab === 'finance') {
+        fetchAdminOrders(adminOrdersPage);
+      }
       refreshAdminData('admin');
     }, 15000);
     return () => clearInterval(interval);
@@ -853,6 +1016,10 @@ export const AdminPanel: React.FC = () => {
     currentUser?.role,
     currentUser?.mustChangePassword,
     livePolling,
+    activeTab,
+    adminOrdersPage,
+    orderSearchQuery,
+    orderStatusFilter,
     newUsersPage,
     activityPage,
     activitySearch,
@@ -1040,6 +1207,7 @@ export const AdminPanel: React.FC = () => {
         <div className="w-full max-w-full min-w-0 flex items-center bg-stone-900 p-1.5 rounded-2xl border border-stone-800 overflow-x-auto scrollbar-none gap-1">
             {[
               { id: 'activity', label: 'Live Activity & New Users', icon: Activity, badge: newUsersUnreadCount > 0 ? newUsersUnreadCount : (metricsData?.metrics?.newLast24Hours ?? 0) },
+              { id: 'orders', label: 'Orders & Tracking', icon: Truck, badge: adminOrdersSummary.total || metricsData?.metrics?.totalOrders || orders.length },
               { id: 'moderator', label: 'NIN & Safety', icon: ShieldCheck, badge: verificationRequests.filter(r => r.status === 'pending').length },
               { id: 'payments', label: 'Payments & Gateway', icon: CreditCard, badge: undefined },
               { id: 'reports', label: 'Reports Queue', icon: Flag, badge: reportsList.filter(r => r.status === 'new' || r.status === 'open').length },
@@ -1062,6 +1230,9 @@ export const AdminPanel: React.FC = () => {
                       fetchNewUsersFeed(1);
                       fetchActivityLogs(1);
                     }
+                    if (tab.id === 'orders') {
+                      void fetchAdminOrders(1);
+                    }
                     if (tab.id === 'moderator') refreshAdminData('admin');
                     if (tab.id === 'accounts') {
                       fetchDbUsers(dbUsersPage);
@@ -1070,7 +1241,12 @@ export const AdminPanel: React.FC = () => {
                     if (tab.id === 'payments') fetchPayments();
                     if (tab.id === 'reports') fetchReports();
                     if (tab.id === 'reviews') void fetchAdminReviews();
-                    if (tab.id === 'finance') fetchPendingGuardianPayouts();
+                    if (tab.id === 'finance') {
+                      void fetchAdminOrders(1);
+                      void fetchAdminWallets();
+                      void fetchPayments();
+                      void fetchPendingGuardianPayouts();
+                    }
                   }}
                   className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-black transition-all whitespace-nowrap shrink-0 ${
                     isActive
@@ -1719,6 +1895,363 @@ export const AdminPanel: React.FC = () => {
       )}
 
       {/* ========================================================= */}
+      {/* 0.5 ORDERS & TRACKING TAB (LIVE POSTGRES)                */}
+      {/* ========================================================= */}
+      {activeTab === 'orders' && (
+        <div className="space-y-6">
+          {/* Summary Metric Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+            <div className="p-4 bg-white rounded-xl border border-stone-200">
+              <span className="text-xs text-stone-500 font-medium">Total Orders</span>
+              <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-stone-900 mt-1">
+                {adminOrdersSummary.total}
+              </p>
+              <span className="text-[11px] text-stone-500">All orders in database</span>
+            </div>
+
+            <div className="p-4 bg-white rounded-xl border border-stone-200">
+              <span className="text-xs text-stone-500 font-medium">Paid / Packing</span>
+              <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-[#FF6B00] mt-1">
+                {adminOrdersSummary.paid + adminOrdersSummary.packed}
+              </p>
+              <span className="text-[11px] text-amber-700 font-medium">Awaiting dispatch</span>
+            </div>
+
+            <div className="p-4 bg-white rounded-xl border border-stone-200">
+              <span className="text-xs text-stone-500 font-medium">In Transit / Delivered</span>
+              <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-blue-700 mt-1">
+                {adminOrdersSummary.shipped + adminOrdersSummary.delivered}
+              </p>
+              <span className="text-[11px] text-blue-700 font-medium">Active fulfillment</span>
+            </div>
+
+            <div className="p-4 bg-white rounded-xl border border-stone-200">
+              <span className="text-xs text-stone-500 font-medium">Completed</span>
+              <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-emerald-700 mt-1">
+                {adminOrdersSummary.completed}
+              </p>
+              <span className="text-[11px] text-emerald-700 font-medium">Confirmed &amp; settled</span>
+            </div>
+
+            <div className="p-4 bg-white rounded-xl border border-stone-200">
+              <span className="text-xs text-stone-500 font-medium">Disputed / Cancelled</span>
+              <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-rose-600 mt-1">
+                {adminOrdersSummary.disputed + adminOrdersSummary.cancelled + adminOrdersSummary.refunded}
+              </p>
+              <span className="text-[11px] text-rose-600 font-medium">{adminOrdersSummary.disputed} open disputes</span>
+            </div>
+          </div>
+
+          {/* Search & Status Filters */}
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 border-b border-stone-200 bg-stone-50/70 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold font-heading text-stone-900 flex items-center gap-2">
+                    <Truck className="w-5 h-5 text-[#FF6B00]" />
+                    <span>Orders &amp; Delivery Tracking Console</span>
+                  </h3>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Live orders from PostgreSQL. Inspect full milestone history, update statuses, or add tracking notes.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={loadingAdminOrders}
+                    onClick={() => void fetchAdminOrders(adminOrdersPage)}
+                    className="px-3.5 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-xs font-bold text-stone-800 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingAdminOrders ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col md:flex-row gap-3">
+                <form
+                  onSubmit={e => {
+                    e.preventDefault();
+                    void fetchAdminOrders(1, orderStatusFilter, orderSearchQuery);
+                  }}
+                  className="flex-1 flex items-center gap-2"
+                >
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={orderSearchQuery}
+                      onChange={e => setOrderSearchQuery(e.target.value)}
+                      placeholder="Search by Order ID, payment ref, buyer name, email, location, or product..."
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 focus:outline-hidden focus:border-[#FF6B00]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="h-10 px-4 rounded-xl bg-[#111111] hover:bg-black text-[#9FE870] text-xs font-black shrink-0 cursor-pointer"
+                  >
+                    Search
+                  </button>
+                </form>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'all', label: 'All' },
+                    { id: 'paid', label: 'Paid' },
+                    { id: 'packed', label: 'Packed' },
+                    { id: 'shipped', label: 'Shipped' },
+                    { id: 'delivered', label: 'Delivered' },
+                    { id: 'completed', label: 'Completed' },
+                    { id: 'disputed', label: 'Disputed' },
+                    { id: 'cancelled', label: 'Cancelled' },
+                    { id: 'pending_payment', label: 'Pending Pay' },
+                  ].map(chip => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setOrderStatusFilter(chip.id);
+                        void fetchAdminOrders(1, chip.id, orderSearchQuery);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
+                        orderStatusFilter === chip.id
+                          ? 'bg-[#FF6B00] text-[#111111] border-[#FF6B00]'
+                          : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {adminOrdersError && (
+              <div className="p-4 bg-red-50 border-b border-red-200 text-xs text-red-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>{adminOrdersError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchAdminOrders(adminOrdersPage)}
+                  className="px-3 py-1 rounded-lg bg-red-600 text-white font-bold text-[11px] cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {loadingAdminOrders && adminOrders.length === 0 ? (
+              <div className="p-10 text-center text-xs text-stone-500 font-semibold">
+                Loading orders from PostgreSQL...
+              </div>
+            ) : adminOrders.length === 0 ? (
+              <div className="p-10 text-center text-xs text-stone-500">
+                No orders match the current filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-stone-100/70 border-b border-stone-200 text-stone-700 font-semibold">
+                    <tr>
+                      <th className="p-3.5">Order &amp; Date</th>
+                      <th className="p-3.5">Buyer</th>
+                      <th className="p-3.5">Seller Shop &amp; Items</th>
+                      <th className="p-3.5">Delivery / Pickup</th>
+                      <th className="p-3.5">Total &amp; Ref</th>
+                      <th className="p-3.5">Status &amp; Latest Tracking</th>
+                      <th className="p-3.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-200">
+                    {adminOrders.map(order => {
+                      const isHeld = heldOrderOverrides[order.id] !== undefined ? heldOrderOverrides[order.id] : Boolean(order.adminHold);
+                      const canManageHoldOrSettle = order.status !== 'completed' && order.status !== 'cancelled' && order.status !== 'refunded';
+                      const latestHistory = Array.isArray(order.statusHistory) && order.statusHistory.length > 0
+                        ? order.statusHistory[order.statusHistory.length - 1]
+                        : null;
+
+                      return (
+                        <tr key={order.id} className="hover:bg-stone-50/60 align-top">
+                          <td className="p-3.5 whitespace-nowrap">
+                            <span className="font-mono font-bold text-stone-900 block">{order.id}</span>
+                            <span className="text-[11px] text-stone-500 block">
+                              {new Date(order.createdAt).toLocaleDateString()} ·{' '}
+                              {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                            {order.packedPhotoUrl && (
+                              <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-bold">
+                                <Camera className="w-3 h-3" /> Packing photo
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="p-3.5">
+                            <span className="font-bold text-stone-900 block">
+                              {order.buyerName || order.buyerDisplayName || 'Buyer'}
+                            </span>
+                            {order.buyerEmail && (
+                              <span className="text-[11px] text-stone-500 block break-all">{order.buyerEmail}</span>
+                            )}
+                          </td>
+
+                          <td className="p-3.5">
+                            <span className="font-bold text-[#FF6B00] block">
+                              {order.sellerDisplayName || order.items[0]?.sellerShopName || 'Shop'}
+                            </span>
+                            <span className="text-[11px] text-stone-700 block line-clamp-2">
+                              {order.items.map(i => `${i.quantity}x ${i.title}`).join(', ') || 'No item summary'}
+                            </span>
+                          </td>
+
+                          <td className="p-3.5 text-[11px] text-stone-600 max-w-[180px]">
+                            <span className="font-semibold text-stone-800 block">
+                              {order.campus || 'Nigeria'}
+                            </span>
+                            <span className="block truncate">
+                              {order.deliveryArea || order.pickupPoint || '—'}
+                            </span>
+                          </td>
+
+                          <td className="p-3.5 whitespace-nowrap">
+                            <span className="font-mono-numbers font-bold text-stone-900 block">
+                              {formatNaira(order.grandTotal)}
+                            </span>
+                            {order.paymentReference && (
+                              <span className="text-[10px] font-mono text-stone-500 block truncate max-w-[130px]" title={order.paymentReference}>
+                                {order.paymentReference}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="p-3.5 max-w-[230px]">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`px-2 py-0.5 rounded-md font-bold text-[10px] uppercase tracking-wider ${
+                                  order.status === 'completed'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : order.status === 'delivered'
+                                    ? 'bg-teal-100 text-teal-900'
+                                    : order.status === 'shipped'
+                                    ? 'bg-blue-100 text-blue-900'
+                                    : order.status === 'packed'
+                                    ? 'bg-indigo-100 text-indigo-900'
+                                    : order.status === 'disputed'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : order.status === 'cancelled' || order.status === 'refunded'
+                                    ? 'bg-stone-200 text-stone-700'
+                                    : 'bg-amber-100 text-amber-900'
+                                }`}
+                              >
+                                {order.status.replace('_', ' ')}
+                              </span>
+                              {isHeld && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 font-bold text-[10px] uppercase">
+                                  HOLD
+                                </span>
+                              )}
+                            </div>
+                            {latestHistory ? (
+                              <p className="text-[11px] text-stone-600 mt-1 line-clamp-2">
+                                {latestHistory.notes || `Updated to ${latestHistory.newStatus}`}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-stone-400 mt-1">
+                                {(order.statusHistory || []).length} tracking event(s)
+                              </p>
+                            )}
+                          </td>
+
+                          <td className="p-3.5 text-right">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenOrderTracking(order)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#111111] hover:bg-black text-[#9FE870] font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <Truck className="w-3 h-3" />
+                                <span>Track</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingOrder(order);
+                                  setEditOrderStatus(order.status);
+                                  setEditOrderNotes('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-[#FF6B00] text-[#FF6B00] hover:bg-orange-50 font-bold text-[11px] cursor-pointer"
+                              >
+                                Update
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAdminReceiptOrder(order)}
+                                className="px-2.5 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-100 text-stone-700 font-bold text-[11px] cursor-pointer"
+                              >
+                                Pass
+                              </button>
+
+                              {canManageHoldOrSettle && (
+                                <button
+                                  type="button"
+                                  disabled={togglingHoldOrderId === order.id}
+                                  onClick={() => handleToggleOrderHold(order.id, isHeld)}
+                                  className={`px-2 py-1.5 rounded-lg font-bold text-[11px] border cursor-pointer ${
+                                    isHeld
+                                      ? 'bg-purple-600 text-white border-purple-700'
+                                      : 'bg-white text-purple-800 border-purple-300 hover:bg-purple-50'
+                                  }`}
+                                >
+                                  {isHeld ? 'Unhold' : 'Hold'}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="p-3.5 sm:p-4 bg-stone-50 border-t border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-stone-600">
+              <div>
+                Showing <strong className="text-stone-900">{adminOrders.length}</strong> of{' '}
+                <strong className="text-stone-900">{adminOrdersTotal}</strong> orders
+                {adminOrdersTotalPages > 1 && ` (Page ${adminOrdersPage} of ${adminOrdersTotalPages})`}
+              </div>
+              <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                <button
+                  type="button"
+                  disabled={adminOrdersPage <= 1 || loadingAdminOrders}
+                  onClick={() => void fetchAdminOrders(adminOrdersPage - 1)}
+                  className="px-3 py-1.5 rounded-xl border border-stone-300 bg-white font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="px-2.5 py-1 font-mono text-stone-700 font-bold">
+                  {adminOrdersPage} / {adminOrdersTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={adminOrdersPage >= adminOrdersTotalPages || loadingAdminOrders}
+                  onClick={() => void fetchAdminOrders(adminOrdersPage + 1)}
+                  className="px-3 py-1.5 rounded-xl border border-stone-300 bg-white font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
       {/* 1. MODERATOR TAB                                         */}
       {/* ========================================================= */}
       {activeTab === 'moderator' && (
@@ -1742,11 +2275,11 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             <div className="p-4 bg-white rounded-xl border border-stone-200">
-              <span className="text-xs text-stone-500 font-medium">Verified Campus Makers</span>
+              <span className="text-xs text-stone-500 font-medium">Verified Makers</span>
               <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-[#123524] mt-1">
                 {sellers.filter(s => s.isVerifiedSeller).length}
               </p>
-              <span className="text-[11px] text-stone-500">Across UNILAG, UI, OAU</span>
+              <span className="text-[11px] text-stone-500">Across Nigeria</span>
             </div>
 
             <div className="p-4 bg-white rounded-xl border border-stone-200">
@@ -1828,7 +2361,7 @@ export const AdminPanel: React.FC = () => {
                             <strong>NIN:</strong> <span className="font-mono font-bold text-stone-900 bg-stone-100 px-1 rounded">{maskedNin}</span>
                           </div>
                           <div>
-                            <strong>Live Biometrics:</strong> {req.selfiePhotoUrl ? 'Live Camera Captured (No Gallery)' : 'Selfie on file'} (Liveness: {req.livenessScore || 94}%)
+                            <strong>Live Biometrics:</strong> {req.selfiePhotoUrl ? 'Live Camera Captured (No Gallery)' : 'Selfie on file'}{req.livenessScore ? ` (Liveness: ${req.livenessScore}%)` : ''}
                           </div>
                           {req.dateOfBirth && (
                             <div>
@@ -2889,6 +3422,24 @@ export const AdminPanel: React.FC = () => {
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
+                                onClick={() => void handleOpenOrderTracking(order)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#111111] hover:bg-black text-[#9FE870] font-bold text-[11px] transition-colors"
+                              >
+                                Track
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingOrder(order);
+                                  setEditOrderStatus(order.status);
+                                  setEditOrderNotes('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-[#FF6B00] text-[#FF6B00] hover:bg-orange-50 font-bold text-[11px] transition-colors"
+                              >
+                                Update
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setSelectedAdminReceiptOrder(order)}
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-100 text-stone-700 font-bold text-[11px] transition-colors"
                                 title="Inspect order pass, 4-digit OTP, and receipt"
@@ -2980,7 +3531,7 @@ export const AdminPanel: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-stone-200">
                   {sellers.map(seller => {
-                    const wallet = wallets[seller.id] || wallets['seller_amaka'];
+                    const wallet = adminWallets[seller.id] || wallets[seller.id];
                     const isFrozen = wallet?.isFrozen;
                     return (
                       <tr key={seller.id} className="hover:bg-stone-50/50">
@@ -3194,14 +3745,13 @@ export const AdminPanel: React.FC = () => {
                 <input
                   type="text"
                   readOnly
-                  value="https://shop-itng-pied.vercel.app/api/webhooks/paystack"
+                  value={typeof window !== 'undefined' ? `${window.location.origin}/api/webhooks/paystack` : '/api/webhooks/paystack'}
                   className="flex-1 bg-stone-900 border border-stone-700 text-xs text-[#9FE870] font-mono px-3 py-2 rounded-xl select-all focus:outline-hidden"
                 />
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(
-                      'https://shop-itng-pied.vercel.app/api/webhooks/paystack'
-                    );
+                    const url = typeof window !== 'undefined' ? `${window.location.origin}/api/webhooks/paystack` : '/api/webhooks/paystack';
+                    navigator.clipboard.writeText(url);
                     notify('Paystack Webhook URL copied to clipboard!', 'success');
                   }}
                   className="px-3.5 py-2 bg-[#FF6B00] hover:bg-[#ff7a1a] text-[#111111] font-black rounded-xl text-xs border border-[#111111] shadow-[0_2px_0_#ffffff] shrink-0"
@@ -3236,49 +3786,42 @@ export const AdminPanel: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead className="bg-stone-100/70 border-b border-stone-200 text-stone-700 font-semibold">
                   <tr>
-                    <th className="p-3">Processed At</th>
-                    <th className="p-3">Event</th>
+                    <th className="p-3">Updated At</th>
+                    <th className="p-3">Status</th>
                     <th className="p-3">Transaction Reference</th>
                     <th className="p-3">Order ID</th>
                     <th className="p-3">Channel</th>
                     <th className="p-3">Amount</th>
-                    <th className="p-3">verif-hash Verification</th>
-                    <th className="p-3">Idempotency</th>
+                    <th className="p-3">Webhook Flag</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-200 font-mono text-[11px]">
-                  {paymentWebhooks.map(webhook => (
-                    <tr key={webhook.id} className="hover:bg-stone-50/50">
+                  {webhookEvents.map(ev => (
+                    <tr key={ev.reference} className="hover:bg-stone-50/50">
                       <td className="p-3 text-stone-500">
-                        {new Date(webhook.processedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {ev.updated_at ? new Date(ev.updated_at).toLocaleString() : '—'}
                       </td>
                       <td className="p-3">
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold text-[10px]">
-                          {webhook.event}
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold text-[10px] uppercase">
+                          {ev.status || 'paid'}
                         </span>
                       </td>
-                      <td className="p-3 font-bold text-stone-900">{webhook.reference}</td>
-                      <td className="p-3 text-stone-600">{webhook.orderId}</td>
-                      <td className="p-3 font-sans capitalize text-stone-700">{webhook.channel}</td>
-                      <td className="p-3 font-bold text-stone-900">{formatNaira(webhook.amount)}</td>
-                      <td className="p-3">
-                        <span className="flex items-center gap-1 text-emerald-700 font-semibold text-[10px]">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{webhook.signature.slice(0, 14)}... (Valid)</span>
-                        </span>
-                      </td>
+                      <td className="p-3 font-bold text-stone-900">{ev.reference}</td>
+                      <td className="p-3 text-stone-600">{ev.order_id}</td>
+                      <td className="p-3 font-sans capitalize text-stone-700">{ev.channel || 'paystack'}</td>
+                      <td className="p-3 font-bold text-stone-900">{formatNaira(Number(ev.amount_naira || 0))}</td>
                       <td className="p-3">
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
-                          PROCESSED ONCE
+                          {ev.webhook_received ? 'WEBHOOK VERIFIED' : 'API VERIFIED'}
                         </span>
                       </td>
                     </tr>
                   ))}
 
-                  {paymentWebhooks.length === 0 && (
+                  {webhookEvents.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="p-6 text-center text-stone-400 font-sans">
-                        No webhooks received yet. Make a checkout purchase to trigger live webhook ingestion.
+                      <td colSpan={7} className="p-6 text-center text-stone-400 font-sans">
+                        No confirmed payment events recorded yet.
                       </td>
                     </tr>
                   )}
@@ -3435,7 +3978,7 @@ export const AdminPanel: React.FC = () => {
                 {broadcastAnnouncement.isActive ? 'LIVE ON SITE' : 'INACTIVE'}
               </p>
               <span className="text-[11px] text-stone-500">
-                {broadcastAnnouncement.isActive ? `Tone: ${broadcastAnnouncement.tone.toUpperCase()}` : 'Draft ready to publish'}
+                {broadcastAnnouncement.isActive ? `Tone: ${broadcastAnnouncement.tone.toUpperCase()}` : 'No active announcement'}
               </span>
             </div>
 
@@ -3486,10 +4029,10 @@ export const AdminPanel: React.FC = () => {
               <div>
                 <h3 className="text-base font-bold font-heading text-stone-900 flex items-center gap-2">
                   <Megaphone className="w-4 h-4 text-[#FF6B00]" />
-                  <span>Site-Wide Emergency & Advisory Broadcast Studio</span>
+                  <span>Site-Wide Announcement &amp; Broadcast Studio</span>
                 </h3>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  Broadcast an immediate official notice to all visitors and sellers across every page of Shop It.
+                  Publish an official announcement banner across Shop It, or clear it so no banner is displayed.
                 </p>
               </div>
 
@@ -3500,8 +4043,12 @@ export const AdminPanel: React.FC = () => {
                   disabled={isSavingBroadcast}
                   onClick={async () => {
                     const nextActive = !broadcastForm.isActive;
+                    if (nextActive && !broadcastForm.title.trim() && !broadcastForm.message.trim()) {
+                      notify('Enter an announcement headline or message before activating.', 'error');
+                      return;
+                    }
                     setIsSavingBroadcast(true);
-                    const ok = await updateBroadcastAnnouncement({ isActive: nextActive, title: broadcastForm.title, message: broadcastForm.message, tone: broadcastForm.tone });
+                    const ok = await updateBroadcastAnnouncement({ isActive: nextActive, title: broadcastForm.title.trim(), message: broadcastForm.message.trim(), tone: broadcastForm.tone });
                     setIsSavingBroadcast(false);
                     if (ok) {
                       setBroadcastForm(prev => ({ ...prev, isActive: nextActive }));
@@ -3519,74 +4066,6 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             <div className="p-4 sm:p-6 space-y-5">
-              {/* Quick Presets */}
-              <div>
-                <span className="text-xs font-bold text-stone-700 block mb-2">
-                  Quick 1-Tap Advisory Templates:
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={isSavingBroadcast}
-                    onClick={async () => {
-                      const nextPayload = {
-                        title: 'Campus Pickup Handshake Protocol',
-                        message: 'Always verify your 4-digit Handshake OTP in person at a daylight pickup spot before accepting orders.',
-                        tone: 'warning' as const,
-                        isActive: true,
-                      };
-                      setBroadcastForm(nextPayload);
-                      setIsSavingBroadcast(true);
-                      await updateBroadcastAnnouncement(nextPayload);
-                      setIsSavingBroadcast(false);
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-950 transition-colors disabled:opacity-60"
-                  >
-                    Handshake OTP Safety Protocol
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isSavingBroadcast}
-                    onClick={async () => {
-                      const nextPayload = {
-                        title: 'Banking Network Advisory',
-                        message: 'Paystack bank transfers may experience slight delays. Card payments are held until delivery confirmation.',
-                        tone: 'info' as const,
-                        isActive: true,
-                      };
-                      setBroadcastForm(nextPayload);
-                      setIsSavingBroadcast(true);
-                      await updateBroadcastAnnouncement(nextPayload);
-                      setIsSavingBroadcast(false);
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 text-xs font-semibold text-blue-950 transition-colors disabled:opacity-60"
-                  >
-                    Bank Network Notice
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isSavingBroadcast}
-                    onClick={async () => {
-                      const nextPayload = {
-                        title: 'Urgent Safety Advisory',
-                        message: 'Moderator Notice: Deliveries after 7:00 PM are suspended. Please reschedule handoffs for daylight hours.',
-                        tone: 'emergency' as const,
-                        isActive: true,
-                      };
-                      setBroadcastForm(nextPayload);
-                      setIsSavingBroadcast(true);
-                      await updateBroadcastAnnouncement(nextPayload);
-                      setIsSavingBroadcast(false);
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-red-300 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-950 transition-colors disabled:opacity-60"
-                  >
-                    Night Delivery Restriction
-                  </button>
-                </div>
-              </div>
-
               {/* Form Controls */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="md:col-span-2 space-y-1.5">
@@ -3597,7 +4076,7 @@ export const AdminPanel: React.FC = () => {
                     type="text"
                     value={broadcastForm.title}
                     onChange={e => setBroadcastForm(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder="e.g. Campus Safety Advisory"
+                    placeholder="Enter announcement headline"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-xs text-stone-900 bg-stone-50 focus:bg-white focus:outline-hidden focus:border-[#FF6B00]"
                   />
                 </div>
@@ -3633,48 +4112,84 @@ export const AdminPanel: React.FC = () => {
                   rows={3}
                   value={broadcastForm.message}
                   onChange={e => setBroadcastForm(prev => ({ ...prev, message: e.target.value }))}
-                  placeholder="Enter the full announcement text visible to buyers and sellers..."
+                  placeholder="Enter the announcement message visible to buyers and sellers..."
                   className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-xs text-stone-900 bg-stone-50 focus:bg-white focus:outline-hidden focus:border-[#FF6B00]"
                 />
               </div>
 
-              {/* Live Preview Card */}
-              <div className="p-4 rounded-xl bg-stone-100 border border-stone-200 space-y-2">
-                <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider block">
-                  Live Banner Preview (Exactly how visitors see it)
-                </span>
-                <div className={`p-3 rounded-xl text-xs flex items-center justify-between gap-3 text-white ${
-                  broadcastForm.tone === 'emergency'
-                    ? 'bg-red-700 border border-red-900'
-                    : broadcastForm.tone === 'warning'
-                    ? 'bg-amber-500 text-stone-950 border border-amber-600'
-                    : broadcastForm.tone === 'promo'
-                    ? 'bg-[#123524] text-white border border-[#1b4330]'
-                    : 'bg-stone-900 text-white border border-stone-800'
-                }`}>
-                  <div className="flex items-center gap-2 truncate">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-black/30">
-                      {broadcastForm.tone.toUpperCase()}
-                    </span>
-                    <strong className="underline decoration-white/40">{broadcastForm.title || 'Broadcast Title'}</strong>
-                    <span className="hidden sm:inline opacity-75">·</span>
-                    <span className="truncate opacity-90">{broadcastForm.message || 'Broadcast message description will appear here.'}</span>
-                  </div>
-                  <span className="text-[10px] opacity-75 shrink-0 hidden md:inline">
-                    By {currentUser?.name || 'System Moderator'}
+              {/* Live Preview Card (only populated when content exists) */}
+              {(broadcastForm.title.trim() || broadcastForm.message.trim()) && (
+                <div className="p-4 rounded-xl bg-stone-100 border border-stone-200 space-y-2">
+                  <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider block">
+                    Live Banner Preview (Shown when active)
                   </span>
+                  <div className={`p-3 rounded-xl text-xs flex items-center justify-between gap-3 text-white ${
+                    broadcastForm.tone === 'emergency'
+                      ? 'bg-red-700 border border-red-900'
+                      : broadcastForm.tone === 'warning'
+                      ? 'bg-amber-500 text-stone-950 border border-amber-600'
+                      : broadcastForm.tone === 'promo'
+                      ? 'bg-[#123524] text-white border border-[#1b4330]'
+                      : 'bg-stone-900 text-white border border-stone-800'
+                  }`}>
+                    <div className="flex items-center gap-2 truncate">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-black/30">
+                        {broadcastForm.tone.toUpperCase()}
+                      </span>
+                      {broadcastForm.title.trim() && (
+                        <strong className="underline decoration-white/40">{broadcastForm.title}</strong>
+                      )}
+                      {broadcastForm.title.trim() && broadcastForm.message.trim() && (
+                        <span className="hidden sm:inline opacity-75">·</span>
+                      )}
+                      {broadcastForm.message.trim() && (
+                        <span className="truncate opacity-90">{broadcastForm.message}</span>
+                      )}
+                    </div>
+                    {currentUser?.name && (
+                      <span className="text-[10px] opacity-75 shrink-0 hidden md:inline">
+                        By {currentUser.name}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-1">
+                {(broadcastForm.isActive || broadcastForm.title.trim() || broadcastForm.message.trim()) && (
+                  <button
+                    type="button"
+                    disabled={isSavingBroadcast}
+                    onClick={async () => {
+                      setIsSavingBroadcast(true);
+                      const ok = await updateBroadcastAnnouncement({
+                        title: '',
+                        message: '',
+                        tone: 'info',
+                        isActive: false,
+                      });
+                      setIsSavingBroadcast(false);
+                      if (ok) {
+                        setBroadcastForm({ title: '', message: '', tone: 'info', isActive: false });
+                      }
+                    }}
+                    className="px-4 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 font-bold text-xs transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    Clear &amp; Hide Banner
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={isSavingBroadcast}
                   onClick={async () => {
+                    if (broadcastForm.isActive && !broadcastForm.title.trim() && !broadcastForm.message.trim()) {
+                      notify('Enter an announcement headline or message before publishing.', 'error');
+                      return;
+                    }
                     setIsSavingBroadcast(true);
                     await updateBroadcastAnnouncement({
-                      title: broadcastForm.title,
-                      message: broadcastForm.message,
+                      title: broadcastForm.title.trim(),
+                      message: broadcastForm.message.trim(),
                       tone: broadcastForm.tone,
                       isActive: broadcastForm.isActive,
                     });
@@ -3683,7 +4198,7 @@ export const AdminPanel: React.FC = () => {
                   className="px-5 py-2.5 rounded-xl bg-stone-950 hover:bg-black text-[#9FE870] font-black text-xs transition-all shadow-md active:scale-95 flex items-center gap-2 disabled:opacity-60 cursor-pointer"
                 >
                   <Megaphone className="w-4 h-4" />
-                  <span>{isSavingBroadcast ? 'Saving to PostgreSQL...' : 'Save & Push Broadcast'}</span>
+                  <span>{isSavingBroadcast ? 'Saving to PostgreSQL...' : 'Save Broadcast'}</span>
                 </button>
               </div>
             </div>
@@ -4872,32 +5387,33 @@ export const AdminPanel: React.FC = () => {
                   <div className="bg-white p-2.5 rounded-xl border border-stone-200">
                     <span className="text-[10px] text-stone-400 block font-semibold">11-Digit NIN (Masked)</span>
                     <span className="font-mono font-bold text-stone-900">
-                      ***-***-{inspectRequest.fullNinLast4 || '8901'}
+                      {inspectRequest.fullNinLast4 ? `***-***-${inspectRequest.fullNinLast4}` : inspectRequest.idNumber || 'Not provided'}
                     </span>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-stone-200">
                     <span className="text-[10px] text-stone-400 block font-semibold">Date of Birth</span>
-                    <span className="font-bold text-stone-900">{inspectRequest.dateOfBirth || 'Registered with NIMC'}</span>
+                    <span className="font-bold text-stone-900">{inspectRequest.dateOfBirth || 'Not specified'}</span>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-stone-200">
-                    <span className="text-[10px] text-stone-400 block font-semibold">Campus &amp; Shop</span>
+                    <span className="text-[10px] text-stone-400 block font-semibold">Location &amp; Shop</span>
                     <span className="font-bold text-stone-900 line-clamp-1">{inspectRequest.campus} · {inspectRequest.shopName}</span>
                   </div>
                 </div>
 
-                {/* API Check Status Pill */}
-                <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl flex items-center justify-between">
+                {/* Submission Verification Summary */}
+                <div className="bg-stone-100 border border-stone-200 p-3 rounded-xl flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                     <div>
-                      <span className="font-bold text-emerald-950 block">Nigerian Identity Verification API Engine</span>
-                      <span className="text-[11px] text-emerald-800">
-                        NIMC Record Name Match: 92% · DOB Match: Verified · Biometric Liveness: 94% Passed
+                      <span className="font-bold text-stone-900 block">Submitted Verification Record</span>
+                      <span className="text-[11px] text-stone-600">
+                        Tier: {inspectRequest.verificationTier || 'identity_verified'} · Status: {String(inspectRequest.status || 'pending').replace('_', ' ')}
+                        {inspectRequest.livenessScore ? ` · Liveness: ${inspectRequest.livenessScore}%` : ''}
                       </span>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded-md bg-emerald-600 text-white font-black text-[10px] uppercase tracking-wider">
-                    Ready to Approve
+                  <span className="px-2.5 py-1 rounded-md bg-stone-900 text-white font-black text-[10px] uppercase tracking-wider">
+                    Manual Review
                   </span>
                 </div>
 
@@ -5158,6 +5674,98 @@ export const AdminPanel: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Admin Order Status & Tracking Update Modal */}
+      {editingOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs animate-backdrop">
+          <form
+            onSubmit={handleSaveOrderStatusUpdate}
+            className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 space-y-4 border border-stone-200 shadow-2xl animate-modal-enter"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-stone-200">
+              <div>
+                <h3 className="text-sm font-black text-stone-900">
+                  Update Order &amp; Tracking
+                </h3>
+                <p className="text-[11px] font-mono text-stone-500">
+                  #{editingOrder.id} · Current: {editingOrder.status.toUpperCase()}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingOrder(null)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-stone-800 block mb-1">Order Status</label>
+                <select
+                  value={editOrderStatus}
+                  onChange={e => setEditOrderStatus(e.target.value as OrderStatus)}
+                  className="w-full h-10 px-3 rounded-xl border border-stone-300 bg-white text-xs font-bold text-stone-900 focus:outline-hidden focus:border-[#FF6B00]"
+                >
+                  <option value={editingOrder.status}>
+                    Keep current status ({editingOrder.status}) &amp; add tracking note
+                  </option>
+                  <option value="packed">Packed (Preparing shipment)</option>
+                  <option value="shipped">Shipped (Dispatched / In transit)</option>
+                  <option value="delivered">Delivered (Arrived)</option>
+                  <option value="completed">Completed (Release seller balance)</option>
+                  <option value="disputed">Disputed</option>
+                  <option value="cancelled">Cancelled (Refund &amp; restore stock)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="font-bold text-stone-800 block mb-1">Tracking Note (Saved to History)</label>
+                <textarea
+                  rows={3}
+                  value={editOrderNotes}
+                  onChange={e => setEditOrderNotes(e.target.value)}
+                  placeholder="Enter courier update, handoff location, or moderation note..."
+                  className="w-full p-3 rounded-xl border border-stone-300 bg-stone-50 focus:bg-white text-xs text-stone-900 focus:outline-hidden focus:border-[#FF6B00]"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-200">
+              <button
+                type="button"
+                onClick={() => setEditingOrder(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-stone-600 hover:bg-stone-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingOrderUpdate}
+                className="px-4 py-2 rounded-xl bg-[#111111] hover:bg-black text-[#9FE870] text-xs font-black disabled:opacity-50 cursor-pointer"
+              >
+                {savingOrderUpdate ? 'Saving...' : 'Save Tracking Update'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin Live Order Tracking Modal */}
+      <OrderTrackingModal
+        order={trackingModalOrder}
+        viewerRole="admin"
+        isLoading={loadingTrackingOrder}
+        error={trackingOrderError}
+        onRetry={() => {
+          if (trackingModalOrder) void handleOpenOrderTracking(trackingModalOrder);
+        }}
+        onClose={() => {
+          setTrackingModalOrder(null);
+          setTrackingOrderError(null);
+        }}
+      />
 
       {/* Moderator Escrow Safe Pass & Digital Receipt Modal */}
       <EscrowReceiptModal

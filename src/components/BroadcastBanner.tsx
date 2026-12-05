@@ -6,11 +6,18 @@ export const BroadcastBanner: React.FC = () => {
   const { broadcastAnnouncement } = useApp();
   const [dismissedId, setDismissedId] = useState<string | null>(null);
 
-  if (!broadcastAnnouncement?.isActive || dismissedId === broadcastAnnouncement.id) {
+  const title = (broadcastAnnouncement?.title || '').trim();
+  const message = (broadcastAnnouncement?.message || '').trim();
+  const author = (broadcastAnnouncement?.author || '').trim();
+  const tone = broadcastAnnouncement?.tone || 'info';
+
+  if (
+    !broadcastAnnouncement?.isActive ||
+    (!title && !message) ||
+    (broadcastAnnouncement.id && dismissedId === broadcastAnnouncement.id)
+  ) {
     return null;
   }
-
-  const { title, message, tone, author } = broadcastAnnouncement;
 
   const toneConfig = {
     emergency: {
@@ -49,7 +56,7 @@ export const BroadcastBanner: React.FC = () => {
       label: 'MARKETPLACE UPDATE',
       pulse: false,
     },
-  }[tone || 'info'];
+  }[tone];
 
   const IconComponent = toneConfig.icon;
 
@@ -76,21 +83,23 @@ export const BroadcastBanner: React.FC = () => {
           </div>
 
           <div className="truncate flex items-center gap-2">
-            <span className="font-bold underline decoration-white/40">{title}</span>
-            <span className="hidden sm:inline text-white/70">·</span>
-            <span className="text-white/90 truncate">{message}</span>
+            {title && <span className="font-bold underline decoration-white/40">{title}</span>}
+            {title && message && <span className="hidden sm:inline opacity-70">·</span>}
+            {message && <span className="opacity-90 truncate">{message}</span>}
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[10px] text-white/60 hidden md:inline">
-            By {author}
-          </span>
+          {author && (
+            <span className="text-[10px] opacity-70 hidden md:inline">
+              By {author}
+            </span>
+          )}
           <button
             type="button"
-            onClick={() => setDismissedId(broadcastAnnouncement.id)}
+            onClick={() => setDismissedId(broadcastAnnouncement.id || '__dismissed')}
             aria-label="Dismiss banner"
-            className="p-1 rounded-md hover:bg-black/20 text-white/80 hover:text-white transition-colors"
+            className="p-1 rounded-md hover:bg-black/20 opacity-80 hover:opacity-100 transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>

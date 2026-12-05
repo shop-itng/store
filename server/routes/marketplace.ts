@@ -1774,6 +1774,134 @@ router.put('/wishlist', requireAuth, async (req: AuthenticatedRequest, res: Resp
 // 4. ORDERS & ESCROW STATE MACHINE (PostgreSQL Authoritative)
 // ============================================================================
 
+async function mapOrdersWithTracking(
+  rows: any[],
+  viewer: { userId: string; role: string }
+): Promise<any[]> {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  const orderIds: string[] = [];
+  const participantIds: string[] = [];
+  for (const r of rows) {
+    if (r.id) orderIds.push(String(r.id));
+    if (r.buyer_id) participantIds.push(String(r.buyer_id));
+    const parsedItems = Array.isArray(r.items) ? r.items : parseJsonCol<any[]>(r.items, []);
+    for (const it of parsedItems) {
+      if (it?.sellerId) participantIds.push(String(it.sellerId));
+    }
+  }
+
+  const { placeholders: ordPh, params: ordParams } = buildInClause(orderIds);
+  const [historyRes, disputesRes] = await Promise.all([
+    dbQuery(
+      `SELECT id, order_id, previous_status, new_status, changed_by, notes, created_at
+       FROM shopit_order_status_history
+       WHERE order_id IN (${ordPh})
+       ORDER BY created_at ASC`,
+      ordParams
+    ).catch(() => ({ rows: [] })),
+    dbQuery(
+      `SELECT order_id, reason, resolution_notes
+       FROM shopit_disputes
+       WHERE order_id IN (${ordPh})
+       ORDER BY created_at DESC`,
+      ordParams
+    ).catch(() => ({ rows: [] })),
+  ]);
+
+  for (const h of historyRes.rows) {
+    if (h.changed_by && h.changed_by !== 'system' && h.changed_by !== 'paystack') {
+      participantIds.push(String(h.changed_by));
+    }
+  }
+
+  const userMap = await batchLoadUserMeta(participantIds);
+
+  const historyMap = new Map<string, any[]>();
+  for (const h of historyRes.rows) {
+    const oid = String(h.order_id);
+    const list = historyMap.get(oid) || [];
+    const actorId = h.changed_by ? String(h.changed_by) : null;
+    const actorMeta = actorId ? userMap.get(actorId) : undefined;
+    const actorLabel =
+      actorMeta?.displayName ||
+      (actorId === 'system'
+        ? 'System'
+        : actorId === 'paystack' || actorId === 'paystack_webhook'
+        ? 'Paystack'
+        : actorId || undefined);
+    list.push({
+      id: h.id,
+      orderId: oid,
+      previousStatus: h.previous_status || null,
+      newStatus: h.new_status,
+      changedBy: actorId,
+      changedByName: actorLabel,
+      notes: h.notes || '',
+      createdAt: h.created_at,
+    });
+    historyMap.set(oid, list);
+  }
+
+  const disputeReasonMap = new Map<string, string>();
+  for (const d of disputesRes.rows) {
+    const oid = String(d.order_id);
+    if (!disputeReasonMap.has(oid) && d.reason) {
+      disputeReasonMap.set(oid, String(d.reason));
+    }
+  }
+
+  return rows.map((row: any) => {
+    const isBuyerOrAdmin = row.buyer_id === viewer.userId || viewer.role === 'admin';
+    const buyerMeta = row.buyer_id ? userMap.get(row.buyer_id) : undefined;
+    const itemsList = Array.isArray(row.items) ? row.items : parseJsonCol<any[]>(row.items, []);
+    const primarySellerId = itemsList[0]?.sellerId;
+    const sellerMeta = primarySellerId ? userMap.get(primarySellerId) : undefined;
+    const resolvedBuyerDisplay = buyerMeta?.displayName || extractFirstName(row.buyer_name || 'Shopper');
+
+    return {
+      id: row.id,
+      buyerId: row.buyer_id,
+      buyerDisplayName: resolvedBuyerDisplay,
+      buyerAvatarUrl: buyerMeta?.avatarUrl,
+      buyerProfileSlug: buyerMeta?.profileSlug,
+      buyerName: viewer.role === 'admin' ? row.buyer_name : undefined,
+      buyerEmail: viewer.role === 'admin' ? row.buyer_email : undefined,
+      sellerDisplayName: sellerMeta?.displayName || itemsList[0]?.sellerShopName || 'Artisan',
+      sellerAvatarUrl: sellerMeta?.avatarUrl,
+      sellerProfileSlug: sellerMeta?.profileSlug,
+      campus: row.campus || '',
+      deliveryArea: row.delivery_area || row.pickup_point || '',
+      pickupPoint: row.pickup_point || '',
+      notes: row.notes || undefined,
+      items: itemsList,
+      itemsSubtotal: koboToNaira(row.subtotal_kobo || 0),
+      serviceFeeTotal: koboToNaira(row.service_fee_kobo || 0),
+      deliveryTotal: koboToNaira(row.delivery_fee_kobo || 0),
+      discountTotal: koboToNaira(row.discount_total_kobo || 0),
+      grandTotal: koboToNaira(row.grand_total_kobo || 0),
+      status: row.status,
+      paymentMethod: row.payment_method || 'online',
+      paymentReference: row.payment_reference,
+      // Security: Never expose handshakeOtp to seller
+      handshakeOtp: isBuyerOrAdmin ? row.handshake_otp : undefined,
+      handshakeVerified: Boolean(row.handshake_verified),
+      packedPhotoUrl: row.packed_photo_url || undefined,
+      adminHold: Boolean(row.admin_hold),
+      disputeReason: disputeReasonMap.get(String(row.id)) || undefined,
+      statusHistory: historyMap.get(String(row.id)) || [],
+      autoReleaseAt: row.auto_release_at,
+      createdAt: row.created_at,
+      packedAt: row.packed_at,
+      shippedAt: row.shipped_at,
+      deliveredAt: row.delivered_at,
+      completedAt: row.completed_at,
+      hasReview: Boolean(row.has_review),
+      reviewedProductIds: parseJsonCol<string[]>(row.reviewed_product_ids, []),
+    };
+  });
+}
+
 // GET /api/orders - List user orders (handshakeOtp hidden from sellers; PII hidden from non-admins)
 router.get('/orders', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -1782,90 +1910,70 @@ router.get('/orders', requireAuth, async (req: AuthenticatedRequest, res: Respon
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50));
     const offset = (page - 1) * limit;
+    const statusFilter = String(req.query.status || '').trim().toLowerCase();
 
     let total = 0;
     let rowsRes: any = { rows: [] };
-    let params: any[] = [];
-    let countParams: any[] = [];
 
     if (user.role === 'admin') {
-      const countRes = await dbQuery('SELECT COUNT(*) as count FROM shopit_orders');
-      total = parseInt(countRes.rows[0].count, 10);
-      const qRes = await dbQuery('SELECT * FROM shopit_orders ORDER BY created_at DESC LIMIT $1 OFFSET $2', [limit, offset]);
-      rowsRes = qRes;
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const allRes = await dbQuery('SELECT * FROM shopit_orders ORDER BY created_at DESC');
+      const filtered = allRes.rows.filter((o: any) => {
+        if (statusFilter && statusFilter !== 'all' && String(o.status || '').toLowerCase() !== statusFilter) {
+          return false;
+        }
+        if (q) {
+          const itemsList = Array.isArray(o.items) ? o.items : parseJsonCol<any[]>(o.items, []);
+          const haystack = [
+            o.id,
+            o.buyer_name,
+            o.buyer_email,
+            o.payment_reference,
+            o.delivery_area,
+            o.pickup_point,
+            o.campus,
+            ...itemsList.map((it: any) => `${it.title || ''} ${it.sellerShopName || ''}`),
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        return true;
+      });
+      total = filtered.length;
+      rowsRes = { rows: filtered.slice(offset, offset + limit) };
     } else if (user.role === 'seller') {
       const sellerLookupId = user.sellerId || user.userId;
       const allRes = await dbQuery('SELECT * FROM shopit_orders ORDER BY created_at DESC');
       const filtered = allRes.rows.filter((o: any) => {
+        if (statusFilter && statusFilter !== 'all' && String(o.status || '').toLowerCase() !== statusFilter) {
+          return false;
+        }
         if (o.buyer_id === user.userId) return true;
-        const itemsList = Array.isArray(o.items) ? o.items : (typeof o.items === 'string' ? JSON.parse(o.items) : []);
+        const itemsList = Array.isArray(o.items) ? o.items : parseJsonCol<any[]>(o.items, []);
         return itemsList.some((it: any) => it.sellerId === user.userId || it.sellerId === sellerLookupId);
       });
       total = filtered.length;
       rowsRes = { rows: filtered.slice(offset, offset + limit) };
     } else {
-      const countRes = await dbQuery('SELECT COUNT(*) as count FROM shopit_orders WHERE buyer_id = $1', [user.userId]);
+      const countRes = await dbQuery(
+        statusFilter && statusFilter !== 'all'
+          ? 'SELECT COUNT(*) as count FROM shopit_orders WHERE buyer_id = $1 AND status = $2'
+          : 'SELECT COUNT(*) as count FROM shopit_orders WHERE buyer_id = $1',
+        statusFilter && statusFilter !== 'all' ? [user.userId, statusFilter] : [user.userId]
+      );
       total = parseInt(countRes.rows[0].count, 10);
-      const qRes = await dbQuery('SELECT * FROM shopit_orders WHERE buyer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3', [user.userId, limit, offset]);
+      const qRes = await dbQuery(
+        statusFilter && statusFilter !== 'all'
+          ? 'SELECT * FROM shopit_orders WHERE buyer_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT $3 OFFSET $4'
+          : 'SELECT * FROM shopit_orders WHERE buyer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3',
+        statusFilter && statusFilter !== 'all' ? [user.userId, statusFilter, limit, offset] : [user.userId, limit, offset]
+      );
       rowsRes = qRes;
     }
 
-    const participantIds: string[] = [];
-    for (const r of rowsRes.rows) {
-      if (r.buyer_id) participantIds.push(r.buyer_id);
-      if (Array.isArray(r.items)) {
-        for (const it of r.items) {
-          if (it?.sellerId) participantIds.push(it.sellerId);
-        }
-      }
-    }
-    const userMap = await batchLoadUserMeta(participantIds);
-
-    const orders = rowsRes.rows.map((row: any) => {
-      const isBuyerOrAdmin = row.buyer_id === user.userId || user.role === 'admin';
-      const buyerMeta = row.buyer_id ? userMap.get(row.buyer_id) : undefined;
-      const itemsList = Array.isArray(row.items) ? row.items : [];
-      const primarySellerId = itemsList[0]?.sellerId;
-      const sellerMeta = primarySellerId ? userMap.get(primarySellerId) : undefined;
-      const resolvedBuyerDisplay = buyerMeta?.displayName || extractFirstName(row.buyer_name || 'Shopper');
-
-      return {
-        id: row.id,
-        buyerId: row.buyer_id,
-        buyerDisplayName: resolvedBuyerDisplay,
-        buyerAvatarUrl: buyerMeta?.avatarUrl,
-        buyerProfileSlug: buyerMeta?.profileSlug,
-        buyerName: user.role === 'admin' ? row.buyer_name : undefined,
-        buyerEmail: user.role === 'admin' ? row.buyer_email : undefined,
-        sellerDisplayName: sellerMeta?.displayName || itemsList[0]?.sellerShopName || 'Artisan',
-        sellerAvatarUrl: sellerMeta?.avatarUrl,
-        sellerProfileSlug: sellerMeta?.profileSlug,
-        deliveryArea: row.delivery_area || 'Yaba',
-        pickupPoint: row.pickup_point,
-        items: itemsList,
-        itemsSubtotal: koboToNaira(row.subtotal_kobo || 0),
-        serviceFeeTotal: koboToNaira(row.service_fee_kobo || 0),
-        deliveryTotal: koboToNaira(row.delivery_fee_kobo || 0),
-        discountTotal: koboToNaira(row.discount_total_kobo || 0),
-        grandTotal: koboToNaira(row.grand_total_kobo || 0),
-        status: row.status,
-        paymentMethod: row.payment_method || 'online',
-        paymentReference: row.payment_reference,
-        // C8 Security: Never expose handshakeOtp to seller
-        handshakeOtp: isBuyerOrAdmin ? row.handshake_otp : undefined,
-        handshakeVerified: Boolean(row.handshake_verified),
-        packedPhotoUrl: row.packed_photo_url || undefined,
-        adminHold: Boolean(row.admin_hold),
-        autoReleaseAt: row.auto_release_at,
-        createdAt: row.created_at,
-        packedAt: row.packed_at,
-        shippedAt: row.shipped_at,
-        deliveredAt: row.delivered_at,
-        completedAt: row.completed_at,
-        hasReview: Boolean(row.has_review),
-        reviewedProductIds: parseJsonCol<string[]>(row.reviewed_product_ids, []),
-      };
-    });
+    const orders = await mapOrdersWithTracking(rowsRes.rows, user);
 
     return res.json({
       status: true,
@@ -1877,6 +1985,112 @@ router.get('/orders', requireAuth, async (req: AuthenticatedRequest, res: Respon
   } catch (err: any) {
     console.error('[Orders List Error]:', err?.message || err);
     return res.status(500).json({ status: false, message: 'Failed to retrieve orders.' });
+  }
+});
+
+// GET /api/admin/orders - Full Admin Orders & Tracking list with live Postgres status breakdown
+router.get('/admin/orders', requireModerator, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    await runLazyPendingOrderExpiry();
+    const user = req.user!;
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50));
+    const offset = (page - 1) * limit;
+    const statusFilter = String(req.query.status || 'all').trim().toLowerCase();
+    const q = String(req.query.q || '').trim().toLowerCase();
+
+    const allRes = await dbQuery('SELECT * FROM shopit_orders ORDER BY created_at DESC');
+    const summary = {
+      total: allRes.rows.length,
+      pendingPayment: 0,
+      paid: 0,
+      packed: 0,
+      shipped: 0,
+      delivered: 0,
+      completed: 0,
+      disputed: 0,
+      cancelled: 0,
+      refunded: 0,
+    };
+
+    for (const row of allRes.rows) {
+      const s = String(row.status || '').toLowerCase();
+      if (s === 'pending_payment') summary.pendingPayment++;
+      else if (s === 'paid') summary.paid++;
+      else if (s === 'packed') summary.packed++;
+      else if (s === 'shipped') summary.shipped++;
+      else if (s === 'delivered') summary.delivered++;
+      else if (s === 'completed') summary.completed++;
+      else if (s === 'disputed') summary.disputed++;
+      else if (s === 'cancelled') summary.cancelled++;
+      else if (s === 'refunded') summary.refunded++;
+    }
+
+    const filtered = allRes.rows.filter((o: any) => {
+      if (statusFilter && statusFilter !== 'all' && String(o.status || '').toLowerCase() !== statusFilter) {
+        return false;
+      }
+      if (q) {
+        const itemsList = Array.isArray(o.items) ? o.items : parseJsonCol<any[]>(o.items, []);
+        const haystack = [
+          o.id,
+          o.buyer_name,
+          o.buyer_email,
+          o.payment_reference,
+          o.delivery_area,
+          o.pickup_point,
+          o.campus,
+          ...itemsList.map((it: any) => `${it.title || ''} ${it.sellerShopName || ''}`),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const total = filtered.length;
+    const pageRows = filtered.slice(offset, offset + limit);
+    const orders = await mapOrdersWithTracking(pageRows, user);
+
+    return res.json({
+      status: true,
+      orders,
+      summary,
+      total,
+      page,
+      totalPages: Math.ceil(total / limit) || 1,
+    });
+  } catch (err: any) {
+    console.error('[Admin Orders Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to load orders from database.' });
+  }
+});
+
+// GET /api/orders/:id - Retrieve single order with tracking history (owner, seller, or admin only)
+router.get('/orders/:id', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    await runLazyPendingOrderExpiry();
+    const user = req.user!;
+    const { id } = req.params;
+    const rowRes = await dbQuery('SELECT * FROM shopit_orders WHERE id = $1 LIMIT 1', [id]);
+    if (rowRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: 'Order not found.' });
+    }
+    const row = rowRes.rows[0];
+    const itemsList = Array.isArray(row.items) ? row.items : parseJsonCol<any[]>(row.items, []);
+    const isAdmin = user.role === 'admin';
+    const isBuyer = row.buyer_id === user.userId;
+    const isOrderSeller = itemsList.some((item: any) => isUserSellerOwner(user, item.sellerId));
+    if (!isAdmin && !isBuyer && !isOrderSeller) {
+      return res.status(403).json({ status: false, message: 'You are not authorized to view this order.' });
+    }
+    const [order] = await mapOrdersWithTracking([row], user);
+    return res.json({ status: true, order });
+  } catch (err: any) {
+    console.error('[Order Detail Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to retrieve order tracking details.' });
   }
 });
 
@@ -1903,11 +2117,15 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
     await runLazyPendingOrderExpiry();
     const user = req.user!;
     const { id } = req.params;
-    const { status: newStatus, notes, handshakeOtp, packedPhotoUrl } = req.body;
+    const { status: requestedStatus, notes, handshakeOtp, packedPhotoUrl } = req.body || {};
+    const cleanNotes = notes !== undefined && notes !== null ? sanitizePlainText(String(notes), 400) : '';
 
-    const validTargets = ['packed', 'shipped', 'delivered', 'completed', 'disputed', 'cancelled'];
-    if (!newStatus || !validTargets.includes(newStatus)) {
+    const validTargets = ['pending_payment', 'paid', 'packed', 'shipped', 'delivered', 'completed', 'disputed', 'cancelled'];
+    if (requestedStatus && !validTargets.includes(requestedStatus)) {
       return res.status(400).json({ status: false, message: 'Invalid order target status.' });
+    }
+    if (!requestedStatus && !cleanNotes) {
+      return res.status(400).json({ status: false, message: 'Provide a status or tracking update note.' });
     }
     if (packedPhotoUrl !== undefined && packedPhotoUrl !== null && String(packedPhotoUrl).trim() !== '' && !isValidImageSource(packedPhotoUrl)) {
       return res.status(400).json({ status: false, message: 'Invalid packing verification image format.' });
@@ -1921,7 +2139,8 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
 
       const order = existing.rows[0];
       const prevStatus: string = order.status;
-      const items: any[] = Array.isArray(order.items) ? order.items : [];
+      const newStatus: string = requestedStatus || prevStatus;
+      const items: any[] = Array.isArray(order.items) ? order.items : parseJsonCol<any[]>(order.items, []);
 
       const isAdmin = user.role === 'admin';
       const isBuyer = order.buyer_id === user.userId;
@@ -1939,63 +2158,77 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
         return { code: 403, body: { status: false, message: 'You are not authorized to modify this order.' } };
       }
 
-      // Enforce transitions + role permissions
-      if (newStatus === 'packed') {
-        if (!isOrderSeller && !isAdmin) {
-          return { code: 403, body: { status: false, message: 'Only the seller can mark an order as packed.' } };
-        }
-        if (prevStatus !== 'paid') {
-          return { code: 400, body: { status: false, message: `Cannot mark as packed from status '${prevStatus}'.` } };
-        }
-      } else if (newStatus === 'shipped') {
-        if (!isOrderSeller && !isAdmin) {
-          return { code: 403, body: { status: false, message: 'Only the seller can mark an order as shipped.' } };
-        }
-        if (prevStatus !== 'paid' && prevStatus !== 'packed') {
-          return { code: 400, body: { status: false, message: `Cannot mark as shipped from status '${prevStatus}'.` } };
-        }
-      } else if (newStatus === 'delivered' || newStatus === 'completed') {
-        const allowedFrom =
-          newStatus === 'delivered' ? ['shipped', ...(isAdmin ? ['packed'] : [])] : ['shipped', 'delivered'];
-        if (!allowedFrom.includes(prevStatus)) {
-          return { code: 400, body: { status: false, message: `Cannot transition order from '${prevStatus}' to '${newStatus}'.` } };
-        }
+      const isAdminTrackingNoteOnly = isAdmin && newStatus === prevStatus && cleanNotes.length > 0;
 
-        // Only buyer, admin, OR seller WITH matching handshakeOtp may confirm delivery / completion
-        let otpMatched = false;
-        if (handshakeOtp && order.handshake_otp) {
-          const suppliedBuf = Buffer.from(String(handshakeOtp).trim());
-          const expectedBuf = Buffer.from(String(order.handshake_otp).trim());
-          otpMatched = suppliedBuf.length === expectedBuf.length && crypto.timingSafeEqual(suppliedBuf, expectedBuf);
+      if (!isAdminTrackingNoteOnly) {
+        if (newStatus === 'pending_payment' || newStatus === 'paid') {
+          return { code: 400, body: { status: false, message: `Cannot transition order status directly to '${newStatus}'.` } };
         }
+        // Enforce transitions + role permissions
+        if (newStatus === 'packed') {
+          if (!isOrderSeller && !isAdmin) {
+            return { code: 403, body: { status: false, message: 'Only the seller can mark an order as packed.' } };
+          }
+          if (prevStatus !== 'paid') {
+            return { code: 400, body: { status: false, message: `Cannot mark as packed from status '${prevStatus}'.` } };
+          }
+        } else if (newStatus === 'shipped') {
+          if (!isOrderSeller && !isAdmin) {
+            return { code: 403, body: { status: false, message: 'Only the seller can mark an order as shipped.' } };
+          }
+          if (prevStatus !== 'paid' && prevStatus !== 'packed') {
+            return { code: 400, body: { status: false, message: `Cannot mark as shipped from status '${prevStatus}'.` } };
+          }
+        } else if (newStatus === 'delivered' || newStatus === 'completed') {
+          const allowedFrom = isAdmin
+            ? ['paid', 'packed', 'shipped', ...(newStatus === 'completed' ? ['delivered'] : [])]
+            : newStatus === 'delivered'
+            ? ['shipped']
+            : ['shipped', 'delivered'];
+          if (!allowedFrom.includes(prevStatus)) {
+            return { code: 400, body: { status: false, message: `Cannot transition order from '${prevStatus}' to '${newStatus}'.` } };
+          }
 
-        if (!isBuyer && !isAdmin && !(isOrderSeller && otpMatched)) {
-          return {
-            code: 403,
-            body: {
-              status: false,
-              message: 'Only the buyer or a seller presenting the buyer’s valid 4-digit Handshake OTP may confirm delivery.',
-            },
-          };
-        }
-      } else if (newStatus === 'disputed') {
-        if (!['paid', 'packed', 'shipped', 'delivered'].includes(prevStatus)) {
-          return { code: 400, body: { status: false, message: `Cannot dispute an order in '${prevStatus}' status.` } };
-        }
-      } else if (newStatus === 'cancelled') {
-        if (!isAdmin && !isBuyer) {
-          return { code: 403, body: { status: false, message: 'Only the buyer (before packing) or an administrator can cancel an order.' } };
-        }
-        if (!isAdmin && prevStatus !== 'paid') {
-          return { code: 403, body: { status: false, message: `Orders cannot be cancelled by the buyer once status is '${prevStatus}'. Please open a dispute if you have an issue.` } };
-        }
-        if (!['pending_payment', 'paid'].includes(prevStatus)) {
-          return { code: 400, body: { status: false, message: `Cannot cancel order from status '${prevStatus}'.` } };
+          // Only buyer, admin, OR seller WITH matching handshakeOtp may confirm delivery / completion
+          let otpMatched = false;
+          if (handshakeOtp && order.handshake_otp) {
+            const suppliedBuf = Buffer.from(String(handshakeOtp).trim());
+            const expectedBuf = Buffer.from(String(order.handshake_otp).trim());
+            otpMatched = suppliedBuf.length === expectedBuf.length && crypto.timingSafeEqual(suppliedBuf, expectedBuf);
+          }
+
+          if (!isBuyer && !isAdmin && !(isOrderSeller && otpMatched)) {
+            return {
+              code: 403,
+              body: {
+                status: false,
+                message: 'Only the buyer or a seller presenting the buyer’s valid 4-digit Handshake OTP may confirm delivery.',
+              },
+            };
+          }
+        } else if (newStatus === 'disputed') {
+          if (!['paid', 'packed', 'shipped', 'delivered'].includes(prevStatus)) {
+            return { code: 400, body: { status: false, message: `Cannot dispute an order in '${prevStatus}' status.` } };
+          }
+        } else if (newStatus === 'cancelled') {
+          if (!isAdmin && !isBuyer) {
+            return { code: 403, body: { status: false, message: 'Only the buyer (before packing) or an administrator can cancel an order.' } };
+          }
+          if (!isAdmin && prevStatus !== 'paid') {
+            return { code: 403, body: { status: false, message: `Orders cannot be cancelled by the buyer once status is '${prevStatus}'. Please open a dispute if you have an issue.` } };
+          }
+          const cancelAllowedFrom = isAdmin
+            ? ['pending_payment', 'paid', 'packed', 'shipped', 'delivered', 'disputed']
+            : ['pending_payment', 'paid'];
+          if (!cancelAllowedFrom.includes(prevStatus)) {
+            return { code: 400, body: { status: false, message: `Cannot cancel order from status '${prevStatus}'.` } };
+          }
         }
       }
 
       // If releasing escrow or buyer cancelling, block when an open dispute exists unless admin override
       const isReleasingEscrow =
+        !isAdminTrackingNoteOnly &&
         (newStatus === 'delivered' || newStatus === 'completed') &&
         prevStatus !== 'delivered' &&
         prevStatus !== 'completed';
@@ -2028,10 +2261,10 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
          SET status = $1,
              handshake_verified = $2,
              packed_photo_url = COALESCE($3, packed_photo_url),
-             packed_at = CASE WHEN $1 = 'packed' THEN NOW() ELSE packed_at END,
-             shipped_at = CASE WHEN $1 = 'shipped' THEN NOW() ELSE shipped_at END,
-             delivered_at = CASE WHEN $1 = 'delivered' THEN NOW() ELSE delivered_at END,
-             completed_at = CASE WHEN $1 = 'completed' THEN NOW() ELSE completed_at END,
+             packed_at = CASE WHEN $1 = 'packed' AND packed_at IS NULL THEN NOW() ELSE packed_at END,
+             shipped_at = CASE WHEN $1 = 'shipped' AND shipped_at IS NULL THEN NOW() ELSE shipped_at END,
+             delivered_at = CASE WHEN ($1 = 'delivered' OR $1 = 'completed') AND delivered_at IS NULL THEN NOW() ELSE delivered_at END,
+             completed_at = CASE WHEN $1 = 'completed' AND completed_at IS NULL THEN NOW() ELSE completed_at END,
              updated_at = NOW()
          WHERE id = $4`,
         [newStatus, handshakeVerified, cleanPackedPhoto, id]
@@ -2047,7 +2280,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
           prevStatus,
           newStatus,
           user.userId,
-          notes || `Status updated from ${prevStatus} to ${newStatus}`,
+          cleanNotes || (isAdminTrackingNoteOnly ? 'Tracking update recorded' : `Status updated from ${prevStatus} to ${newStatus}`),
         ]
       );
 
@@ -2169,11 +2402,17 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
         }
       }
 
+      const effectiveStatus = newStatus;
       return {
         code: 200,
-        body: { status: true, message: `Order status updated to ${newStatus}.` },
-        audit: { prevStatus, newStatus, isReleasingEscrow },
-        cancelledPaidOrder: newStatus === 'cancelled' && prevStatus === 'paid' ? order : null,
+        body: {
+          status: true,
+          message: isAdminTrackingNoteOnly
+            ? 'Tracking update added.'
+            : `Order status updated to ${effectiveStatus}.`,
+        },
+        audit: { prevStatus, newStatus: effectiveStatus, isReleasingEscrow, trackingNoteOnly: isAdminTrackingNoteOnly },
+        cancelledPaidOrder: effectiveStatus === 'cancelled' && prevStatus === 'paid' ? order : null,
       };
     });
 
@@ -2229,6 +2468,14 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
         ip: req.ip,
         userAgent: req.get('user-agent'),
       });
+    }
+
+    if (result.code === 200) {
+      const updatedRes = await dbQuery('SELECT * FROM shopit_orders WHERE id = $1 LIMIT 1', [id]).catch(() => ({ rows: [] }));
+      if (updatedRes.rows.length > 0) {
+        const [mappedOrder] = await mapOrdersWithTracking(updatedRes.rows, user);
+        return res.status(200).json({ ...result.body, order: mappedOrder });
+      }
     }
 
     return res.status(result.code).json(result.body);
@@ -4170,6 +4417,31 @@ router.patch('/disputes/:id/resolve', requireModerator, async (req: Authenticate
   } catch (err: any) {
     console.error('[Dispute Resolve Error]:', err?.message || err);
     return res.status(500).json({ status: false, message: 'Failed to resolve dispute.' });
+  }
+});
+
+// GET /api/admin/wallets - List seller wallets directly from PostgreSQL for Admin Finance view
+router.get('/admin/wallets', requireModerator, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const wRes = await dbQuery('SELECT * FROM shopit_wallets ORDER BY updated_at DESC');
+    const walletsMap: Record<string, any> = {};
+    for (const row of wRes.rows) {
+      walletsMap[row.seller_id] = {
+        sellerId: row.seller_id,
+        pendingBalance: koboToNaira(parseInt(String(row.pending_balance_kobo || '0'), 10)),
+        availableBalance: koboToNaira(parseInt(String(row.available_balance_kobo || '0'), 10)),
+        totalWithdrawn: koboToNaira(parseInt(String(row.total_withdrawn_kobo || '0'), 10)),
+        isFrozen: Boolean(row.is_frozen),
+        freezeReason: row.freeze_reason || undefined,
+        payoutAccounts: parseJsonCol<any[]>(row.payout_accounts, []),
+        activePayoutAccountId: row.active_payout_account_id || undefined,
+        ledger: [],
+        transactions: [],
+      };
+    }
+    return res.json({ status: true, wallets: walletsMap });
+  } catch (err: any) {
+    return res.status(500).json({ status: false, message: 'Failed to retrieve seller wallets.' });
   }
 });
 

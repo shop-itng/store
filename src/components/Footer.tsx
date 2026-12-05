@@ -128,15 +128,6 @@ export const Footer: React.FC = () => {
                   Seller Guide
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => navigate('campus_logistics')}
-                  className="hover:text-[#FF6B00] transition-colors font-medium text-left"
-                >
-                  Campus Pickup Spots
-                </button>
-              </li>
             </ul>
           </div>
 

@@ -26,8 +26,9 @@ interface OrderProgressTrackerProps {
     | 'pickupPoint'
     | 'disputeReason'
     | 'packedPhotoUrl'
+    | 'statusHistory'
   > | null;
-  viewerRole?: 'buyer' | 'seller';
+  viewerRole?: 'buyer' | 'seller' | 'admin';
   paymentsEnabled?: boolean;
   compact?: boolean;
   isLoading?: boolean;
@@ -59,7 +60,7 @@ function formatShortTime(iso?: string): string | undefined {
 function resolveProgressState(
   status: OrderStatus,
   order: NonNullable<OrderProgressTrackerProps['order']>,
-  viewerRole: 'buyer' | 'seller',
+  viewerRole: 'buyer' | 'seller' | 'admin',
   paymentsEnabled: boolean
 ) {
   const deliveryTarget = order.deliveryArea || order.pickupPoint || 'Buyer arranged';
@@ -361,6 +362,35 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
             );
           })}
         </ol>
+      )}
+
+      {!compact && Array.isArray(order.statusHistory) && order.statusHistory.length > 0 && (
+        <div className="pt-3 border-t border-neutral-100 dark:border-[#27272A] space-y-2">
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#52525B] dark:text-[#A1A1AA] block">
+            Tracking Activity Log
+          </span>
+          <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+            {[...order.statusHistory].reverse().map(entry => (
+              <div
+                key={entry.id}
+                className="p-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-neutral-200/70 dark:border-[#27272A] text-[11px] space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#111111] dark:text-white uppercase text-[10px]">
+                    {entry.newStatus.replace('_', ' ')}
+                    {entry.changedByName ? ` · ${entry.changedByName}` : ''}
+                  </span>
+                  <span className="text-[10px] text-[#71717A] dark:text-[#A1A1AA] tabular-nums shrink-0">
+                    {formatShortTime(entry.createdAt)}
+                  </span>
+                </div>
+                {entry.notes && (
+                  <p className="text-[#52525B] dark:text-[#D4D4D8] leading-snug">{entry.notes}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </section>
   );
