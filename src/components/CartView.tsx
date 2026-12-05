@@ -18,9 +18,11 @@ export const CartView: React.FC = () => {
     cart,
     updateCartQuantity,
     removeFromCart,
+    clearCart,
     setActiveView,
     openCheckoutModal,
     openProduct,
+    notify,
     paymentsEnabled,
   } = useApp();
   const trustCopy = getTrustCopy(paymentsEnabled);
@@ -28,6 +30,7 @@ export const CartView: React.FC = () => {
   const subtotalItems = cart.reduce((sum, item) => sum + item.product.sellerPrice * item.quantity, 0);
   const totalServiceFees = cart.reduce((sum, item) => sum + item.product.serviceFee * item.quantity, 0);
   const grandTotal = subtotalItems + totalServiceFees;
+  const hasSoldOutItems = cart.some(item => item.product.isSoldOut || item.product.stock <= 0);
 
   return (
     <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 pb-24 md:pb-10 space-y-5 min-w-0">
@@ -41,10 +44,24 @@ export const CartView: React.FC = () => {
           <span>Shop More</span>
         </button>
 
-        <h1 className="text-lg font-extrabold text-[#111111] dark:text-white flex items-center gap-2">
-          <ShoppingBag className="w-5 h-5 text-[#FF6B00]" />
-          <span>My Bag ({cart.reduce((s, i) => s + i.quantity, 0)})</span>
-        </h1>
+        <div className="flex items-center gap-3">
+          {cart.length > 1 && (
+            <button
+              type="button"
+              onClick={() => {
+                clearCart();
+                notify('Your bag has been cleared.', 'info');
+              }}
+              className="text-xs font-bold text-[#71717A] dark:text-[#A1A1AA] hover:text-rose-600 transition-colors"
+            >
+              Clear bag
+            </button>
+          )}
+          <h1 className="text-lg font-extrabold text-[#111111] dark:text-white flex items-center gap-2">
+            <ShoppingBag className="w-5 h-5 text-[#FF6B00]" />
+            <span>My Bag ({cart.reduce((s, i) => s + i.quantity, 0)})</span>
+          </h1>
+        </div>
       </div>
 
       {cart.length > 0 ? (
@@ -96,8 +113,22 @@ export const CartView: React.FC = () => {
                       </button>
                     </div>
 
-                    {(item.selectedSize || item.selectedColor || item.selectedLength || item.customNameText) && (
+                    {(item.selectedSize ||
+                      item.selectedColor ||
+                      item.selectedLength ||
+                      item.customNameText ||
+                      item.product.isSoldOut ||
+                      item.product.stock <= 3) && (
                       <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                        {(item.product.isSoldOut || item.product.stock <= 0) ? (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400">
+                            Sold out — please remove
+                          </span>
+                        ) : item.product.stock <= 3 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
+                            Only {item.product.stock} left
+                          </span>
+                        ) : null}
                         {item.selectedSize && (
                           <span className="px-2 py-0.5 rounded-full bg-[#F4F4F5] dark:bg-[#1E2028] text-[#3F3F46] dark:text-[#D4D4D8]">
                             Size: {item.selectedSize}
@@ -197,10 +228,17 @@ export const CartView: React.FC = () => {
               </div>
             )}
 
+            {hasSoldOutItems && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="font-semibold">Remove sold-out items before proceeding to checkout.</span>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={openCheckoutModal}
-              disabled={!paymentsEnabled}
+              disabled={!paymentsEnabled || hasSoldOutItems}
               className="w-full h-12 btn-brand-primary disabled:opacity-50 disabled:cursor-not-allowed text-sm flex items-center justify-center gap-2"
             >
               <ShieldCheck className="w-4 h-4" />

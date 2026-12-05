@@ -123,15 +123,22 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
           <h3 className="text-xs sm:text-sm font-bold text-[#111111] dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[40px] group-hover:text-[#FF6B00] transition-colors">
             {product.title}
           </h3>
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
-              {product.sellerShopName || product.sellerDisplayName}
-            </p>
-            <VerifiedSellerBadge
-              isVerified={isVerified}
-              tier={verificationTier}
-              size="xs"
-            />
+          <div className="flex items-center justify-between gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+                {product.sellerShopName || product.sellerDisplayName}
+              </p>
+              <VerifiedSellerBadge
+                isVerified={isVerified}
+                tier={verificationTier}
+                size="xs"
+              />
+            </div>
+            {!product.isSoldOut && product.stock > 0 && product.stock <= 3 && (
+              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0 tabular-nums">
+                {product.stock} left
+              </span>
+            )}
           </div>
         </div>
 

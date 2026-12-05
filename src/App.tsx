@@ -46,6 +46,7 @@ import {
   Lamp,
   Palette,
   Sparkles,
+  ArrowUp,
 } from 'lucide-react';
 import { Product, SuggestedSellerItem, ProfileSearchResult } from './types';
 import { getTrustCopy } from '../shared/trustAndLegalCopy';
@@ -72,12 +73,21 @@ const MarketplaceContent: React.FC = () => {
   const [followingError, setFollowingError] = React.useState<string | null>(null);
   const [suggestedSellers, setSuggestedSellers] = React.useState<SuggestedSellerItem[]>([]);
   const [profileResults, setProfileResults] = React.useState<ProfileSearchResult[]>([]);
+  const [showBackToTop, setShowBackToTop] = React.useState(false);
 
   React.useEffect(() => {
     const timer = setTimeout(() => {
       setIsInitialLoading(false);
     }, 350);
     return () => clearTimeout(timer);
+  }, []);
+
+  React.useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 520);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
   const {
     activeView,
@@ -274,7 +284,7 @@ const MarketplaceContent: React.FC = () => {
                 <div className="space-y-2 max-w-md">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#9FE870] text-[#111111] text-[10px] font-bold uppercase tracking-wider">
                     <Sparkles className="w-3 h-3" />
-                    <span>Campus Makers Drop</span>
+                    <span>Nigerian Makers Drop</span>
                   </span>
                   <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight leading-tight text-white">
                     Fresh beads, scents &amp; crochet picks
@@ -513,7 +523,7 @@ const MarketplaceContent: React.FC = () => {
                     </h3>
                     <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
                       {followingShopsCount === 0
-                        ? 'Follow your favorite campus makers from any listing or shop profile to see their newest crafts here.'
+                        ? 'Follow your favorite makers from any listing or shop profile to see their newest crafts here.'
                         : 'Check back soon or browse All Crafts across the marketplace.'}
                     </p>
                       <button
@@ -723,7 +733,7 @@ const MarketplaceContent: React.FC = () => {
                       Suggested Makers &amp; Shops
                     </h3>
                     <span className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                      Real campus makers to follow
+                      Real makers across Nigeria
                     </span>
                   </div>
                   <div className="flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-none">
@@ -1116,6 +1126,19 @@ const MarketplaceContent: React.FC = () => {
 
       {/* Toast Notifications */}
       <ToastContainer />
+
+      {/* Floating Back-to-Top Button */}
+      {showBackToTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          aria-label="Back to top"
+          title="Back to top"
+          className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-30 w-10 h-10 rounded-full bg-[#111111] dark:bg-white text-[#9FE870] dark:text-[#111111] border border-neutral-800/30 dark:border-neutral-200 shadow-lg flex items-center justify-center hover:scale-105 active:scale-95 transition-all animate-fade-in-up"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+      )}
     </div>
   );
 };

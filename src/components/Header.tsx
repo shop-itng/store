@@ -12,6 +12,7 @@ import {
   X,
   Grid2X2,
 } from 'lucide-react';
+import { NotificationsBell } from './NotificationsBell';
 
 export const Header: React.FC = () => {
   const {
@@ -134,7 +135,8 @@ export const Header: React.FC = () => {
             <span>Sell</span>
           </button>
 
-          {/* Messages */}
+          {/* Notifications & Messages */}
+          {currentUser && <NotificationsBell />}
           {currentUser && (
             <button
               type="button"
