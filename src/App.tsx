@@ -59,7 +59,6 @@ function getGreetingLabel(): string {
 
 
 const MarketplaceContent: React.FC = () => {
-  const [isInitialLoading, setIsInitialLoading] = React.useState(true);
   const [feedTab, setFeedTab] = React.useState<'all' | 'following'>('all');
   const [followingProducts, setFollowingProducts] = React.useState<Product[]>([]);
   const [followingTotal, setFollowingTotal] = React.useState(0);
@@ -71,13 +70,6 @@ const MarketplaceContent: React.FC = () => {
   const [suggestedSellers, setSuggestedSellers] = React.useState<SuggestedSellerItem[]>([]);
   const [profileResults, setProfileResults] = React.useState<ProfileSearchResult[]>([]);
   const [showBackToTop, setShowBackToTop] = React.useState(false);
-
-  React.useEffect(() => {
-    const timer = setTimeout(() => {
-      setIsInitialLoading(false);
-    }, 350);
-    return () => clearTimeout(timer);
-  }, []);
 
   React.useEffect(() => {
     const onScroll = () => {
@@ -185,11 +177,6 @@ const MarketplaceContent: React.FC = () => {
   }, [products]);
 
   const firstName = currentUser?.displayName || currentUser?.name?.split(' ')[0] || '';
-
-  // Full-page initial loader with smooth fade-out
-  if (isInitialLoading) {
-    return <Loading fullPage text="Starting Shop It..." />;
-  }
 
   // If maintenanceMode is active and user is not admin, show emergency maintenance splash
   if (emergencyControls?.maintenanceMode && currentUser?.role !== 'admin') {
