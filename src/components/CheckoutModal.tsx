@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { getTrustCopy } from '../../shared/trustAndLegalCopy';
-import { formatNaira } from '../utils/pricing';
+import { formatNaira, calculateServiceFee } from '../utils/pricing';
 import { LocationPicker } from './LocationPicker';
 import { Campus, SavedAddress } from '../types';
 import { withCsrfHeaders } from '../utils/csrf';
@@ -34,6 +34,7 @@ export const CheckoutModal: React.FC = () => {
     paymentsEnabled,
     savedAddresses,
     saveDeliveryAddresses,
+    feeSettings,
   } = useApp();
   const trustCopy = getTrustCopy(paymentsEnabled);
 
@@ -102,8 +103,18 @@ export const CheckoutModal: React.FC = () => {
 
   if (!isCheckoutModalOpen || cart.length === 0) return null;
 
-  const subtotalItems = cart.reduce((sum, item) => sum + item.product.sellerPrice * item.quantity, 0);
-  const totalServiceFees = cart.reduce((sum, item) => sum + item.product.serviceFee * item.quantity, 0);
+  const getItemPricing = (item: (typeof cart)[number]) => {
+    const unitSeller =
+      item.negotiatedUnitPrice !== undefined ? item.negotiatedUnitPrice : item.product.sellerPrice;
+    const unitFee =
+      item.negotiatedUnitPrice !== undefined
+        ? calculateServiceFee(item.negotiatedUnitPrice, feeSettings)
+        : item.product.serviceFee;
+    return { unitSeller, unitFee };
+  };
+
+  const subtotalItems = cart.reduce((sum, item) => sum + getItemPricing(item).unitSeller * item.quantity, 0);
+  const totalServiceFees = cart.reduce((sum, item) => sum + getItemPricing(item).unitFee * item.quantity, 0);
   const discountAmount = appliedCoupon ? appliedCoupon.discountAmount : 0;
   const grandTotal = Math.max(0, subtotalItems + totalServiceFees - discountAmount);
   const totalUnits = cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -223,6 +234,7 @@ export const CheckoutModal: React.FC = () => {
             selectedSize: item.selectedSize,
             selectedLength: item.selectedLength,
             customNameText: item.customNameText,
+            ...(item.acceptedOfferId ? { acceptedOfferId: item.acceptedOfferId } : {}),
           })),
           campus: selectedAddress?.campus || selectedAddress?.area || currentUser.campus || currentUser.locationArea || 'Nigeria',
           deliveryArea: activeDeliveryText,
@@ -489,6 +501,7 @@ export const CheckoutModal: React.FC = () => {
           {/* Itemized list */}
           <div className="space-y-2.5 max-h-48 overflow-y-auto pr-0.5">
             {cart.map(item => {
+              const { unitSeller } = getItemPricing(item);
               const variantParts = [
                 item.selectedColor,
                 item.selectedSize ? `Size ${item.selectedSize}` : '',
@@ -509,16 +522,23 @@ export const CheckoutModal: React.FC = () => {
                     />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-[#111111] dark:text-white truncate">
-                      {item.product.title}
-                    </p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-xs font-bold text-[#111111] dark:text-white truncate">
+                        {item.product.title}
+                      </p>
+                      {item.acceptedOfferId && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-[#9FE870] text-[9px] font-bold">
+                          Agreed Offer
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
                       Qty {item.quantity}
                       {variantParts.length > 0 ? ` · ${variantParts.join(', ')}` : ''}
                     </p>
                   </div>
                   <span className="text-xs font-extrabold text-[#111111] dark:text-white tabular-nums shrink-0">
-                    {formatNaira(item.product.sellerPrice * item.quantity)}
+                    {formatNaira(unitSeller * item.quantity)}
                   </span>
                 </div>
               );

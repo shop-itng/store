@@ -3,7 +3,7 @@ import { Order, OrderStatus } from '../types';
 import {
   Check,
   Clock,
-  Package,
+  ShieldCheck,
   Truck,
   CheckCircle2,
   AlertTriangle,
@@ -17,6 +17,7 @@ interface OrderProgressTrackerProps {
     | 'id'
     | 'status'
     | 'createdAt'
+    | 'confirmedAt'
     | 'packedAt'
     | 'shippedAt'
     | 'deliveredAt'
@@ -38,7 +39,7 @@ interface OrderProgressTrackerProps {
 }
 
 interface StageDefinition {
-  id: 'confirmed' | 'packed' | 'out_for_delivery' | 'delivered';
+  id: 'placed' | 'confirmed' | 'delivered' | 'completed';
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   sublabel: string;
@@ -64,46 +65,57 @@ function resolveProgressState(
   paymentsEnabled: boolean
 ) {
   const deliveryTarget = order.deliveryArea || order.pickupPoint || 'Buyer arranged';
+  const confirmedTimestamp =
+    order.confirmedAt ||
+    (status !== 'paid' && status !== 'pending_payment'
+      ? order.packedAt || order.shippedAt
+      : undefined);
 
   const stages: StageDefinition[] = [
     {
-      id: 'confirmed',
-      label: 'Order confirmed',
+      id: 'placed',
+      label: 'Placed',
       icon: Clock,
-      sublabel: status === 'pending_payment' ? 'Awaiting Paystack payment' : 'Payment confirmed',
+      sublabel: status === 'pending_payment' ? 'Awaiting Paystack payment' : 'Order placed & payment verified',
       timestamp: formatShortTime(order.createdAt),
     },
     {
-      id: 'packed',
-      label: 'Packed',
-      icon: Package,
-      sublabel: order.packedAt
-        ? 'Packed with photo proof'
+      id: 'confirmed',
+      label: 'Confirmed',
+      icon: ShieldCheck,
+      sublabel: confirmedTimestamp
+        ? order.packedAt
+          ? 'Seller confirmed & packed'
+          : 'Seller confirmed order'
         : viewerRole === 'seller'
-        ? 'Pack & upload photo proof'
-        : 'Seller preparing item',
-      timestamp: formatShortTime(order.packedAt),
-    },
-    {
-      id: 'out_for_delivery',
-      label: 'Out for delivery',
-      icon: Truck,
-      sublabel: order.shippedAt ? `Sent toward ${deliveryTarget}` : 'Awaiting dispatch',
-      timestamp: formatShortTime(order.shippedAt),
+        ? 'Confirm order to start fulfillment'
+        : 'Waiting for seller confirmation',
+      timestamp: formatShortTime(confirmedTimestamp),
     },
     {
       id: 'delivered',
       label: 'Delivered',
+      icon: Truck,
+      sublabel: order.deliveredAt
+        ? `Delivered to ${deliveryTarget}`
+        : status === 'shipped'
+        ? `Out for delivery toward ${deliveryTarget}`
+        : 'Awaiting delivery handover',
+      timestamp: formatShortTime(order.deliveredAt || order.shippedAt),
+    },
+    {
+      id: 'completed',
+      label: 'Completed',
       icon: CheckCircle2,
       sublabel:
         status === 'completed'
           ? paymentsEnabled
-            ? 'Delivery confirmed · Payment released'
-            : 'Delivery confirmed'
+            ? 'Receipt confirmed · Escrow released'
+            : 'Order marked completed'
           : status === 'delivered'
-          ? 'Ready for buyer confirmation'
-          : 'Awaiting delivery',
-      timestamp: formatShortTime(order.completedAt || order.deliveredAt),
+          ? 'Buyer confirms receipt to complete'
+          : 'Awaiting completion',
+      timestamp: formatShortTime(order.completedAt),
     },
   ];
 
@@ -114,7 +126,7 @@ function resolveProgressState(
         completedThroughIndex: -1,
         activeIndex: 0,
         headline: 'Awaiting Paystack Payment',
-        detail: 'Complete Paystack checkout within 30 minutes to confirm this order.',
+        detail: 'Complete Paystack checkout within 30 minutes to place this order.',
         isHalted: false as const,
       };
     case 'paid':
@@ -122,32 +134,30 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 0,
         activeIndex: 1,
-        headline: 'Order confirmed · Preparing',
+        headline: 'Placed · Awaiting Seller Confirmation',
         detail:
           viewerRole === 'seller'
-            ? 'Upload a packing photo to move this order to Packed.'
-            : 'Your payment is confirmed and held while the seller prepares your item.',
+            ? 'Payment verified. Confirm this order so the buyer knows you are preparing it.'
+            : 'Your payment is verified and held securely while the seller confirms your order.',
         isHalted: false as const,
       };
+    case 'confirmed':
     case 'packed':
-      return {
-        stages,
-        completedThroughIndex: 1,
-        activeIndex: 2,
-        headline: 'Packed · Ready to dispatch',
-        detail:
-          viewerRole === 'seller'
-            ? 'Packing proof saved. Mark as Out for delivery once dispatched.'
-            : 'The seller packed your item and is preparing dispatch.',
-        isHalted: false as const,
-      };
     case 'shipped':
       return {
         stages,
         completedThroughIndex: 1,
         activeIndex: 2,
-        headline: 'Out for delivery',
-        detail: `Dispatched toward ${deliveryTarget}. Inspect your item before confirming delivery.`,
+        headline:
+          status === 'shipped'
+            ? 'Confirmed · Out for Delivery'
+            : status === 'packed'
+            ? 'Confirmed · Packed'
+            : 'Confirmed by Seller',
+        detail:
+          viewerRole === 'seller'
+            ? 'Order confirmed. Hand over the item and mark Delivered using the buyer Handshake PIN.'
+            : `Seller confirmed your order for ${deliveryTarget}. Inspect on arrival before marking delivered.`,
         isHalted: false as const,
       };
     case 'delivered':
@@ -155,11 +165,11 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 2,
         activeIndex: 3,
-        headline: 'Delivered · Confirm receipt',
+        headline: 'Delivered · Confirm to Complete',
         detail:
           viewerRole === 'seller'
-            ? 'Delivered. Waiting for buyer confirmation or Handshake PIN.'
-            : 'Inspect your item and tap confirm receipt once satisfied.',
+            ? 'Delivered! Waiting for buyer confirmation to release escrow to Available balance.'
+            : 'Item delivered! Tap Confirm Completed once satisfied to release payment to the seller.',
         isHalted: false as const,
       };
     case 'completed':
@@ -167,14 +177,20 @@ function resolveProgressState(
         stages,
         completedThroughIndex: 3,
         activeIndex: 3,
-        headline: paymentsEnabled ? 'Delivered · Payment released' : 'Delivered',
+        headline: paymentsEnabled ? 'Completed · Escrow Released' : 'Order Completed',
         detail: paymentsEnabled
           ? 'Delivery confirmed and payment released to the seller.'
           : 'Order delivered and marked complete.',
         isHalted: false as const,
       };
     case 'disputed': {
-      const reachedStage = order.deliveredAt || order.shippedAt ? 2 : order.packedAt ? 1 : 0;
+      const reachedStage = order.completedAt
+        ? 3
+        : order.deliveredAt
+        ? 2
+        : order.confirmedAt || order.packedAt || order.shippedAt
+        ? 1
+        : 0;
       return {
         stages,
         completedThroughIndex: Math.max(0, reachedStage - 1),

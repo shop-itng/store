@@ -143,7 +143,7 @@ export const OrderTrackingModal: React.FC<Props> = ({
               className="px-4 py-2.5 btn-brand-lime text-xs flex items-center gap-1.5"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Confirm Received</span>
+              <span>Confirm Completed</span>
             </button>
           )}
 

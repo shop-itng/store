@@ -13,6 +13,7 @@ import {
   Grid2X2,
 } from 'lucide-react';
 import { NotificationsBell } from './NotificationsBell';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export const Header: React.FC = () => {
   const {
@@ -134,6 +135,9 @@ export const Header: React.FC = () => {
             <PlusCircle className="w-3.5 h-3.5" />
             <span>Sell</span>
           </button>
+
+          {/* Installable PWA App Button */}
+          <PWAInstallButton compact />
 
           {/* Notifications & Messages */}
           {currentUser && <NotificationsBell />}

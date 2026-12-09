@@ -182,6 +182,61 @@ async function optimizeImageBuffer(
   }
 }
 
+const ALLOWED_DOCUMENT_MIMES: Record<
+  string,
+  { ext: string; maxBytes: number; magic: 'pdf' | 'zip' | 'text' }
+> = {
+  'application/pdf': { ext: 'pdf', maxBytes: MAX_PDF_UPLOAD_BYTES, magic: 'pdf' },
+  'text/plain': { ext: 'txt', maxBytes: MAX_TXT_UPLOAD_BYTES, magic: 'text' },
+  'text/csv': { ext: 'csv', maxBytes: MAX_TXT_UPLOAD_BYTES, magic: 'text' },
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+    ext: 'docx',
+    maxBytes: MAX_PDF_UPLOAD_BYTES,
+    magic: 'zip',
+  },
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+    ext: 'xlsx',
+    maxBytes: MAX_PDF_UPLOAD_BYTES,
+    magic: 'zip',
+  },
+};
+
+function verifyMagicBytesForDocument(
+  mime: string,
+  buf: Buffer
+): { ok: true; buf: Buffer } | { ok: false; message: string } {
+  const rule = ALLOWED_DOCUMENT_MIMES[mime];
+  if (!rule) return { ok: false, message: 'Unsupported document type.' };
+  if (buf.length === 0 || buf.length > rule.maxBytes) {
+    const limitLabel = rule.maxBytes >= 1024 * 1024 ? `${Math.round(rule.maxBytes / (1024 * 1024))} MB` : `${Math.round(rule.maxBytes / 1024)} KB`;
+    return { ok: false, message: `Document exceeds maximum allowed size (${limitLabel}).` };
+  }
+
+  if (rule.magic === 'pdf') {
+    const head = buf.subarray(0, 5).toString('ascii');
+    if (head !== '%PDF-') {
+      return { ok: false, message: 'File content does not match a valid PDF signature.' };
+    }
+    return { ok: true, buf };
+  }
+
+  if (rule.magic === 'zip') {
+    const isZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05);
+    if (!isZip) {
+      return { ok: false, message: 'File content does not match a valid Office document archive.' };
+    }
+    return { ok: true, buf };
+  }
+
+  // Plain text / CSV: reject embedded null bytes or executable scripts
+  const sample = buf.subarray(0, Math.min(buf.length, 8192));
+  const isUtf16Le = sample.length >= 2 && sample[0] === 0xff && sample[1] === 0xfe;
+  if (!isUtf16Le && sample.includes(0x00)) {
+    return { ok: false, message: 'Binary content is not allowed in text documents.' };
+  }
+  return { ok: true, buf };
+}
+
 export function buildSafeServerFilename(fileId: string, mimeType: string): string {
   const safeId = String(fileId || 'file').replace(/[^a-zA-Z0-9_-]/g, '');
   const cleanMime = String(mimeType || '').toLowerCase();
@@ -194,7 +249,7 @@ export function buildSafeServerFilename(fileId: string, mimeType: string): strin
           ? 'webp'
           : cleanMime === 'image/gif'
             ? 'gif'
-            : 'bin';
+            : ALLOWED_DOCUMENT_MIMES[cleanMime]?.ext || 'bin';
   return `${safeId}.${ext}`;
 }
 
@@ -209,12 +264,14 @@ export async function processAndValidateUpload(params: {
       sizeBytes: number;
       base64Data: string;
       cleanName: string;
-      kind: 'image';
+      kind: 'image' | 'document';
       sha256: string;
+      rawBuffer: Buffer;
+      finalBuffer: Buffer;
     }
   | { valid: false; message: string; statusCode?: 400 | 413 }
 > {
-  const { dataUrl, fileName } = params;
+  const { dataUrl, fileName, purpose } = params;
   if (typeof dataUrl !== 'string' || !dataUrl.trim()) {
     return { valid: false, message: 'File data URL is required.' };
   }
@@ -237,7 +294,7 @@ export async function processAndValidateUpload(params: {
   if (!match) {
     return {
       valid: false,
-      message: 'Invalid image format. Only JPG, PNG, WebP, or GIF image files are allowed.',
+      message: 'Invalid file format. Upload JPG, PNG, WebP, GIF, or supported documents (PDF, TXT, CSV, DOCX, XLSX).',
     };
   }
 
@@ -248,9 +305,12 @@ export async function processAndValidateUpload(params: {
     mimeType.includes('svg') ||
     mimeType.includes('html') ||
     mimeType.includes('javascript') ||
-    mimeType.includes('xml')
+    mimeType.includes('ecmascript') ||
+    mimeType === 'text/xml' ||
+    mimeType === 'application/xml' ||
+    mimeType.endsWith('+xml')
   ) {
-    return { valid: false, message: 'SVG, HTML, and script files are blocked for security.' };
+    return { valid: false, message: 'SVG, HTML, XML, and script files are blocked for security.' };
   }
 
   const isImageMime =
@@ -258,11 +318,20 @@ export async function processAndValidateUpload(params: {
     mimeType === 'image/png' ||
     mimeType === 'image/webp' ||
     mimeType === 'image/gif';
+  const isDocMime = Boolean(ALLOWED_DOCUMENT_MIMES[mimeType]);
 
-  if (!isImageMime) {
+  if (!isImageMime && !isDocMime) {
     return {
       valid: false,
-      message: 'Only JPG, PNG, WebP, or GIF image files are allowed.',
+      message: 'Allowed files: JPG, PNG, WebP, GIF images and PDF, TXT, CSV, DOCX, XLSX documents.',
+    };
+  }
+
+  // Only chat, dispute, and general purposes allow document uploads; avatars/covers/product photos stay image-only
+  if (isDocMime && !['chat', 'dispute', 'general'].includes(purpose)) {
+    return {
+      valid: false,
+      message: 'Documents can only be uploaded in chat, disputes, or general attachments. Use an image file here.',
     };
   }
 
@@ -272,6 +341,26 @@ export async function processAndValidateUpload(params: {
   // Reject uploads over 4 MB BEFORE processing
   if (rawBuf.length === 0 || rawBuf.length > MAX_RAW_UPLOAD_BYTES) {
     return { valid: false, statusCode: 413, message: 'File rejected: maximum raw upload size is 4 MB.' };
+  }
+
+  if (isDocMime) {
+    const docCheck = verifyMagicBytesForDocument(mimeType, rawBuf);
+    if (!docCheck.ok) {
+      return { valid: false, message: docCheck.message };
+    }
+    const finalBuf = docCheck.buf;
+    const sha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
+    return {
+      valid: true,
+      mimeType,
+      sizeBytes: finalBuf.length,
+      base64Data: finalBuf.toString('base64'),
+      cleanName,
+      kind: 'document',
+      sha256,
+      rawBuffer: rawBuf,
+      finalBuffer: finalBuf,
+    };
   }
 
   const magic = verifyMagicBytesForImage(mimeType, rawBuf);
@@ -294,6 +383,8 @@ export async function processAndValidateUpload(params: {
     cleanName,
     kind: 'image',
     sha256,
+    rawBuffer: rawBuf,
+    finalBuffer: finalBuf,
   };
 }
 

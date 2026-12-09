@@ -1,7 +1,7 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
 import { getTrustCopy } from '../../shared/trustAndLegalCopy';
-import { formatNaira } from '../utils/pricing';
+import { formatNaira, calculateServiceFee } from '../utils/pricing';
 import {
   ArrowLeft,
   Trash2,
@@ -11,6 +11,7 @@ import {
   Minus,
   Plus,
   Truck,
+  Tag,
 } from 'lucide-react';
 
 export const CartView: React.FC = () => {
@@ -24,11 +25,22 @@ export const CartView: React.FC = () => {
     openProduct,
     notify,
     paymentsEnabled,
+    feeSettings,
   } = useApp();
   const trustCopy = getTrustCopy(paymentsEnabled);
 
-  const subtotalItems = cart.reduce((sum, item) => sum + item.product.sellerPrice * item.quantity, 0);
-  const totalServiceFees = cart.reduce((sum, item) => sum + item.product.serviceFee * item.quantity, 0);
+  const getItemPricing = (item: (typeof cart)[number]) => {
+    const unitSeller =
+      item.negotiatedUnitPrice !== undefined ? item.negotiatedUnitPrice : item.product.sellerPrice;
+    const unitFee =
+      item.negotiatedUnitPrice !== undefined
+        ? calculateServiceFee(item.negotiatedUnitPrice, feeSettings)
+        : item.product.serviceFee;
+    return { unitSeller, unitFee, unitDisplay: unitSeller + unitFee };
+  };
+
+  const subtotalItems = cart.reduce((sum, item) => sum + getItemPricing(item).unitSeller * item.quantity, 0);
+  const totalServiceFees = cart.reduce((sum, item) => sum + getItemPricing(item).unitFee * item.quantity, 0);
   const grandTotal = subtotalItems + totalServiceFees;
   const hasSoldOutItems = cart.some(item => item.product.isSoldOut || item.product.stock <= 0);
 
@@ -70,6 +82,7 @@ export const CartView: React.FC = () => {
           <div className="md:col-span-7 space-y-3 min-w-0">
             {cart.map(item => {
               const maxStock = Math.max(1, item.product.stock || 99);
+              const { unitDisplay } = getItemPricing(item);
               return (
                 <div
                   key={item.id}
@@ -113,13 +126,20 @@ export const CartView: React.FC = () => {
                       </button>
                     </div>
 
-                    {(item.selectedSize ||
+                    {(item.acceptedOfferId ||
+                      item.selectedSize ||
                       item.selectedColor ||
                       item.selectedLength ||
                       item.customNameText ||
                       item.product.isSoldOut ||
                       item.product.stock <= 3) && (
                       <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                        {item.acceptedOfferId && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-[#9FE870] inline-flex items-center gap-1">
+                            <Tag className="w-3 h-3" />
+                            <span>Agreed Chat Offer</span>
+                          </span>
+                        )}
                         {(item.product.isSoldOut || item.product.stock <= 0) ? (
                           <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400">
                             Sold out — please remove
@@ -176,9 +196,17 @@ export const CartView: React.FC = () => {
                         </button>
                       </div>
 
-                      <span className="text-sm font-extrabold text-[#111111] dark:text-white tabular-nums">
-                        {formatNaira(item.product.displayPrice * item.quantity)}
-                      </span>
+                      <div className="text-right">
+                        <span className="text-sm font-extrabold text-[#111111] dark:text-white tabular-nums block">
+                          {formatNaira(unitDisplay * item.quantity)}
+                        </span>
+                        {item.negotiatedUnitPrice !== undefined &&
+                          item.negotiatedUnitPrice !== item.product.sellerPrice && (
+                            <span className="text-[10px] text-[#71717A] line-through tabular-nums">
+                              {formatNaira(item.product.displayPrice * item.quantity)}
+                            </span>
+                          )}
+                      </div>
                     </div>
                   </div>
                 </div>

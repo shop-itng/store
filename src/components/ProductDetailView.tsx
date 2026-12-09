@@ -24,6 +24,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Truck,
+  Tag,
 } from 'lucide-react';
 import { ShareButtons } from './ShareButtons';
 import { ReportModal, ReportTarget } from './ReportModal';
@@ -837,16 +838,32 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
             </div>
           )}
 
-          {/* Ask Seller / Manage Listing */}
+          {/* Ask Seller / Make an Offer / Manage Listing */}
           {!isOwnProduct ? (
-            <button
-              type="button"
-              onClick={() => void openChat(undefined, { productId: product.id, sellerId: product.sellerId })}
-              className="w-full h-11 btn-brand-dark text-xs flex items-center justify-center gap-2"
-            >
-              <MessageSquare className="w-4 h-4 text-[#9FE870]" />
-              <span>{trustCopy.productChatButtonLabel}</span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void openChat(undefined, { productId: product.id, sellerId: product.sellerId })}
+                className="w-full h-11 btn-brand-dark text-xs flex items-center justify-center gap-2"
+              >
+                <MessageSquare className="w-4 h-4 text-[#9FE870]" />
+                <span>{trustCopy.productChatButtonLabel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void openChat(undefined, {
+                    productId: product.id,
+                    sellerId: product.sellerId,
+                    openOfferComposer: true,
+                  })
+                }
+                className="w-full h-11 rounded-full bg-[#FFF4EC] dark:bg-[#1E2028] border border-[#FED7AA] dark:border-[#FF6B00]/50 hover:border-[#FF6B00] text-[#FF6B00] font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+              >
+                <Tag className="w-4 h-4" />
+                <span>Make an Offer</span>
+              </button>
+            </div>
           ) : (
             <button
               type="button"

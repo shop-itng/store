@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SavedAddressesManager } from './SavedAddressesManager';
+import { PWAInstallButton } from './PWAInstallButton';
 import { NotificationPrefs, PrivacySettings, BlockedAccountItem } from '../types';
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -248,6 +249,7 @@ export const AccountSettingsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <PWAInstallButton compact={false} />
           <button
             type="button"
             onClick={() => openProfile(currentUser.profileSlug || currentUser.id)}

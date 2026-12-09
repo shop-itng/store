@@ -35,6 +35,7 @@ export const OrdersView: React.FC = () => {
     refreshOrders,
     confirmItemReceived,
     cancelOrder,
+    updateOrderStatus,
     openDispute,
     submitOrderReview,
     setActiveView,
@@ -44,6 +45,8 @@ export const OrdersView: React.FC = () => {
     openChat,
     openReportProblemModal,
     paymentsEnabled,
+    highlightedOrderId,
+    setHighlightedOrderId,
   } = useApp();
   const trustCopy = getTrustCopy(paymentsEnabled);
 
@@ -123,9 +126,36 @@ export const OrdersView: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'all' | 'active' | 'completed'>('all');
 
+  React.useEffect(() => {
+    if (!highlightedOrderId || orders.length === 0) return;
+    const match = orders.find(o => o.id === highlightedOrderId);
+    if (!match) return;
+    setActiveTab('all');
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`order-card-${match.id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedOrderId(null);
+    }, 5000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightedOrderId, orders, setHighlightedOrderId]);
+
   const filteredOrders = orders.filter(ord => {
     if (activeTab === 'active') {
-      return ord.status === 'pending_payment' || ord.status === 'paid' || ord.status === 'packed' || ord.status === 'shipped' || ord.status === 'delivered';
+      return (
+        ord.status === 'pending_payment' ||
+        ord.status === 'paid' ||
+        ord.status === 'confirmed' ||
+        ord.status === 'packed' ||
+        ord.status === 'shipped' ||
+        ord.status === 'delivered'
+      );
     }
     if (activeTab === 'completed') {
       return ord.status === 'completed' || ord.status === 'cancelled' || ord.status === 'refunded' || ord.status === 'disputed';
@@ -139,8 +169,13 @@ export const OrdersView: React.FC = () => {
         return { label: 'Awaiting Payment', color: 'bg-amber-50 text-amber-800 border-amber-200' };
       case 'paid':
         return {
-          label: paymentsEnabled ? 'Order confirmed' : 'Paid · Confirmed',
+          label: paymentsEnabled ? 'Placed · Paid' : 'Placed',
           color: 'bg-blue-50 text-blue-800 border-blue-200',
+        };
+      case 'confirmed':
+        return {
+          label: 'Confirmed by Seller',
+          color: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800',
         };
       case 'packed':
         return { label: 'Packed', color: 'bg-amber-50 text-amber-800 border-amber-200' };
@@ -150,7 +185,7 @@ export const OrdersView: React.FC = () => {
         return { label: 'Delivered · Confirm receipt', color: 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold' };
       case 'completed':
         return {
-          label: 'Delivered',
+          label: 'Completed',
           color: 'bg-emerald-50 text-emerald-800 border-emerald-200',
         };
       case 'refunded':
@@ -398,8 +433,13 @@ export const OrdersView: React.FC = () => {
             return (
               <div
                 key={order.id}
+                id={`order-card-${order.id}`}
                 style={{ animationDelay: `${Math.min(idx * 50, 300)}ms` }}
-                className="card-lift card-stagger bg-white dark:bg-[#15161C] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs space-y-4 p-5 sm:p-6"
+                className={`card-lift card-stagger bg-white dark:bg-[#15161C] rounded-2xl border overflow-hidden shadow-xs space-y-4 p-5 sm:p-6 transition-all ${
+                  highlightedOrderId === order.id
+                    ? 'border-[#FF6B00] ring-2 ring-[#FF6B00]/30'
+                    : 'border-slate-200 dark:border-[#27272A]'
+                }`}
               >
                 {/* Order Top Bar: Reference & Status */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-[#27272A]">
@@ -593,14 +633,26 @@ export const OrdersView: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Confirm Item Received Button */}
+                  {/* Buyer mark as delivered once seller has confirmed */}
+                  {(order.status === 'confirmed' || order.status === 'packed' || order.status === 'shipped') && (
+                    <button
+                      type="button"
+                      onClick={() => updateOrderStatus(order.id, 'delivered')}
+                      className="px-4 py-2 bg-[#111111] hover:bg-[#27272A] dark:bg-white dark:text-[#111111] dark:hover:bg-neutral-200 text-white text-xs font-black rounded-full transition-all shadow-xs flex items-center gap-1.5 min-h-[40px]"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Mark as Delivered</span>
+                    </button>
+                  )}
+
+                  {/* Confirm Item Received / Complete Order Button */}
                   {isDelivered && (
                     <button
                       onClick={() => confirmItemReceived(order.id)}
                       className="px-4 py-2 bg-[#9FE870] hover:bg-[#aef084] text-[#111111] text-xs font-black rounded-full transition-all shadow-xs flex items-center gap-1.5 min-h-[40px]"
                     >
                       <CheckCircle2 className="w-4 h-4 text-[#111111]" />
-                      <span>{paymentsEnabled ? 'Item Received · Release Payment' : 'Confirm Item Received'}</span>
+                      <span>{paymentsEnabled ? 'Confirm Completed · Release Payment' : 'Confirm Completed'}</span>
                     </button>
                   )}
 

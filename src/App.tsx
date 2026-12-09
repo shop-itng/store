@@ -31,6 +31,7 @@ import { AccountSettingsView } from './components/AccountSettingsView';
 import { SplashOnboarding } from './components/SplashOnboarding';
 import { CategoriesView, CATEGORY_ITEMS } from './components/CategoriesView';
 import { OrderSuccessView } from './components/OrderSuccessView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   ShieldCheck,
   MapPin,
@@ -218,6 +219,9 @@ const MarketplaceContent: React.FC = () => {
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#FAFAFA] dark:bg-[#0D0E12] text-neutral-900 dark:text-[#F4F4F5] pb-24 md:pb-0 transition-colors duration-200">
       {/* Splash & First-Visit Onboarding */}
       <SplashOnboarding onLoginClick={() => openAuthModal('login')} />
+
+      {/* Offline Connection Indicator */}
+      <OfflineIndicator />
 
       {/* Role Switcher Toolbar */}
       <RoleSwitcherBar />

@@ -290,6 +290,7 @@ export const AdminPanel: React.FC = () => {
     total: number;
     pendingPayment: number;
     paid: number;
+    confirmed?: number;
     packed: number;
     shipped: number;
     delivered: number;
@@ -301,6 +302,7 @@ export const AdminPanel: React.FC = () => {
     total: 0,
     pendingPayment: 0,
     paid: 0,
+    confirmed: 0,
     packed: 0,
     shipped: 0,
     delivered: 0,
@@ -1910,11 +1912,11 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             <div className="p-4 bg-white rounded-xl border border-stone-200">
-              <span className="text-xs text-stone-500 font-medium">Paid / Packing</span>
+              <span className="text-xs text-stone-500 font-medium">Placed / Confirmed</span>
               <p className="text-xl sm:text-2xl font-bold font-mono-numbers text-[#FF6B00] mt-1">
-                {adminOrdersSummary.paid + adminOrdersSummary.packed}
+                {adminOrdersSummary.paid + (adminOrdersSummary.confirmed || 0) + adminOrdersSummary.packed}
               </p>
-              <span className="text-[11px] text-amber-700 font-medium">Awaiting dispatch</span>
+              <span className="text-[11px] text-amber-700 font-medium">Awaiting delivery</span>
             </div>
 
             <div className="p-4 bg-white rounded-xl border border-stone-200">
@@ -1998,7 +2000,8 @@ export const AdminPanel: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-1.5">
                   {[
                     { id: 'all', label: 'All' },
-                    { id: 'paid', label: 'Paid' },
+                    { id: 'paid', label: 'Placed / Paid' },
+                    { id: 'confirmed', label: 'Confirmed' },
                     { id: 'packed', label: 'Packed' },
                     { id: 'shipped', label: 'Shipped' },
                     { id: 'delivered', label: 'Delivered' },
@@ -2134,6 +2137,8 @@ export const AdminPanel: React.FC = () => {
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : order.status === 'delivered'
                                     ? 'bg-teal-100 text-teal-900'
+                                    : order.status === 'confirmed'
+                                    ? 'bg-sky-100 text-sky-900'
                                     : order.status === 'shipped'
                                     ? 'bg-blue-100 text-blue-900'
                                     : order.status === 'packed'
@@ -2439,69 +2444,160 @@ export const AdminPanel: React.FC = () => {
 
           {/* Anti-Bypass Flags Log */}
           <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs">
-            <div className="p-4 sm:p-5 border-b border-stone-200 bg-stone-50/60 flex items-center justify-between">
+            <div className="p-4 sm:p-5 border-b border-stone-200 bg-stone-50/60 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold font-heading text-stone-900 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-[#f95700]" />
-                  <span>Real-Time Anti-Bypass Filter Incident Log</span>
+                  <span>Anti-Bypass Scanner: Text, Pictures &amp; Documents</span>
                 </h3>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  Automated scanner intercepts phone numbers, Opay/bank accounts, WhatsApp, and off-platform links.
+                  Automated OCR &amp; document scanner flags and deletes pictures, PDFs, DOCX, XLSX, TXT, CSV, or messages containing numbers or contact details.
                 </p>
               </div>
+              <span className="px-2.5 py-1 rounded-full bg-stone-100 text-stone-700 text-[11px] font-bold">
+                {antiBypassFlags.length} record(s)
+              </span>
             </div>
 
             <div className="divide-y divide-stone-200">
-              {antiBypassFlags.map(flag => (
-                <div key={flag.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-                  <div className="space-y-1 max-w-xl">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-stone-900">{flag.senderDisplayName}</span>
-                      <span className="text-stone-400">· {flag.timestamp}</span>
-                      <span className="px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 text-[10px] font-semibold uppercase">
-                        {flag.senderRole}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        flag.status === 'chat_locked' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'
-                      }`}>
-                        {flag.status.toUpperCase()}
-                      </span>
-                    </div>
-
-                    <p className="text-stone-500 line-through">
-                      "{flag.offendingText}"
-                    </p>
-                    <p className="text-stone-900 font-mono text-[11px] bg-stone-50 p-1.5 rounded-md border border-stone-200">
-                      Masked as: "{flag.maskedText}"
-                    </p>
-
-                    <div className="flex items-center gap-1 text-[11px] text-red-600 font-medium">
-                      <span>Detected: {flag.detectedPatterns.join(', ')}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => openChat(flag.conversationId)}
-                      className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors"
-                    >
-                      Inspect Chat
-                    </button>
-                    <button
-                      onClick={() => updateFlagStatus(flag.id, 'lock_chat')}
-                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors"
-                    >
-                      Lock Chat
-                    </button>
-                    <button
-                      onClick={() => updateFlagStatus(flag.id, 'freeze_account')}
-                      className="px-3 py-1.5 rounded-lg bg-black hover:bg-stone-800 text-white text-xs font-semibold transition-colors"
-                    >
-                      Freeze Wallet
-                    </button>
-                  </div>
+              {antiBypassFlags.length === 0 ? (
+                <div className="p-8 text-center text-xs text-stone-500">
+                  No flagged files or chat bypass incidents recorded yet.
                 </div>
-              ))}
+              ) : (
+                antiBypassFlags.map(flag => {
+                  const displayName = flag.userName || flag.senderDisplayName || 'Member';
+                  const displayRole = flag.userRole || flag.senderRole || 'buyer';
+                  const isFileFlag = Boolean(flag.fileName || flag.fileId);
+                  return (
+                    <div key={flag.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                      <div className="space-y-1.5 max-w-2xl">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-stone-900">{displayName}</span>
+                          {flag.timestamp && <span className="text-stone-400">· {flag.timestamp}</span>}
+                          <span className="px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 text-[10px] font-semibold uppercase">
+                            {displayRole}
+                          </span>
+                          {isFileFlag && (
+                            <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-900 text-[10px] font-bold">
+                              {flag.flagType === 'document_number' ? 'DOCUMENT FLAGGED' : 'PICTURE FLAGGED'}
+                            </span>
+                          )}
+                          {flag.fileDeleted && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                              FILE PERMANENTLY DELETED
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              flag.status === 'chat_locked' || flag.status === 'account_frozen'
+                                ? 'bg-red-100 text-red-800'
+                                : flag.status === 'file_deleted'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : flag.status === 'dismissed'
+                                ? 'bg-stone-100 text-stone-600'
+                                : 'bg-yellow-100 text-yellow-800'
+                            }`}
+                          >
+                            {String(flag.status || 'pending').replace(/_/g, ' ').toUpperCase()}
+                          </span>
+                        </div>
+
+                        {flag.fileName && (
+                          <p className="text-[11px] font-semibold text-stone-700">
+                            File: <span className="font-mono">{flag.fileName}</span>
+                            {flag.filePurpose ? ` (${flag.filePurpose})` : ''}
+                            {flag.fileMimeType ? ` · ${flag.fileMimeType}` : ''}
+                          </p>
+                        )}
+
+                        {flag.reason && (
+                          <p className="text-[11px] font-medium text-rose-700">
+                            {flag.reason}
+                          </p>
+                        )}
+
+                        {(flag.rawSnippet || flag.offendingText) && (
+                          <p className="text-stone-500 line-through">
+                            &ldquo;{flag.rawSnippet || flag.offendingText}&rdquo;
+                          </p>
+                        )}
+                        {(flag.messageSnippet || flag.maskedText) && (
+                          <p className="text-stone-900 font-mono text-[11px] bg-stone-50 p-1.5 rounded-md border border-stone-200">
+                            Masked: &ldquo;{flag.messageSnippet || flag.maskedText}&rdquo;
+                          </p>
+                        )}
+
+                        {Array.isArray(flag.detectedPatterns) && flag.detectedPatterns.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            {flag.detectedPatterns.map((pat, i) => (
+                              <span
+                                key={`${flag.id}-pat-${i}`}
+                                className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-[10px] text-red-700 font-semibold"
+                              >
+                                {pat}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {flag.conversationId && (
+                          <button
+                            type="button"
+                            onClick={() => openChat(flag.conversationId)}
+                            className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+                          >
+                            Inspect Chat
+                          </button>
+                        )}
+                        {flag.fileId && !flag.fileDeleted && (
+                          <button
+                            type="button"
+                            onClick={() => void updateFlagStatus(flag.id, 'delete_file')}
+                            className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Delete File
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void updateFlagStatus(flag.id, 'warn')}
+                          className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Warn
+                        </button>
+                        {flag.conversationId && (
+                          <button
+                            type="button"
+                            onClick={() => void updateFlagStatus(flag.id, 'lock_chat')}
+                            className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Lock Chat
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void updateFlagStatus(flag.id, 'freeze_account')}
+                          className="px-3 py-1.5 rounded-lg bg-black hover:bg-stone-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Freeze Account
+                        </button>
+                        {flag.status !== 'dismissed' && (
+                          <button
+                            type="button"
+                            onClick={() => void updateFlagStatus(flag.id, 'dismiss')}
+                            className="px-3 py-1.5 rounded-lg border border-stone-300 text-stone-600 hover:bg-stone-100 text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -5711,6 +5807,7 @@ export const AdminPanel: React.FC = () => {
                   <option value={editingOrder.status}>
                     Keep current status ({editingOrder.status}) &amp; add tracking note
                   </option>
+                  <option value="confirmed">Confirmed (Seller confirmed order)</option>
                   <option value="packed">Packed (Preparing shipment)</option>
                   <option value="shipped">Shipped (Dispatched / In transit)</option>
                   <option value="delivered">Delivered (Arrived)</option>

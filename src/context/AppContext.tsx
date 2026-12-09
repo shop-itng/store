@@ -37,7 +37,7 @@ import {
   OrderSuccessSummary,
   PaymentReturnVerification,
 } from '../types';
-import { getPricingBreakdown, DEFAULT_FEE_SETTINGS } from '../utils/pricing';
+import { getPricingBreakdown, calculateServiceFee, DEFAULT_FEE_SETTINGS } from '../utils/pricing';
 import { checkNumbersInText } from '../utils/antiBypass';
 import { NigerianLocation } from '../types';
 import {
@@ -270,10 +270,19 @@ interface AppContextType {
   messages: Record<string, ChatMessage[]>;
   activeConversationId: string | null;
   setActiveConversationId: (id: string | null) => void;
+  highlightedOrderId: string | null;
+  setHighlightedOrderId: (id: string | null) => void;
+  sellerDashboardTab: 'inventory' | 'orders' | 'wallet';
+  setSellerDashboardTab: (tab: 'inventory' | 'orders' | 'wallet') => void;
+  pendingOfferComposer: boolean;
+  setPendingOfferComposer: (open: boolean) => void;
   refreshConversations: () => Promise<void>;
   markConversationRead: (conversationId: string) => Promise<void>;
   loadConversationMessages: (conversationId: string, options?: { incremental?: boolean }) => Promise<boolean>;
-  openChat: (conversationId?: string, targetInfo?: { orderId?: string; productId?: string; sellerId?: string }) => Promise<void>;
+  openChat: (
+    conversationId?: string,
+    targetInfo?: { orderId?: string; productId?: string; sellerId?: string; openOfferComposer?: boolean }
+  ) => Promise<void>;
   sendMessage: (
     conversationId: string,
     content: string,
@@ -281,6 +290,19 @@ interface AppContextType {
     presetOffer?: { price: number; quantity: number; title?: string },
     attachment?: ChatAttachment | { fileId: string }
   ) => Promise<{ success: boolean; isBlocked?: boolean; warning?: string }>;
+  sendChatOffer: (payload: {
+    conversationId: string;
+    productId?: string;
+    unitPrice: number;
+    quantity: number;
+    parentOfferId?: string;
+    note?: string;
+  }) => Promise<{ status: boolean; offer?: any; message?: ChatMessage; error?: string }>;
+  respondToChatOffer: (payload: {
+    conversationId: string;
+    offerId: string;
+    action: 'accept' | 'decline' | 'cancel';
+  }) => Promise<{ status: boolean; offer?: any; message?: ChatMessage; error?: string }>;
 
   // Phase 3: Admin Command Center (Moderator, Finance, Support)
   adminSubRole: AdminSubRole;
@@ -302,7 +324,11 @@ interface AppContextType {
   disputes: DisputeTicket[];
   resolveDispute: (disputeId: string, resolution: 'refund_full' | 'release_seller' | 'partial', amount?: number, notes?: string) => Promise<boolean>;
   antiBypassFlags: AntiBypassFlag[];
-  updateFlagStatus: (flagId: string, action: 'warn' | 'lock_chat' | 'freeze_account' | 'dismiss') => void;
+  updateFlagStatus: (
+    flagId: string,
+    action: 'delete_file' | 'warn' | 'lock_chat' | 'freeze_account' | 'dismiss',
+    note?: string
+  ) => Promise<boolean>;
   feeSettings: FeeSettings;
   updateFeeSettings: (settings: Partial<FeeSettings>) => Promise<boolean>;
 
@@ -492,8 +518,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ) {
         return 'order_success';
       }
-      if (params.get('view') === 'orders') {
+      if (path === 'chat' || params.get('view') === 'chat' || params.get('conversation')) {
+        return 'chat';
+      }
+      if (path === 'orders' || params.get('view') === 'orders' || params.get('order')) {
         return 'orders';
+      }
+      if (path === 'dashboard' || params.get('view') === 'seller_dashboard') {
+        return 'seller_dashboard';
       }
       if (params.get('view') === 'categories') {
         return 'categories';
@@ -615,6 +647,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const params = new URLSearchParams(window.location.search);
       const productParam = params.get('product');
       const profileParam = params.get('profile') || params.get('shop');
+      const convParam = params.get('conversation');
+      const orderParam = params.get('order') || params.get('track') || params.get('trackOrder');
+      const tabParam = params.get('tab');
       const viewParam = params.get('view');
       if (path === 'reset-password' || path === 'forgot-password') {
         _setActiveView('reset-password');
@@ -624,11 +659,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (profileParam) {
         setActiveProfileSlug(profileParam);
         _setActiveView('profile');
+      } else if (path === 'chat' || viewParam === 'chat' || convParam) {
+        if (convParam) setActiveConversationId(convParam);
+        _setActiveView('chat');
+      } else if (path === 'dashboard' || viewParam === 'seller_dashboard') {
+        if (tabParam === 'orders' || tabParam === 'wallet' || tabParam === 'inventory') {
+          setSellerDashboardTab(tabParam);
+        }
+        if (orderParam) setHighlightedOrderId(orderParam);
+        _setActiveView('seller_dashboard');
       } else if (viewParam === 'settings') {
         _setActiveView('account_settings');
       } else if (viewParam === 'categories') {
         _setActiveView('categories');
-      } else if (viewParam === 'orders') {
+      } else if (path === 'orders' || viewParam === 'orders' || orderParam) {
+        if (orderParam) setHighlightedOrderId(orderParam);
         _setActiveView('orders');
       } else if (viewParam === 'order_success') {
         _setActiveView('order_success');
@@ -690,10 +735,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Locked Chat States (hydrated from PostgreSQL)
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({});
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('conversation');
+    }
+    return null;
+  });
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('order') || p.get('track') || p.get('trackOrder');
+    }
+    return null;
+  });
+  const [sellerDashboardTab, setSellerDashboardTab] = useState<'inventory' | 'orders' | 'wallet'>(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'orders' || tab === 'wallet' || tab === 'inventory') return tab;
+    }
+    return 'inventory';
+  });
+  const [pendingOfferComposer, setPendingOfferComposer] = useState<boolean>(false);
   const [pendingChatTarget, setPendingChatTarget] = useState<{
     conversationId?: string;
-    targetInfo?: { orderId?: string; productId?: string; sellerId?: string };
+    targetInfo?: { orderId?: string; productId?: string; sellerId?: string; openOfferComposer?: boolean };
   } | null>(null);
 
   // Admin & Moderation States (populated strictly from server DB for admins)
@@ -790,13 +855,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setRegisteredUsers([]);
         setVerificationRequests([]);
         setAdminAuditLogs([]);
+        setAntiBypassFlags([]);
         return;
       }
       try {
-        const [verifRes, usersRes, activityRes] = await Promise.all([
+        const [verifRes, usersRes, activityRes, flagsRes] = await Promise.all([
           fetch('/api/verification/admin/queue', { headers: getAuthHeaders(), credentials: 'include' }).catch(() => null),
           fetch('/api/admin/users?limit=100', { headers: getAuthHeaders(), credentials: 'include' }).catch(() => null),
           fetch('/api/admin/activity?limit=100', { headers: getAuthHeaders(), credentials: 'include' }).catch(() => null),
+          fetch('/api/admin/anti-bypass-flags', { headers: getAuthHeaders(), credentials: 'include' }).catch(() => null),
         ]);
 
         if (verifRes && verifRes.ok) {
@@ -810,6 +877,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const usersData = await usersRes.json();
           if (usersData.status && Array.isArray(usersData.users)) {
             setRegisteredUsers(usersData.users);
+          }
+        }
+
+        if (flagsRes && flagsRes.ok) {
+          const flagsData = await flagsRes.json().catch(() => null);
+          if (flagsData?.status && Array.isArray(flagsData.flags)) {
+            const mappedFlags: AntiBypassFlag[] = flagsData.flags.map((f: any) => ({
+              id: String(f.id),
+              conversationId: f.conversationId || undefined,
+              userId: f.userId || undefined,
+              userName: f.userName || 'Member',
+              userRole: f.userRole || 'buyer',
+              senderId: String(f.userId || f.senderId || ''),
+              senderRole: (f.userRole === 'seller' || f.userRole === 'admin' ? f.userRole : 'buyer') as 'buyer' | 'seller' | 'admin',
+              senderDisplayName: f.userName || f.senderDisplayName || 'Member',
+              fileId: f.fileId || undefined,
+              fileName: f.fileName || undefined,
+              fileMimeType: f.fileMimeType || undefined,
+              filePurpose: f.filePurpose || undefined,
+              flagType: f.flagType || 'image_number',
+              reason: f.reason || '',
+              offendingText: f.rawSnippet || f.messageSnippet || f.reason || '',
+              maskedText: f.messageSnippet || f.reason || '',
+              messageSnippet: f.messageSnippet || '',
+              rawSnippet: f.rawSnippet || '',
+              detectedPatterns: Array.isArray(f.detectedPatterns) ? f.detectedPatterns : [],
+              fileDeleted: Boolean(f.fileDeleted),
+              deletedAt: f.deletedAt || undefined,
+              deletedBy: f.deletedBy || undefined,
+              actionTaken: f.actionTaken || undefined,
+              reviewedBy: f.reviewedBy || undefined,
+              reviewedAt: f.reviewedAt || undefined,
+              timestamp: f.timestamp
+                ? new Date(f.timestamp).toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '',
+              status: f.status || 'pending',
+            }));
+            setAntiBypassFlags(mappedFlags);
           }
         }
 
@@ -2053,23 +2163,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (i.selectedColor || '') === (item.selectedColor || '') &&
           (i.selectedSize || '') === (item.selectedSize || '') &&
           (i.selectedLength || '') === (item.selectedLength || '') &&
-          (i.customNameText || '') === (item.customNameText || '')
+          (i.customNameText || '') === (item.customNameText || '') &&
+          (i.acceptedOfferId || '') === (item.acceptedOfferId || '')
       );
       if (existingIdx >= 0) {
         const updated = [...prev];
         const maxStock = Math.max(1, item.product.stock || 99);
         updated[existingIdx] = {
           ...updated[existingIdx],
-          quantity: Math.min(maxStock, updated[existingIdx].quantity + item.quantity),
+          quantity: item.acceptedOfferId
+            ? Math.min(maxStock, item.quantity)
+            : Math.min(maxStock, updated[existingIdx].quantity + item.quantity),
+          ...(item.negotiatedUnitPrice !== undefined
+            ? { negotiatedUnitPrice: item.negotiatedUnitPrice }
+            : {}),
         };
         return updated;
       }
       return [...prev, item];
     });
+    const effectiveDisplayPrice =
+      item.negotiatedUnitPrice !== undefined
+        ? item.negotiatedUnitPrice + calculateServiceFee(item.negotiatedUnitPrice, feeSettings)
+        : item.product.displayPrice;
     trackActivity('CART_ITEM_ADDED', {
       targetType: 'product',
       targetId: item.product.id,
-      details: { title: item.product.title, quantity: item.quantity, price: item.product.displayPrice },
+      details: {
+        title: item.product.title,
+        quantity: item.quantity,
+        price: effectiveDisplayPrice,
+        acceptedOfferId: item.acceptedOfferId,
+      },
     });
     notify(`Added "${item.product.title.slice(0, 26)}" to your bag!`, 'success');
   };
@@ -2205,7 +2330,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return { ...ord, ...data.order };
             }
             const updated: Order = { ...ord, status };
-            if (status === 'packed') {
+            if (status === 'confirmed') {
+              updated.confirmedAt = now;
+            } else if (status === 'packed') {
               updated.packedAt = now;
               if (extra?.packedPhotoUrl) updated.packedPhotoUrl = extra.packedPhotoUrl;
             } else if (status === 'shipped') {
@@ -2223,17 +2350,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
 
-      if (status === 'packed') {
+      if (status === 'confirmed') {
+        notify('Order confirmed! Buyer has been notified.', 'success');
+      } else if (status === 'packed') {
         notify('Order marked as Packed with photo verification!', 'success');
       } else if (status === 'shipped') {
         notify('Order marked as Out for delivery!', 'info');
       } else if (status === 'delivered') {
-        notify('Order delivered! Buyer notified to inspect.', 'info');
+        notify('Order delivered! Buyer notified to inspect and complete.', 'info');
       } else if (status === 'completed') {
         notify('Order completed and funds released to seller!', 'success');
       }
 
-      await refreshFinancials();
+      await Promise.all([refreshFinancials(), refreshNotifications()]);
       return true;
     } catch (err: any) {
       notify(err.message || 'Network error updating order status.', 'error');
@@ -2257,8 +2386,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cancelOrder = async (orderId: string) => {
     const ord = orders.find(o => o.id === orderId);
     if (!ord) return;
-    if (ord.status !== 'paid') {
-      notify('Orders cannot be cancelled once the seller marks them as packed.', 'error');
+    if (ord.status !== 'paid' && ord.status !== 'confirmed') {
+      notify('Orders cannot be cancelled once packed or delivered.', 'error');
       return;
     }
     await updateOrderStatus(orderId, 'cancelled');
@@ -2804,7 +2933,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const existingIds = new Set(existing.map(m => m.id));
             const additions = formatted.filter(m => !existingIds.has(m.id));
             if (additions.length === 0) return prev;
-            return { ...prev, [conversationId]: [...existing, ...additions] };
+            const latestStatusByOfferId = new Map<string, any>();
+            for (const msg of additions) {
+              if (msg.presetOffer?.offerId && msg.presetOffer?.status) {
+                latestStatusByOfferId.set(msg.presetOffer.offerId, msg.presetOffer.status);
+              }
+            }
+            const syncedExisting =
+              latestStatusByOfferId.size > 0
+                ? existing.map(m =>
+                    m.presetOffer && m.presetOffer.offerId && latestStatusByOfferId.has(m.presetOffer.offerId)
+                      ? {
+                          ...m,
+                          presetOffer: {
+                            ...m.presetOffer,
+                            status: latestStatusByOfferId.get(m.presetOffer.offerId),
+                          },
+                        }
+                      : m
+                  )
+                : existing;
+            return { ...prev, [conversationId]: [...syncedExisting, ...additions] };
           });
         } else {
           setMessages(prev => ({ ...prev, [conversationId]: formatted }));
@@ -2883,13 +3032,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const openChat = useCallback(
     async (
       conversationId?: string,
-      targetInfo?: { orderId?: string; productId?: string; sellerId?: string }
+      targetInfo?: { orderId?: string; productId?: string; sellerId?: string; openOfferComposer?: boolean }
     ) => {
       if (!currentUser?.id) {
         setPendingChatTarget({ conversationId, targetInfo });
         openAuthModal('login');
         notify('Please sign in to message the seller in Shop It chat.', 'info');
         return;
+      }
+
+      if (targetInfo?.openOfferComposer) {
+        setPendingOfferComposer(true);
       }
 
       if (conversationId) {
@@ -3089,6 +3242,187 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err: any) {
       notify(err?.message || 'Network error sending message.', 'error');
       return { success: false };
+    }
+  };
+
+  const sendChatOffer = async (payload: {
+    conversationId: string;
+    productId?: string;
+    unitPrice: number;
+    quantity: number;
+    parentOfferId?: string;
+    note?: string;
+  }): Promise<{ status: boolean; offer?: any; message?: ChatMessage; error?: string }> => {
+    if (!currentUser?.id) {
+      openAuthModal('login');
+      return { status: false, error: 'Sign in required' };
+    }
+    try {
+      const res = await fetch(
+        `/api/chat/conversations/${encodeURIComponent(payload.conversationId)}/offers`,
+        {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
+          body: JSON.stringify({
+            ...(payload.productId ? { productId: payload.productId } : {}),
+            unitPrice: payload.unitPrice,
+            quantity: payload.quantity,
+            ...(payload.parentOfferId ? { parentOfferId: payload.parentOfferId } : {}),
+            ...(payload.note ? { note: payload.note } : {}),
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status || !data.message) {
+        const msg = data.message || 'Could not send price offer.';
+        notify(msg, 'error');
+        return { status: false, error: msg };
+      }
+
+      const savedMsg: ChatMessage = {
+        ...data.message,
+        timestamp: data.message.createdAt
+          ? new Date(data.message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : 'Just now',
+      };
+
+      if (savedMsg.createdAt && savedMsg.id) {
+        chatPollCursorRef.current[payload.conversationId] = {
+          createdAt: savedMsg.createdAt,
+          id: savedMsg.id,
+        };
+      }
+
+      setMessages(prev => {
+        const list = prev[payload.conversationId] || [];
+        const updatedList = payload.parentOfferId
+          ? list.map(m =>
+              m.presetOffer && m.presetOffer.offerId === payload.parentOfferId
+                ? { ...m, presetOffer: { ...m.presetOffer, status: 'countered' as const } }
+                : m
+            )
+          : list;
+        if (updatedList.some(m => m.id === savedMsg.id)) {
+          return { ...prev, [payload.conversationId]: updatedList };
+        }
+        return { ...prev, [payload.conversationId]: [...updatedList, savedMsg] };
+      });
+
+      setConversations(prev =>
+        prev.map(c =>
+          c.id === payload.conversationId
+            ? {
+                ...c,
+                lastMessage: `[Offer: ₦${Number(payload.unitPrice).toLocaleString()} × ${payload.quantity}]`,
+                lastMessageAt: savedMsg.createdAt || savedMsg.timestamp,
+              }
+            : c
+        )
+      );
+
+      notify(
+        payload.parentOfferId
+          ? `Counter-offer of ₦${Number(payload.unitPrice).toLocaleString()} sent!`
+          : `Offer of ₦${Number(payload.unitPrice).toLocaleString()} sent!`,
+        'success'
+      );
+      return { status: true, offer: data.offer, message: savedMsg };
+    } catch (err: any) {
+      const msg = err?.message || 'Network error sending offer.';
+      notify(msg, 'error');
+      return { status: false, error: msg };
+    }
+  };
+
+  const respondToChatOffer = async (payload: {
+    conversationId: string;
+    offerId: string;
+    action: 'accept' | 'decline' | 'cancel';
+  }): Promise<{ status: boolean; offer?: any; message?: ChatMessage; error?: string }> => {
+    if (!currentUser?.id) {
+      openAuthModal('login');
+      return { status: false, error: 'Sign in required' };
+    }
+    try {
+      const res = await fetch(
+        `/api/chat/conversations/${encodeURIComponent(payload.conversationId)}/offers/${encodeURIComponent(payload.offerId)}`,
+        {
+          method: 'PATCH',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
+          body: JSON.stringify({ action: payload.action }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status) {
+        const msg = data.message || 'Could not update offer.';
+        notify(msg, 'error');
+        return { status: false, error: msg };
+      }
+
+      const nextStatus =
+        data.offer?.status ||
+        (payload.action === 'accept'
+          ? 'accepted'
+          : payload.action === 'decline'
+            ? 'declined'
+            : 'cancelled');
+
+      const savedMsg: ChatMessage | undefined = data.message
+        ? {
+            ...data.message,
+            timestamp: data.message.createdAt
+              ? new Date(data.message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : 'Just now',
+          }
+        : undefined;
+
+      if (savedMsg?.createdAt && savedMsg?.id) {
+        chatPollCursorRef.current[payload.conversationId] = {
+          createdAt: savedMsg.createdAt,
+          id: savedMsg.id,
+        };
+      }
+
+      setMessages(prev => {
+        const list = prev[payload.conversationId] || [];
+        const updatedList = list.map(m =>
+          m.presetOffer && m.presetOffer.offerId === payload.offerId
+            ? { ...m, presetOffer: { ...m.presetOffer, status: nextStatus } }
+            : m
+        );
+        if (savedMsg && !updatedList.some(m => m.id === savedMsg.id)) {
+          return { ...prev, [payload.conversationId]: [...updatedList, savedMsg] };
+        }
+        return { ...prev, [payload.conversationId]: updatedList };
+      });
+
+      setConversations(prev =>
+        prev.map(c =>
+          c.id === payload.conversationId
+            ? {
+                ...c,
+                lastMessage: `Offer ${nextStatus}`,
+                lastMessageAt: savedMsg?.createdAt || c.lastMessageAt,
+              }
+            : c
+        )
+      );
+
+      notify(
+        nextStatus === 'accepted'
+          ? 'Offer accepted! Buyer can now checkout at this agreed price.'
+          : nextStatus === 'declined'
+            ? 'Offer declined.'
+            : 'Offer withdrawn.',
+        nextStatus === 'accepted' ? 'success' : 'info'
+      );
+      return { status: true, offer: data.offer, message: savedMsg };
+    } catch (err: any) {
+      const msg = err?.message || 'Network error updating offer.';
+      notify(msg, 'error');
+      return { status: false, error: msg };
     }
   };
 
@@ -3787,40 +4121,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updateFlagStatus = (flagId: string, action: 'warn' | 'lock_chat' | 'freeze_account' | 'dismiss') => {
-    setAntiBypassFlags(prev =>
-      prev.map(f => {
-        if (f.id === flagId) {
-          const newStatus = action === 'freeze_account'
-            ? 'account_frozen'
-            : (action === 'lock_chat' ? 'chat_locked' : 'reviewed');
-          return { ...f, status: newStatus };
-        }
-        return f;
-      })
-    );
-
-    const flag = antiBypassFlags.find(f => f.id === flagId);
-    if (flag && action === 'lock_chat') {
-      fetch(`/api/admin/chat/conversations/${encodeURIComponent(flag.conversationId)}/lock`, {
+  const updateFlagStatus = async (
+    flagId: string,
+    action: 'delete_file' | 'warn' | 'lock_chat' | 'freeze_account' | 'dismiss',
+    note?: string
+  ): Promise<boolean> => {
+    try {
+      const res = await fetch(`/api/admin/anti-bypass-flags/${encodeURIComponent(flagId)}`, {
         method: 'PATCH',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         credentials: 'include',
-        body: JSON.stringify({ isChatLocked: true }),
-      }).catch(() => {});
-      setConversations(prev =>
-        prev.map(c => c.id === flag.conversationId ? { ...c, isChatLocked: true } : c)
-      );
-      notify(`Chat locked for flag #${flagId}.`, 'info');
-    } else if (flag && action === 'freeze_account') {
-      if (flag.senderRole === 'seller') {
-        void toggleWalletFreeze(flag.senderId, true, 'Anti-bypass repeated violation');
+        body: JSON.stringify({ action, ...(note ? { note } : {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status) {
+        notify(data.message || 'Unable to apply moderation action.', 'error');
+        return false;
       }
-      notify(`Account for sender ${flag.senderDisplayName} frozen for safety review.`, 'error');
-    } else {
-      notify(`Flag action: ${action} applied.`, 'info');
+
+      const flag = antiBypassFlags.find(f => f.id === flagId);
+      setAntiBypassFlags(prev =>
+        prev.map(f =>
+          f.id === flagId
+            ? {
+                ...f,
+                status: data.nextStatus || f.status,
+                fileDeleted: Boolean(data.fileDeleted ?? f.fileDeleted),
+                actionTaken: action,
+              }
+            : f
+        )
+      );
+
+      if (flag?.conversationId && action === 'lock_chat') {
+        setConversations(prev =>
+          prev.map(c => (c.id === flag.conversationId ? { ...c, isChatLocked: true } : c))
+        );
+      }
+
+      notify(
+        action === 'delete_file'
+          ? 'Flagged file permanently deleted and references scrubbed.'
+          : action === 'lock_chat'
+            ? 'Conversation locked by moderation.'
+            : action === 'freeze_account'
+              ? 'User wallet frozen and seller privileges suspended.'
+              : action === 'warn'
+                ? 'Safety warning sent to user.'
+                : 'Flag dismissed.',
+        action === 'dismiss' || action === 'warn' ? 'info' : 'success'
+      );
+
+      void refreshAdminData();
+      return true;
+    } catch (err: any) {
+      notify(err?.message || 'Network error applying moderation action.', 'error');
+      return false;
     }
-    addAdminAuditLog('FLAG_ACTION_APPLIED', `Anti-bypass flag #${flagId} updated with action: ${action}`, flagId);
   };
 
   const updateFeeSettings = async (newSettings: Partial<FeeSettings>): Promise<boolean> => {
@@ -4911,11 +5268,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         messages,
         activeConversationId,
         setActiveConversationId,
+        highlightedOrderId,
+        setHighlightedOrderId,
+        sellerDashboardTab,
+        setSellerDashboardTab,
+        pendingOfferComposer,
+        setPendingOfferComposer,
         refreshConversations,
         markConversationRead,
         loadConversationMessages,
         openChat,
         sendMessage,
+        sendChatOffer,
+        respondToChatOffer,
         // Phase 3: Admin & Moderation
         adminSubRole,
         setAdminSubRole,

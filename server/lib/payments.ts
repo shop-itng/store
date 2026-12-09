@@ -230,6 +230,14 @@ export async function restoreOrderStockInTx(client: any, order: any): Promise<vo
     }
   }
   await client.query('UPDATE shopit_orders SET stock_reserved = false, updated_at = NOW() WHERE id = $1', [order.id]);
+  await client
+    .query(
+      `UPDATE shopit_chat_offers
+       SET status = 'accepted', used_in_order_id = NULL, updated_at = NOW()
+       WHERE used_in_order_id = $1 AND status = 'used'`,
+      [order.id]
+    )
+    .catch(() => {});
 }
 
 export async function expireStalePendingOrders(batchLimit = 50): Promise<{
@@ -383,7 +391,7 @@ export async function commitPaidOrderTransaction(params: {
     }
 
     const order = orderRes.rows[0];
-    const paidStatuses = ['paid', 'packed', 'shipped', 'delivered', 'completed'];
+    const paidStatuses = ['paid', 'confirmed', 'packed', 'shipped', 'delivered', 'completed'];
 
     if (paidStatuses.includes(order.status)) {
       if (params.webhookReceived || params.gatewayData?.flwTransactionId) {
@@ -673,30 +681,86 @@ export async function commitPaidOrderTransaction(params: {
   // Post-commit awaiting notifications & high-value alert
   if (txResult.committed && txResult.order) {
     const order = txResult.order;
-    const items: any[] = Array.isArray(order.items) ? order.items : [];
+    const items: any[] = Array.isArray(order.items)
+      ? order.items
+      : typeof order.items === 'string'
+        ? (() => {
+            try {
+              const parsed = JSON.parse(order.items);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })()
+        : [];
     const sellerIds = Array.from(new Set(items.map(i => i.sellerId).filter(Boolean)));
 
     try {
       const emailTasks: Promise<any>[] = [];
+      const firstTitle = items[0]?.title || 'handmade craft';
+      const extraCount = items.length > 1 ? ` + ${items.length - 1} more` : '';
+      const totalNaira = koboToNaira(order.grand_total_kobo || 0);
+
+      // In-app notification for Buyer: new_order
+      if (order.buyer_id) {
+        emailTasks.push(
+          dbQuery(
+            `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+             VALUES ($1, $2, $3, $4, 'new_order', false, $5, NOW())`,
+            [
+              `notif_ord_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              order.buyer_id,
+              `Order Placed (#${order.id})`,
+              `Payment of ₦${totalNaira.toLocaleString()} confirmed for ${firstTitle}${extraCount}. Track your order step-by-step.`,
+              `/orders?order=${encodeURIComponent(order.id)}`,
+            ]
+          )
+        );
+      }
 
       const buyerEmail = params.customerEmail || order.buyer_email;
       if (buyerEmail) {
         const buyerMail = renderTransactionalEmail('order_placed_buyer', {
           name: order.buyer_name || 'Customer',
           order_id: order.id,
-          total: koboToNaira(order.grand_total_kobo || 0),
+          total: totalNaira,
         });
         emailTasks.push(sendBrevoDirect(buyerEmail, buyerMail.subject, buyerMail.text, buyerMail.html, order.buyer_name));
       }
 
       for (const sId of sellerIds) {
-        const sRes = await dbQuery('SELECT email, shop_name FROM shopit_sellers WHERE id = $1 OR user_id = $1', [sId]);
+        const sRes = await dbQuery('SELECT user_id, email, shop_name FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1', [sId]);
+        const targetSellerUserId = sRes.rows[0]?.user_id || sId;
+        const sellerItems = items.filter(i => i.sellerId === sId);
+        const sellerSummary = sellerItems.map(i => `${i.title || 'Item'} ×${i.quantity || 1}`).join(', ').slice(0, 120);
+        const sellerGrossKobo = sellerItems.reduce(
+          (sum, it) => sum + (Number(it.sellerPriceKobo) || Math.round(Number(it.sellerPrice || 0) * 100)) * Math.max(1, Number(it.quantity) || 1),
+          0
+        );
+
+        // In-app notification for Seller: item_sold
+        if (targetSellerUserId) {
+          emailTasks.push(
+            dbQuery(
+              `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+               VALUES ($1, $2, $3, $4, 'item_sold', false, $5, NOW())`,
+              [
+                `notif_sold_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+                targetSellerUserId,
+                `Item Sold! (#${order.id})`,
+                `Sold ${sellerSummary || 'handmade item'} (₦${koboToNaira(sellerGrossKobo).toLocaleString()} in escrow). Confirm order in Seller Studio.`,
+                `/dashboard?tab=orders&order=${encodeURIComponent(order.id)}`,
+              ]
+            )
+          );
+        }
+
         const sellerEmail = sRes.rows[0]?.email;
         if (sellerEmail) {
           const sMail = renderTransactionalEmail('new_order_seller', {
             name: sRes.rows[0]?.shop_name || 'Artisan',
             order_id: order.id,
-            item: items.find(i => i.sellerId === sId)?.title || 'Craft item',
+            item: sellerItems[0]?.title || 'Craft item',
           });
           emailTasks.push(sendBrevoDirect(sellerEmail, sMail.subject, sMail.text, sMail.html, sRes.rows[0]?.shop_name));
         }

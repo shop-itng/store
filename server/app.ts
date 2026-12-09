@@ -303,6 +303,8 @@ app.use(
         imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
         styleSrc: ["'self'", "'unsafe-inline'", 'https:'],
         fontSrc: ["'self'", 'data:', 'https:'],
+        workerSrc: ["'self'"],
+        manifestSrc: ["'self'"],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         frameAncestors: IS_PROD ? ["'none'"] : ["'self'", 'https://aistudio.google.com', 'https://*.google.com'],
@@ -3054,8 +3056,11 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       let subtotalKobo = 0;
       let serviceFeeKobo = 0;
 
+      const acceptedOfferIdsToBind: string[] = [];
+
       for (const reqItem of items) {
         const productId = String(reqItem.productId || '').trim();
+        const acceptedOfferId = reqItem.acceptedOfferId ? String(reqItem.acceptedOfferId).trim() : '';
         const qty = Math.max(1, Math.min(50, Math.floor(Number(reqItem.quantity) || 1)));
         const deliveryMethod = 'buyer_arranged';
         const selectedColor = reqItem.selectedColor ? String(reqItem.selectedColor).trim().slice(0, 40) : undefined;
@@ -3098,13 +3103,36 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           throw Object.assign(new Error(`"${p.title}" does not have enough stock available.`), { statusCode: 400 });
         }
 
+        let sellerPriceKobo = Math.max(0, Math.round(Number(p.seller_price_kobo || 0)));
+        if (acceptedOfferId) {
+          const offerRes = await client.query(
+            'SELECT * FROM shopit_chat_offers WHERE id = $1 FOR UPDATE',
+            [acceptedOfferId]
+          );
+          if (offerRes.rows.length === 0) {
+            throw Object.assign(new Error('Accepted price offer could not be found.'), { statusCode: 404 });
+          }
+          const offer = offerRes.rows[0];
+          if (offer.buyer_id !== user.userId || offer.product_id !== p.id) {
+            throw Object.assign(new Error('You are not authorized to apply that price offer to this item.'), { statusCode: 403 });
+          }
+          if (offer.status !== 'accepted' || offer.used_in_order_id) {
+            throw Object.assign(new Error('This price offer is no longer active or has already been used.'), { statusCode: 409 });
+          }
+          const offerUnitKobo = Math.round(Number(offer.unit_price_kobo || 0));
+          if (!Number.isFinite(offerUnitKobo) || offerUnitKobo < 10000) {
+            throw Object.assign(new Error('Invalid negotiated offer price.'), { statusCode: 400 });
+          }
+          sellerPriceKobo = offerUnitKobo;
+          acceptedOfferIdsToBind.push(offer.id);
+        }
+
         const nextStock = currentStock - qty;
         await client.query(
           'UPDATE shopit_products SET stock = $1, is_sold_out = $2, updated_at = NOW() WHERE id = $3',
           [nextStock, nextStock <= 0, p.id]
         );
 
-        const sellerPriceKobo = Math.max(0, Math.round(Number(p.seller_price_kobo || 0)));
         if (sellerPriceKobo <= 0) {
           throw Object.assign(new Error(`Invalid server price on "${p.title}".`), { statusCode: 400 });
         }
@@ -3133,6 +3161,7 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           displayPrice: koboToNaira(sellerPriceKobo + itemServiceFeeKobo),
           deliveryMethod,
           deliveryFee: 0,
+          ...(acceptedOfferId ? { acceptedOfferId } : {}),
           ...(selectedColor ? { selectedColor } : {}),
           ...(selectedSize ? { selectedSize } : {}),
           ...(selectedLength ? { selectedLength } : {}),
@@ -3214,6 +3243,15 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
         ) VALUES ($1, $2, $3, 'NGN', $4, 'pending_payment', false, $5, NOW())`,
         [reference, orderId, grandTotalKobo, paymentMethod && paymentMethod !== 'paystack' ? paymentMethod : 'online', buyerEmail]
       );
+
+      for (const offerIdToBind of acceptedOfferIdsToBind) {
+        await client.query(
+          `UPDATE shopit_chat_offers
+           SET status = 'used', used_in_order_id = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [orderId, offerIdToBind]
+        );
+      }
 
       return {
         orderId,
@@ -3357,7 +3395,7 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
       return res.status(403).json({ status: false, message: 'Forbidden: you cannot verify another buyer’s order.' });
     }
 
-    if (['paid', 'packed', 'shipped', 'delivered', 'completed'].includes(order.status)) {
+    if (['paid', 'confirmed', 'packed', 'shipped', 'delivered', 'completed'].includes(order.status)) {
       const amountInKobo = parseInt(String(order.grand_total_kobo || '0'), 10);
       const payMetaRes = await dbQuery('SELECT channel FROM shopit_payments WHERE reference = $1 LIMIT 1', [reference]);
       const recordedChannel =

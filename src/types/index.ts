@@ -339,11 +339,14 @@ export interface CartItem {
   selectedLength?: string;
   customNameText?: string;
   deliveryMethod: 'pickup' | 'local_delivery' | 'buyer_arranged';
+  acceptedOfferId?: string;
+  negotiatedUnitPrice?: number;
 }
 
 export type OrderStatus =
   | 'pending_payment'
   | 'paid'
+  | 'confirmed'
   | 'packed'
   | 'shipped'
   | 'delivered'
@@ -419,6 +422,7 @@ export interface Order {
   paymentReference: string;
   packedPhotoUrl?: string; // Uploaded by seller before dispatch
   createdAt: string;
+  confirmedAt?: string;
   packedAt?: string;
   shippedAt?: string;
   deliveredAt?: string;
@@ -567,9 +571,22 @@ export interface ChatMessage {
   createdAt?: string;
   isQuickReply?: boolean;
   presetOffer?: {
+    offerId?: string;
+    productId?: string;
     price: number;
+    unitPrice?: number;
+    listingPrice?: number;
+    totalPrice?: number;
     quantity: number;
     title?: string;
+    status?: 'pending' | 'accepted' | 'declined' | 'countered' | 'cancelled' | 'used' | 'superseded';
+    proposerId?: string;
+    proposerRole?: 'buyer' | 'seller';
+    parentOfferId?: string;
+    note?: string;
+    respondedAt?: string;
+    usedInOrderId?: string;
+    isCustomPrice?: boolean;
   };
   customOrderDetails?: {
     color?: string;
@@ -682,7 +699,7 @@ export interface DbNotificationItem {
   userId: string;
   title: string;
   message: string;
-  type: string;
+  type: 'new_message' | 'new_order' | 'item_sold' | 'info' | 'warning' | 'success' | 'error' | string;
   isRead: boolean;
   link?: string | null;
   createdAt: string;
@@ -774,15 +791,40 @@ export interface SellerVerificationRequest {
 
 export interface AntiBypassFlag {
   id: string;
-  conversationId: string;
+  conversationId?: string;
+  userId?: string;
+  userName?: string;
+  userRole?: 'buyer' | 'seller' | 'admin' | string;
   senderId: string;
-  senderRole: 'buyer' | 'seller';
+  senderRole: 'buyer' | 'seller' | 'admin';
   senderDisplayName: string;
+  fileId?: string;
+  fileName?: string;
+  fileMimeType?: string;
+  filePurpose?: string;
+  flagType?: string;
+  reason?: string;
   offendingText: string;
   maskedText: string;
+  messageSnippet?: string;
+  rawSnippet?: string;
   detectedPatterns: string[];
+  fileDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  actionTaken?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   timestamp: string;
-  status: 'warning_issued' | 'chat_locked' | 'account_frozen' | 'reviewed';
+  status:
+    | 'pending'
+    | 'warning_issued'
+    | 'warned'
+    | 'chat_locked'
+    | 'account_frozen'
+    | 'file_deleted'
+    | 'dismissed'
+    | 'reviewed';
 }
 
 

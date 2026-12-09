@@ -1892,6 +1892,7 @@ async function mapOrdersWithTracking(
       statusHistory: historyMap.get(String(row.id)) || [],
       autoReleaseAt: row.auto_release_at,
       createdAt: row.created_at,
+      confirmedAt: row.confirmed_at || row.packed_at || undefined,
       packedAt: row.packed_at,
       shippedAt: row.shipped_at,
       deliveredAt: row.delivered_at,
@@ -2004,6 +2005,7 @@ router.get('/admin/orders', requireModerator, async (req: AuthenticatedRequest, 
       total: allRes.rows.length,
       pendingPayment: 0,
       paid: 0,
+      confirmed: 0,
       packed: 0,
       shipped: 0,
       delivered: 0,
@@ -2017,6 +2019,7 @@ router.get('/admin/orders', requireModerator, async (req: AuthenticatedRequest, 
       const s = String(row.status || '').toLowerCase();
       if (s === 'pending_payment') summary.pendingPayment++;
       else if (s === 'paid') summary.paid++;
+      else if (s === 'confirmed') summary.confirmed++;
       else if (s === 'packed') summary.packed++;
       else if (s === 'shipped') summary.shipped++;
       else if (s === 'delivered') summary.delivered++;
@@ -2120,7 +2123,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
     const { status: requestedStatus, notes, handshakeOtp, packedPhotoUrl } = req.body || {};
     const cleanNotes = notes !== undefined && notes !== null ? sanitizePlainText(String(notes), 400) : '';
 
-    const validTargets = ['pending_payment', 'paid', 'packed', 'shipped', 'delivered', 'completed', 'disputed', 'cancelled'];
+    const validTargets = ['pending_payment', 'paid', 'confirmed', 'packed', 'shipped', 'delivered', 'completed', 'disputed', 'cancelled'];
     if (requestedStatus && !validTargets.includes(requestedStatus)) {
       return res.status(400).json({ status: false, message: 'Invalid order target status.' });
     }
@@ -2164,27 +2167,34 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
         if (newStatus === 'pending_payment' || newStatus === 'paid') {
           return { code: 400, body: { status: false, message: `Cannot transition order status directly to '${newStatus}'.` } };
         }
-        // Enforce transitions + role permissions
-        if (newStatus === 'packed') {
+        // Enforce transitions + role permissions (Supports 4-step Placed->Confirmed->Delivered->Completed + packed/shipped)
+        if (newStatus === 'confirmed') {
+          if (!isOrderSeller && !isAdmin) {
+            return { code: 403, body: { status: false, message: 'Only the seller can confirm an order.' } };
+          }
+          if (prevStatus !== 'paid') {
+            return { code: 400, body: { status: false, message: `Cannot confirm order from status '${prevStatus}'.` } };
+          }
+        } else if (newStatus === 'packed') {
           if (!isOrderSeller && !isAdmin) {
             return { code: 403, body: { status: false, message: 'Only the seller can mark an order as packed.' } };
           }
-          if (prevStatus !== 'paid') {
+          if (prevStatus !== 'paid' && prevStatus !== 'confirmed') {
             return { code: 400, body: { status: false, message: `Cannot mark as packed from status '${prevStatus}'.` } };
           }
         } else if (newStatus === 'shipped') {
           if (!isOrderSeller && !isAdmin) {
             return { code: 403, body: { status: false, message: 'Only the seller can mark an order as shipped.' } };
           }
-          if (prevStatus !== 'paid' && prevStatus !== 'packed') {
+          if (prevStatus !== 'paid' && prevStatus !== 'confirmed' && prevStatus !== 'packed') {
             return { code: 400, body: { status: false, message: `Cannot mark as shipped from status '${prevStatus}'.` } };
           }
         } else if (newStatus === 'delivered' || newStatus === 'completed') {
           const allowedFrom = isAdmin
-            ? ['paid', 'packed', 'shipped', ...(newStatus === 'completed' ? ['delivered'] : [])]
+            ? ['paid', 'confirmed', 'packed', 'shipped', ...(newStatus === 'completed' ? ['delivered'] : [])]
             : newStatus === 'delivered'
-            ? ['shipped']
-            : ['shipped', 'delivered'];
+            ? ['confirmed', 'packed', 'shipped']
+            : ['confirmed', 'packed', 'shipped', 'delivered'];
           if (!allowedFrom.includes(prevStatus)) {
             return { code: 400, body: { status: false, message: `Cannot transition order from '${prevStatus}' to '${newStatus}'.` } };
           }
@@ -2207,18 +2217,18 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
             };
           }
         } else if (newStatus === 'disputed') {
-          if (!['paid', 'packed', 'shipped', 'delivered'].includes(prevStatus)) {
+          if (!['paid', 'confirmed', 'packed', 'shipped', 'delivered'].includes(prevStatus)) {
             return { code: 400, body: { status: false, message: `Cannot dispute an order in '${prevStatus}' status.` } };
           }
         } else if (newStatus === 'cancelled') {
           if (!isAdmin && !isBuyer) {
-            return { code: 403, body: { status: false, message: 'Only the buyer (before packing) or an administrator can cancel an order.' } };
+            return { code: 403, body: { status: false, message: 'Only the buyer (before confirmation/packing) or an administrator can cancel an order.' } };
           }
           if (!isAdmin && prevStatus !== 'paid') {
             return { code: 403, body: { status: false, message: `Orders cannot be cancelled by the buyer once status is '${prevStatus}'. Please open a dispute if you have an issue.` } };
           }
           const cancelAllowedFrom = isAdmin
-            ? ['pending_payment', 'paid', 'packed', 'shipped', 'delivered', 'disputed']
+            ? ['pending_payment', 'paid', 'confirmed', 'packed', 'shipped', 'delivered', 'disputed']
             : ['pending_payment', 'paid'];
           if (!cancelAllowedFrom.includes(prevStatus)) {
             return { code: 400, body: { status: false, message: `Cannot cancel order from status '${prevStatus}'.` } };
@@ -2261,6 +2271,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
          SET status = $1,
              handshake_verified = $2,
              packed_photo_url = COALESCE($3, packed_photo_url),
+             confirmed_at = CASE WHEN $1 IN ('confirmed', 'packed', 'shipped', 'delivered', 'completed') AND confirmed_at IS NULL THEN NOW() ELSE confirmed_at END,
              packed_at = CASE WHEN $1 = 'packed' AND packed_at IS NULL THEN NOW() ELSE packed_at END,
              shipped_at = CASE WHEN $1 = 'shipped' AND shipped_at IS NULL THEN NOW() ELSE shipped_at END,
              delivered_at = CASE WHEN ($1 = 'delivered' OR $1 = 'completed') AND delivered_at IS NULL THEN NOW() ELSE delivered_at END,
@@ -2474,6 +2485,49 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
       const updatedRes = await dbQuery('SELECT * FROM shopit_orders WHERE id = $1 LIMIT 1', [id]).catch(() => ({ rows: [] }));
       if (updatedRes.rows.length > 0) {
         const [mappedOrder] = await mapOrdersWithTracking(updatedRes.rows, user);
+        const auditInfo = (result as any).audit;
+        if (auditInfo && !auditInfo.trackingNoteOnly && auditInfo.newStatus !== auditInfo.prevStatus) {
+          const nextSt = auditInfo.newStatus;
+          if (['confirmed', 'packed', 'shipped', 'delivered'].includes(nextSt) && mappedOrder.buyerId && mappedOrder.buyerId !== user.userId) {
+            const labelMap: Record<string, string> = {
+              confirmed: 'Order Confirmed by Seller',
+              packed: 'Order Packed',
+              shipped: 'Order Dispatched',
+              delivered: 'Order Marked Delivered',
+            };
+            await dbQuery(
+              `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+               VALUES ($1, $2, $3, $4, 'new_order', false, $5, NOW())`,
+              [
+                `notif_ordupd_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+                mappedOrder.buyerId,
+                `${labelMap[nextSt] || 'Order Update'} (#${id})`,
+                `Order #${id} moved to ${nextSt}. View tracking timeline in Orders.`,
+                `/orders?order=${encodeURIComponent(id)}`,
+              ]
+            ).catch(() => {});
+          }
+          if (nextSt === 'completed' && Array.isArray(mappedOrder.items)) {
+            const sellerIds = Array.from(new Set(mappedOrder.items.map((it: any) => it?.sellerId).filter(Boolean)));
+            for (const sId of sellerIds) {
+              const sRow = await dbQuery('SELECT user_id FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1', [sId]).catch(() => ({ rows: [] }));
+              const targetUid = sRow.rows[0]?.user_id || sId;
+              if (targetUid && targetUid !== user.userId) {
+                await dbQuery(
+                  `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+                   VALUES ($1, $2, $3, $4, 'item_sold', false, $5, NOW())`,
+                  [
+                    `notif_ordcomp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+                    targetUid,
+                    `Order Completed! (#${id})`,
+                    `Buyer confirmed Order #${id} is completed. Earnings released to Available Wallet Balance.`,
+                    `/dashboard?tab=orders&order=${encodeURIComponent(id)}`,
+                  ]
+                ).catch(() => {});
+              }
+            }
+          }
+        }
         return res.status(200).json({ ...result.body, order: mappedOrder });
       }
     }
@@ -3788,7 +3842,33 @@ router.get('/chat/conversations/:id/messages', requireAuth, async (req: Authenti
       return res.json({ status: true, messages: [], hasNew: false });
     }
 
-    const senderMap = await batchLoadUserMeta([conv.buyer_id, conv.seller_id, ...result.rows.map((r: any) => r.sender_id)]);
+    const [senderMap, offersRes] = await Promise.all([
+      batchLoadUserMeta([conv.buyer_id, conv.seller_id, ...result.rows.map((r: any) => r.sender_id)]),
+      dbQuery('SELECT * FROM shopit_chat_offers WHERE conversation_id = $1', [id]).catch(() => ({ rows: [] })),
+    ]);
+
+    const offerById = new Map<string, any>();
+    for (const o of offersRes.rows) {
+      offerById.set(String(o.id), {
+        offerId: o.id,
+        productId: o.product_id,
+        title: o.product_title,
+        price: koboToNaira(o.unit_price_kobo || 0),
+        unitPrice: koboToNaira(o.unit_price_kobo || 0),
+        listingPrice: koboToNaira(o.listing_price_kobo || 0),
+        totalPrice: koboToNaira(o.total_price_kobo || 0),
+        quantity: Number(o.quantity || 1),
+        status: o.status || 'pending',
+        proposerId: o.proposer_id,
+        proposerRole: o.proposer_role,
+        parentOfferId: o.parent_offer_id || undefined,
+        note: o.note || undefined,
+        respondedAt: o.responded_at || undefined,
+        usedInOrderId: o.used_in_order_id || undefined,
+        isCustomPrice: Number(o.unit_price_kobo || 0) !== Number(o.listing_price_kobo || 0),
+      });
+    }
+
     const buyerReadMs = conv.buyer_last_read_at ? new Date(conv.buyer_last_read_at).getTime() : 0;
     const sellerReadMs = conv.seller_last_read_at ? new Date(conv.seller_last_read_at).getTime() : 0;
 
@@ -3810,6 +3890,16 @@ router.get('/chat/conversations/:id/messages', requireAuth, async (req: Authenti
             ? (() => { try { return JSON.parse(row.attachment); } catch { return undefined; } })()
             : row.attachment || undefined;
 
+        const rawPresetOffer =
+          row.preset_offer && typeof row.preset_offer === 'string'
+            ? (() => { try { return JSON.parse(row.preset_offer); } catch { return undefined; } })()
+            : row.preset_offer || undefined;
+
+        const mergedPresetOffer =
+          rawPresetOffer?.offerId && offerById.has(String(rawPresetOffer.offerId))
+            ? { ...rawPresetOffer, ...offerById.get(String(rawPresetOffer.offerId)) }
+            : rawPresetOffer;
+
         return {
           id: row.id,
           conversationId: row.conversation_id,
@@ -3822,7 +3912,7 @@ router.get('/chat/conversations/:id/messages', requireAuth, async (req: Authenti
           attachment: parsedAttachment,
           readByOther,
           isBlockedBypass: Boolean(row.is_blocked_bypass),
-          presetOffer: row.preset_offer || undefined,
+          presetOffer: mergedPresetOffer,
           createdAt: row.created_at,
           timestamp: row.created_at,
         };
@@ -3924,9 +4014,7 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
       if (fRow.conversation_id && fRow.conversation_id !== id) {
         return res.status(403).json({ status: false, message: 'This file is attached to a different conversation.' });
       }
-      if (!String(fRow.mime_type || '').startsWith('image/')) {
-        return res.status(400).json({ status: false, message: 'Only verified image attachments are permitted in chat.' });
-      }
+      const isImg = String(fRow.mime_type || '').startsWith('image/');
       await dbQuery('UPDATE shopit_files SET conversation_id = $1, is_public = false WHERE id = $2', [id, fileId]);
       attachmentMeta = {
         id: fRow.id,
@@ -3934,7 +4022,7 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
         originalName: fRow.original_name,
         mimeType: fRow.mime_type,
         sizeBytes: Number(fRow.size_bytes || 0),
-        kind: 'image',
+        kind: isImg ? 'image' : 'document',
       };
     }
 
@@ -4014,6 +4102,28 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
       ? new Date(insRes.rows[0].created_at).toISOString()
       : nowIso;
 
+    if (isBypass) {
+      const flagId = `flag_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      await dbQuery(
+        `INSERT INTO shopit_anti_bypass_flags (
+          id, user_id, user_name, user_role, conversation_id,
+          flag_type, reason, message_snippet, masked_snippet,
+          detected_patterns, file_deleted, status, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, 'chat_text_bypass', $6, $7, $8, $9::jsonb, false, 'pending', NOW(), NOW())`,
+        [
+          flagId,
+          user.userId,
+          senderDisplayName,
+          role,
+          id,
+          contactCheck.reason || 'Numbers or off-platform contact terms detected in chat text',
+          cleanContent.slice(0, 200),
+          cleanContent.replace(/\d/g, '#').slice(0, 200),
+          JSON.stringify(['chat_text_number_or_contact']),
+        ]
+      ).catch(() => {});
+    }
+
     const nextViolations = (parseInt(conv.bypass_violations_count, 10) || 0) + (isBypass ? 1 : 0);
     const readCursorColumn = conv.buyer_id === user.userId ? 'buyer_last_read_at' : 'seller_last_read_at';
     await dbQuery(
@@ -4026,7 +4136,7 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
       [lastMessagePreview.slice(0, 200), nextViolations, id]
     );
 
-    // Notify recipient in shopit_notifications (skip if recipient muted sender)
+    // Notify recipient in shopit_notifications (type = 'new_message')
     try {
       const recipientUserId = role === 'buyer' ? sellerUserId : conv.buyer_id;
       if (recipientUserId && recipientUserId !== user.userId) {
@@ -4041,12 +4151,13 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
             : lastMessagePreview.slice(0, 140);
           await dbQuery(
             `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
-             VALUES ($1, $2, $3, $4, 'info', false, '/chat', NOW())`,
+             VALUES ($1, $2, $3, $4, 'new_message', false, $5, NOW())`,
             [
               `notif_chat_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
               recipientUserId,
               notifTitle,
               notifBody,
+              `/chat?conversation=${encodeURIComponent(id)}`,
             ]
           );
           const recRes = await dbQuery(
@@ -4113,6 +4224,396 @@ router.post('/chat/conversations/:id/messages', requireAuth, async (req: Authent
   } catch (err: any) {
     console.error('[Chat Send Error]:', err?.message || err);
     return res.status(500).json({ status: false, message: 'Failed to send message.' });
+  }
+});
+
+// POST /api/chat/conversations/:id/offers - Propose a custom or preset price offer inside chat
+router.post('/chat/conversations/:id/offers', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const rl = await checkAndRecordRateLimit(`chat_offer:${user.userId}`, 30, 60 * 1000);
+    if (!rl.allowed) {
+      return res.status(429).json({ status: false, message: 'Submitting offers too quickly. Please wait a moment.' });
+    }
+
+    const { id } = req.params;
+    const check = rejectUnknownFields(req.body || {}, ['productId', 'unitPrice', 'quantity', 'parentOfferId', 'note']);
+    if (!check.ok) {
+      return res.status(400).json({ status: false, message: check.message });
+    }
+
+    const rawPrice = Number(check.obj.unitPrice);
+    const qty = Math.max(1, Math.min(50, Math.floor(Number(check.obj.quantity) || 1)));
+    const requestedProductId = check.obj.productId ? String(check.obj.productId).trim() : '';
+    const parentOfferId = check.obj.parentOfferId ? String(check.obj.parentOfferId).trim() : null;
+    const cleanNote = check.obj.note ? sanitizePlainText(check.obj.note, 200) : '';
+
+    if (!Number.isFinite(rawPrice) || rawPrice < 100 || rawPrice > 10_000_000) {
+      return res.status(400).json({ status: false, message: 'Offer price must be between ₦100 and ₦10,000,000.' });
+    }
+    if (cleanNote) {
+      const contactCheck = containsForbiddenContactInfo(cleanNote);
+      if (contactCheck.blocked || /\d/.test(cleanNote)) {
+        return res.status(400).json({
+          status: false,
+          message: contactCheck.reason || 'Numbers and contact links are not allowed inside the offer note.',
+        });
+      }
+    }
+
+    const unitPriceNaira = Math.round(rawPrice);
+    const unitPriceKobo = nairaToKobo(unitPriceNaira);
+    const totalPriceKobo = unitPriceKobo * qty;
+
+    const convRes = await dbQuery('SELECT * FROM shopit_chat_conversations WHERE id = $1 LIMIT 1', [id]);
+    if (convRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: 'Conversation not found.' });
+    }
+    const conv = convRes.rows[0];
+    const isBuyer = conv.buyer_id === user.userId;
+    const isSeller = isUserSellerOwner(user, conv.seller_id);
+    if (!isBuyer && !isSeller && user.role !== 'admin') {
+      return res.status(403).json({ status: false, message: 'Access denied to this conversation.' });
+    }
+    if (conv.is_chat_locked) {
+      return res.status(403).json({ status: false, message: 'This conversation is locked by safety moderation.' });
+    }
+
+    const sellerOwnerRes = await dbQuery(
+      'SELECT user_id, is_suspended FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1',
+      [conv.seller_id]
+    );
+    const sellerUserId = sellerOwnerRes.rows[0]?.user_id || conv.seller_id;
+    if (sellerOwnerRes.rows[0]?.is_suspended) {
+      return res.status(403).json({ status: false, message: 'Offers are disabled because this seller is currently suspended.' });
+    }
+
+    if (user.role !== 'admin') {
+      const blkRes = await dbQuery(
+        `SELECT id FROM shopit_blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1) LIMIT 1`,
+        [conv.buyer_id, sellerUserId]
+      );
+      if (blkRes.rows.length > 0) {
+        return res.status(403).json({ status: false, message: 'Messaging and offers are disabled because one user has blocked the other.' });
+      }
+    }
+
+    const targetProductId = requestedProductId || String(conv.product_id || '').trim();
+    if (!targetProductId) {
+      return res.status(400).json({ status: false, message: 'Please choose which product this offer is for.' });
+    }
+
+    const prodRes = await dbQuery(
+      'SELECT id, seller_id, title, seller_price_kobo, stock, is_sold_out FROM shopit_products WHERE id = $1 LIMIT 1',
+      [targetProductId]
+    );
+    if (prodRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: 'Product listing not found.' });
+    }
+    const prod = prodRes.rows[0];
+    if (prod.seller_id !== conv.seller_id && prod.seller_id !== sellerUserId) {
+      return res.status(403).json({ status: false, message: 'Selected product does not belong to this seller.' });
+    }
+    if (Boolean(prod.is_sold_out) || Number(prod.stock || 0) < qty) {
+      return res.status(400).json({ status: false, message: `"${prod.title}" only has ${Number(prod.stock || 0)} unit(s) left.` });
+    }
+
+    const listingPriceKobo = Number(prod.seller_price_kobo || unitPriceKobo);
+    const role: 'buyer' | 'seller' = isSeller ? 'seller' : 'buyer';
+    const senderMap = await batchLoadUserMeta([user.userId]);
+    const sMeta = senderMap.get(user.userId);
+    const senderDisplayName =
+      role === 'seller'
+        ? conv.seller_shop_name || sMeta?.displayName || 'Artisan'
+        : sMeta?.displayName || extractFirstName(user.name || 'Buyer');
+
+    const offerId = `offer_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const msgId = `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const isCounter = Boolean(parentOfferId);
+    const isCustomPrice = unitPriceKobo !== listingPriceKobo;
+
+    const presetOfferPayload = {
+      offerId,
+      productId: prod.id,
+      title: prod.title,
+      price: unitPriceNaira,
+      unitPrice: unitPriceNaira,
+      listingPrice: koboToNaira(listingPriceKobo),
+      totalPrice: koboToNaira(totalPriceKobo),
+      quantity: qty,
+      status: 'pending' as const,
+      proposerId: user.userId,
+      proposerRole: role,
+      ...(parentOfferId ? { parentOfferId } : {}),
+      ...(cleanNote ? { note: cleanNote } : {}),
+      isCustomPrice,
+    };
+
+    const msgContent = cleanNote
+      ? cleanNote
+      : `${isCounter ? 'Counter-offer' : 'Price offer'} on ${prod.title} (${qty} × ₦${unitPriceNaira.toLocaleString()})`;
+
+    await withTransaction(async client => {
+      if (parentOfferId) {
+        await client.query(
+          `UPDATE shopit_chat_offers
+           SET status = 'countered', responded_by = $1, responded_at = NOW(), updated_at = NOW()
+           WHERE id = $2 AND conversation_id = $3 AND status = 'pending'`,
+          [user.userId, parentOfferId, id]
+        );
+      }
+
+      await client.query(
+        `INSERT INTO shopit_chat_offers (
+          id, conversation_id, product_id, product_title, buyer_id, seller_id,
+          proposer_id, proposer_role, quantity, unit_price_kobo, total_price_kobo,
+          listing_price_kobo, status, parent_offer_id, note, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14, NOW(), NOW())`,
+        [
+          offerId,
+          id,
+          prod.id,
+          prod.title,
+          conv.buyer_id,
+          conv.seller_id,
+          user.userId,
+          role,
+          qty,
+          unitPriceKobo,
+          totalPriceKobo,
+          listingPriceKobo,
+          parentOfferId,
+          cleanNote || null,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO shopit_chat_messages (
+          id, conversation_id, sender_id, sender_role, sender_masked_name,
+          content, is_blocked_bypass, preset_offer, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, false, $7, NOW())`,
+        [msgId, id, user.userId, role, senderDisplayName, msgContent, JSON.stringify(presetOfferPayload)]
+      );
+
+      const readCol = isBuyer ? 'buyer_last_read_at' : 'seller_last_read_at';
+      await client.query(
+        `UPDATE shopit_chat_conversations
+         SET last_message = $1, last_message_at = NOW(), ${readCol} = NOW(), product_id = COALESCE(product_id, $2), product_title = COALESCE(product_title, $3)
+         WHERE id = $4`,
+        [`[Offer: ₦${unitPriceNaira.toLocaleString()} × ${qty}]`, prod.id, prod.title, id]
+      );
+    });
+
+    // Notify recipient via in-app notification
+    const recipientUserId = role === 'buyer' ? sellerUserId : conv.buyer_id;
+    if (recipientUserId && recipientUserId !== user.userId) {
+      await dbQuery(
+        `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+         VALUES ($1, $2, $3, $4, 'new_message', false, $5, NOW())`,
+        [
+          `notif_offer_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          recipientUserId,
+          `${isCounter ? 'Counter-Offer' : 'New Price Offer'} from ${senderDisplayName}`,
+          `₦${unitPriceNaira.toLocaleString()} each (×${qty}) for ${prod.title}. Open chat to accept or counter.`,
+          `/chat?conversation=${encodeURIComponent(id)}`,
+        ]
+      ).catch(() => {});
+    }
+
+    return res.status(201).json({
+      status: true,
+      offer: presetOfferPayload,
+      message: {
+        id: msgId,
+        conversationId: id,
+        senderId: user.userId,
+        senderRole: role,
+        senderDisplayName,
+        senderAvatarUrl: sMeta?.avatarUrl,
+        senderProfileSlug: sMeta?.profileSlug,
+        content: msgContent,
+        readByOther: false,
+        isBlockedBypass: false,
+        presetOffer: presetOfferPayload,
+        createdAt: new Date().toISOString(),
+        timestamp: new Date().toISOString(),
+      },
+    });
+  } catch (err: any) {
+    console.error('[Chat Offer Create Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to send price offer.' });
+  }
+});
+
+// PATCH /api/chat/conversations/:id/offers/:offerId - Accept, decline, or withdraw an offer
+router.patch('/chat/conversations/:id/offers/:offerId', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const { id, offerId } = req.params;
+    const action = String(req.body?.action || '').trim().toLowerCase();
+    if (!['accept', 'decline', 'cancel'].includes(action)) {
+      return res.status(400).json({ status: false, message: 'Offer action must be accept, decline, or cancel.' });
+    }
+
+    const convRes = await dbQuery('SELECT * FROM shopit_chat_conversations WHERE id = $1 LIMIT 1', [id]);
+    if (convRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: 'Conversation not found.' });
+    }
+    const conv = convRes.rows[0];
+    const isBuyer = conv.buyer_id === user.userId;
+    const isSeller = isUserSellerOwner(user, conv.seller_id);
+    if (!isBuyer && !isSeller && user.role !== 'admin') {
+      return res.status(403).json({ status: false, message: 'Access denied to this conversation.' });
+    }
+
+    const sellerOwnerRes = await dbQuery(
+      'SELECT user_id FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1',
+      [conv.seller_id]
+    );
+    const sellerUserId = sellerOwnerRes.rows[0]?.user_id || conv.seller_id;
+
+    const role: 'buyer' | 'seller' = isSeller ? 'seller' : 'buyer';
+    const senderMap = await batchLoadUserMeta([user.userId]);
+    const sMeta = senderMap.get(user.userId);
+    const actorDisplayName =
+      role === 'seller'
+        ? conv.seller_shop_name || sMeta?.displayName || 'Artisan'
+        : sMeta?.displayName || extractFirstName(user.name || 'Buyer');
+
+    const txResult = await withTransaction(async client => {
+      const oRes = await client.query(
+        'SELECT * FROM shopit_chat_offers WHERE id = $1 AND conversation_id = $2 FOR UPDATE',
+        [offerId, id]
+      );
+      if (oRes.rows.length === 0) {
+        return { code: 404, body: { status: false, message: 'Offer not found in this conversation.' } };
+      }
+      const offer = oRes.rows[0];
+      if (offer.status !== 'pending') {
+        return { code: 409, body: { status: false, message: `Offer has already been marked as '${offer.status}'.` } };
+      }
+
+      if (action === 'cancel') {
+        if (offer.proposer_id !== user.userId && user.role !== 'admin') {
+          return { code: 403, body: { status: false, message: 'Only the sender can withdraw a pending offer.' } };
+        }
+      } else if (offer.proposer_id === user.userId && user.role !== 'admin') {
+        return { code: 403, body: { status: false, message: 'Wait for the other party to accept or decline your offer.' } };
+      }
+
+      const nextStatus = action === 'accept' ? 'accepted' : action === 'decline' ? 'declined' : 'cancelled';
+
+      if (nextStatus === 'accepted') {
+        await client.query(
+          `UPDATE shopit_chat_offers
+           SET status = 'superseded', updated_at = NOW()
+           WHERE conversation_id = $1 AND product_id = $2 AND status = 'accepted' AND id != $3`,
+          [id, offer.product_id, offerId]
+        );
+      }
+
+      await client.query(
+        `UPDATE shopit_chat_offers
+         SET status = $1, responded_by = $2, responded_at = NOW(), updated_at = NOW()
+         WHERE id = $3`,
+        [nextStatus, user.userId, offerId]
+      );
+
+      const unitPriceNaira = koboToNaira(offer.unit_price_kobo || 0);
+      const totalPriceNaira = koboToNaira(offer.total_price_kobo || 0);
+      const updatedPresetPayload = {
+        offerId: offer.id,
+        productId: offer.product_id,
+        title: offer.product_title,
+        price: unitPriceNaira,
+        unitPrice: unitPriceNaira,
+        listingPrice: koboToNaira(offer.listing_price_kobo || 0),
+        totalPrice: totalPriceNaira,
+        quantity: Number(offer.quantity || 1),
+        status: nextStatus,
+        proposerId: offer.proposer_id,
+        proposerRole: offer.proposer_role,
+        respondedAt: new Date().toISOString(),
+        isCustomPrice: Number(offer.unit_price_kobo || 0) !== Number(offer.listing_price_kobo || 0),
+      };
+
+      const msgId = `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const statusVerb =
+        nextStatus === 'accepted'
+          ? `accepted the offer of ₦${unitPriceNaira.toLocaleString()} × ${offer.quantity} for ${offer.product_title}`
+          : nextStatus === 'declined'
+            ? `declined the offer for ${offer.product_title}`
+            : `withdrew the offer for ${offer.product_title}`;
+
+      await client.query(
+        `INSERT INTO shopit_chat_messages (
+          id, conversation_id, sender_id, sender_role, sender_masked_name,
+          content, is_blocked_bypass, preset_offer, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, false, $7, NOW())`,
+        [
+          msgId,
+          id,
+          user.userId,
+          role,
+          actorDisplayName,
+          `${actorDisplayName} ${statusVerb}.`,
+          JSON.stringify(updatedPresetPayload),
+        ]
+      );
+
+      const readCol = isBuyer ? 'buyer_last_read_at' : 'seller_last_read_at';
+      await client.query(
+        `UPDATE shopit_chat_conversations SET last_message = $1, last_message_at = NOW(), ${readCol} = NOW() WHERE id = $2`,
+        [`Offer ${nextStatus}: ₦${unitPriceNaira.toLocaleString()}`, id]
+      );
+
+      return {
+        code: 200,
+        body: {
+          status: true,
+          offer: updatedPresetPayload,
+          message: {
+            id: msgId,
+            conversationId: id,
+            senderId: user.userId,
+            senderRole: role,
+            senderDisplayName: actorDisplayName,
+            senderAvatarUrl: sMeta?.avatarUrl,
+            senderProfileSlug: sMeta?.profileSlug,
+            content: `${actorDisplayName} ${statusVerb}.`,
+            readByOther: false,
+            isBlockedBypass: false,
+            presetOffer: updatedPresetPayload,
+            createdAt: new Date().toISOString(),
+            timestamp: new Date().toISOString(),
+          },
+        },
+        notifyUserId: offer.proposer_id !== user.userId ? offer.proposer_id : (role === 'buyer' ? sellerUserId : conv.buyer_id),
+        nextStatus,
+        productTitle: offer.product_title,
+        unitPriceNaira,
+      };
+    });
+
+    if (txResult.code === 200 && (txResult as any).notifyUserId) {
+      const info = txResult as any;
+      await dbQuery(
+        `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+         VALUES ($1, $2, $3, $4, 'new_message', false, $5, NOW())`,
+        [
+          `notif_offerresp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          info.notifyUserId,
+          `Offer ${info.nextStatus === 'accepted' ? 'Accepted!' : info.nextStatus === 'declined' ? 'Declined' : 'Withdrawn'}`,
+          `${actorDisplayName} ${info.nextStatus} the ₦${info.unitPriceNaira.toLocaleString()} offer for ${info.productTitle}.`,
+          `/chat?conversation=${encodeURIComponent(id)}`,
+        ]
+      ).catch(() => {});
+    }
+
+    return res.status(txResult.code).json(txResult.body);
+  } catch (err: any) {
+    console.error('[Chat Offer Respond Error]:', err?.message || err);
+    return res.status(500).json({ status: false, message: 'Failed to update price offer.' });
   }
 });
 

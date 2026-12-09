@@ -59,10 +59,42 @@ export const SellerDashboard: React.FC = () => {
     notify,
     currentUser,
     paymentsEnabled,
+    sellerDashboardTab,
+    setSellerDashboardTab,
+    highlightedOrderId,
+    setHighlightedOrderId,
   } = useApp();
 
-  const [dashboardTab, setDashboardTab] = useState<'inventory' | 'orders' | 'wallet'>('inventory');
+  const [dashboardTab, setDashboardTab] = useState<'inventory' | 'orders' | 'wallet'>(
+    sellerDashboardTab || 'inventory'
+  );
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+
+  React.useEffect(() => {
+    if (sellerDashboardTab) {
+      setDashboardTab(sellerDashboardTab);
+    }
+  }, [sellerDashboardTab]);
+
+  React.useEffect(() => {
+    if (!highlightedOrderId) return;
+    const match = orders.find(o => o.id === highlightedOrderId);
+    if (!match) return;
+    setDashboardTab('orders');
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`seller-order-${match.id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedOrderId(null);
+    }, 5000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightedOrderId, orders, setHighlightedOrderId]);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
 
   // Verification modal state
@@ -642,7 +674,10 @@ export const SellerDashboard: React.FC = () => {
       {/* Dashboard Section Switcher (Inventory vs Orders vs Wallet) */}
       <div className="flex border-b border-slate-200 dark:border-[#27272A] gap-2 sm:gap-6 text-xs sm:text-sm overflow-x-auto">
         <button
-          onClick={() => setDashboardTab('inventory')}
+          onClick={() => {
+            setDashboardTab('inventory');
+            setSellerDashboardTab('inventory');
+          }}
           className={`pb-3 font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             dashboardTab === 'inventory'
               ? 'border-[#FF6B00] text-slate-900 dark:text-white'
@@ -654,7 +689,10 @@ export const SellerDashboard: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setDashboardTab('orders')}
+          onClick={() => {
+            setDashboardTab('orders');
+            setSellerDashboardTab('orders');
+          }}
           className={`pb-3 font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             dashboardTab === 'orders'
               ? 'border-[#FF6B00] text-slate-900 dark:text-white'
@@ -663,13 +701,16 @@ export const SellerDashboard: React.FC = () => {
         >
           <Inbox className="w-4 h-4" />
           <span>Fulfillment ({sellerOrders.length})</span>
-          {sellerOrders.filter(o => o.status === 'paid').length > 0 && (
+          {sellerOrders.filter(o => o.status === 'paid' || o.status === 'confirmed').length > 0 && (
             <span className="w-2 h-2 rounded-full bg-[#FF6B00]" />
           )}
         </button>
 
         <button
-          onClick={() => setDashboardTab('wallet')}
+          onClick={() => {
+            setDashboardTab('wallet');
+            setSellerDashboardTab('wallet');
+          }}
           className={`pb-3 font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             dashboardTab === 'wallet'
               ? 'border-[#FF6B00] text-slate-900 dark:text-white'
@@ -677,7 +718,7 @@ export const SellerDashboard: React.FC = () => {
           }`}
         >
           <Wallet className="w-4 h-4" />
-          <span>Wallet & Payouts</span>
+          <span>Wallet &amp; Payouts</span>
         </button>
       </div>
 
@@ -835,7 +876,12 @@ export const SellerDashboard: React.FC = () => {
                 return (
                   <div
                     key={order.id}
-                    className="bg-white dark:bg-[#15161C] rounded-3xl border border-slate-200 dark:border-[#27272A] p-5 space-y-4 shadow-xs"
+                    id={`seller-order-${order.id}`}
+                    className={`bg-white dark:bg-[#15161C] rounded-3xl border p-5 space-y-4 shadow-xs transition-all ${
+                      highlightedOrderId === order.id
+                        ? 'border-[#FF6B00] ring-2 ring-[#FF6B00]/30'
+                        : 'border-slate-200 dark:border-[#27272A]'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-[#27272A] text-xs">
                       <div className="flex items-center gap-2 flex-wrap min-w-0">
@@ -860,12 +906,16 @@ export const SellerDashboard: React.FC = () => {
                           className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
                             order.status === 'completed'
                               ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-[#9FE870]'
+                              : order.status === 'delivered'
+                              ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-300'
+                              : order.status === 'confirmed'
+                              ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-900 dark:text-sky-300'
                               : order.status === 'paid'
                               ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300'
                               : 'bg-slate-100 dark:bg-[#1E2028] text-slate-800 dark:text-[#D4D4D8]'
                           }`}
                         >
-                          {order.status.toUpperCase()}
+                          {order.status === 'paid' ? 'PLACED' : order.status.toUpperCase()}
                         </span>
                       </div>
                     </div>
@@ -919,51 +969,68 @@ export const SellerDashboard: React.FC = () => {
                     {/* Fulfillment Buttons for Seller */}
                     <div className="pt-3 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-end gap-2 text-xs">
                       {order.status === 'paid' && (
-                        <button
-                          onClick={() => {
-                            setPackPhotoUrl('');
-                            setPackingOrder(order);
-                          }}
-                          className="px-4 py-2.5 bg-slate-900 dark:bg-[#9FE870] hover:bg-slate-800 dark:hover:bg-[#AEF083] text-white dark:text-[#111111] font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
-                        >
-                          <Camera className="w-3.5 h-3.5 shrink-0" />
-                          <span>Upload Packing Photo &amp; Mark Packed</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPackPhotoUrl('');
+                              setPackingOrder(order);
+                            }}
+                            className="px-4 py-2.5 bg-slate-100 dark:bg-[#1E2028] hover:bg-slate-200 dark:hover:bg-[#27272A] text-slate-800 dark:text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
+                          >
+                            <Camera className="w-3.5 h-3.5 shrink-0" />
+                            <span>Upload Packing Photo</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateOrderStatus(order.id, 'confirmed')}
+                            className="px-4 py-2.5 bg-slate-900 dark:bg-[#9FE870] hover:bg-slate-800 dark:hover:bg-[#AEF083] text-white dark:text-[#111111] font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>Confirm Order</span>
+                          </button>
+                        </>
                       )}
 
-                      {order.status === 'packed' && (
-                        <button
-                          onClick={() => updateOrderStatus(order.id, 'shipped')}
-                          className="px-4 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
-                        >
-                          <Truck className="w-3.5 h-3.5 shrink-0" />
-                          <span>Mark Out for Delivery</span>
-                        </button>
-                      )}
-
-                      {order.status === 'shipped' && (
-                        <button
-                          onClick={() => {
-                            setHandshakePin('');
-                            setHandshakeOrder(order);
-                          }}
-                          className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Confirm Delivery with Handshake OTP</span>
-                        </button>
+                      {(order.status === 'confirmed' || order.status === 'packed' || order.status === 'shipped') && (
+                        <>
+                          {!order.packedPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPackPhotoUrl('');
+                                setPackingOrder(order);
+                              }}
+                              className="px-4 py-2.5 bg-slate-100 dark:bg-[#1E2028] hover:bg-slate-200 dark:hover:bg-[#27272A] text-slate-800 dark:text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
+                            >
+                              <Camera className="w-3.5 h-3.5 shrink-0" />
+                              <span>Upload Packing Photo</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHandshakePin('');
+                              setHandshakeOrder(order);
+                            }}
+                            className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-full flex items-center gap-1.5 transition-colors min-h-[40px]"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Mark Delivered (Handshake PIN)</span>
+                          </button>
+                        </>
                       )}
 
                       {order.status === 'delivered' && (
                         <span className="text-xs text-amber-800 dark:text-amber-300 font-medium">
-                          Awaiting buyer confirmation (or 5-day auto-release)
+                          Delivered · Awaiting buyer confirmation to complete (or 5-day auto-release)
                         </span>
                       )}
 
                       {order.status === 'completed' && (
                         <span className="text-xs text-emerald-800 dark:text-[#9FE870] font-bold flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
-                          <span>Funds Released to Your Available Balance</span>
+                          <span>Completed · Funds Released to Your Available Balance</span>
                         </span>
                       )}
                     </div>

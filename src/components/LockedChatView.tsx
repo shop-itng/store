@@ -49,6 +49,11 @@ export const LockedChatView: React.FC = () => {
     setActiveConversationId,
     loadConversationMessages,
     sendMessage,
+    sendChatOffer,
+    respondToChatOffer,
+    refreshConversations,
+    pendingOfferComposer,
+    setPendingOfferComposer,
     setActiveView,
     openCheckoutModal,
     openAuthModal,
@@ -67,9 +72,23 @@ export const LockedChatView: React.FC = () => {
   const [convSearch, setConvSearch] = useState('');
   const [selectedQuantity, setSelectedQuantity] = useState<number>(1);
   const [selectedPrice, setSelectedPrice] = useState<number>(1000);
+  const [customPriceInput, setCustomPriceInput] = useState<string>('1000');
+  const [customQuantityInput, setCustomQuantityInput] = useState<string>('1');
+  const [offerNote, setOfferNote] = useState<string>('');
+  const [offerNoteWarning, setOfferNoteWarning] = useState<string | null>(null);
+  const [counteringOffer, setCounteringOffer] = useState<{
+    offerId: string;
+    productId?: string;
+    title?: string;
+    senderDisplayName: string;
+    price: number;
+    quantity: number;
+  } | null>(null);
+  const [offerActionBusyId, setOfferActionBusyId] = useState<string | null>(null);
   const [showOfferPicker, setShowOfferPicker] = useState<boolean>(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
   const [numberWarning, setNumberWarning] = useState<string | null>(null);
+  const [uploadBlockAlert, setUploadBlockAlert] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [sending, setSending] = useState(false);
 
@@ -118,10 +137,27 @@ export const LockedChatView: React.FC = () => {
   useEffect(() => {
     setPendingAttachment(null);
     setBlockConfirmOpen(false);
+    setUploadBlockAlert(null);
+    setCounteringOffer(null);
     if (activeConv?.id && currentUser?.id) {
       void loadConversationMessages(activeConv.id);
     }
   }, [activeConv?.id, currentUser?.id]);
+
+  useEffect(() => {
+    if (matchedProduct && !counteringOffer) {
+      const base = Math.max(100, Math.round(matchedProduct.sellerPrice || 1000));
+      setSelectedPrice(base);
+      setCustomPriceInput(String(base));
+    }
+  }, [matchedProduct?.id]);
+
+  useEffect(() => {
+    if (pendingOfferComposer && activeConv && !activeConv.isBlocked && !activeConv.isChatLocked) {
+      setShowOfferPicker(true);
+      setPendingOfferComposer(false);
+    }
+  }, [pendingOfferComposer, activeConv?.id, setPendingOfferComposer]);
 
   useEffect(() => {
     if (activeConversationId) {
@@ -189,6 +225,7 @@ export const LockedChatView: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !activeConv) return;
+    setUploadBlockAlert(null);
     setIsUploadingFile(true);
     try {
       const uploaded = await uploadFileToServer(file, 'chat', { conversationId: activeConv.id });
@@ -200,9 +237,16 @@ export const LockedChatView: React.FC = () => {
         sizeBytes: uploaded.sizeBytes,
         kind: uploaded.kind,
       });
-      notify('File attached and ready to send.', 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to upload file attachment.', 'error');
+      notify('File attached and scanned clean.', 'success');
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : 'Unable to upload file attachment.';
+      if (err?.flagged || err?.deleted) {
+        setUploadBlockAlert(
+          `${msg} Numbers and contact details inside pictures or documents are blocked and automatically deleted.`
+        );
+        void refreshConversations();
+      }
+      notify(msg, 'error');
     } finally {
       setIsUploadingFile(false);
     }
@@ -216,7 +260,7 @@ export const LockedChatView: React.FC = () => {
     if (inputContent.trim()) {
       const check = checkNumbersInText(inputContent);
       if (check.hasNumber) {
-        notify('Numbers and number words are blocked in chat. Use the preset buttons below.', 'error');
+        notify('Numbers and number words are blocked in chat. Use the Offer button below for prices.', 'error');
         return;
       }
     }
@@ -234,33 +278,97 @@ export const LockedChatView: React.FC = () => {
       setInputContent('');
       setPendingAttachment(null);
       setNumberWarning(null);
+      setUploadBlockAlert(null);
+    }
+  };
+
+  const handleOfferPriceSelect = (price: number) => {
+    const clean = Math.max(100, Math.min(10_000_000, Math.round(price)));
+    setSelectedPrice(clean);
+    setCustomPriceInput(String(clean));
+  };
+
+  const handleOfferQuantitySelect = (qty: number) => {
+    const clean = Math.max(1, Math.min(50, Math.round(qty)));
+    setSelectedQuantity(clean);
+    setCustomQuantityInput(String(clean));
+  };
+
+  const handleOfferNoteChange = (text: string) => {
+    setOfferNote(text);
+    const check = checkNumbersInText(text);
+    if (check.hasNumber) {
+      setOfferNoteWarning('Offer notes cannot contain numbers or contact info — put your price in the unit price field above.');
+    } else {
+      setOfferNoteWarning(null);
     }
   };
 
   const handleSendOffer = async () => {
     if (!activeConv || sending) return;
-    const itemTitle = matchedProduct?.title || activeConv.productTitle || 'Item';
-    const totalAmount = selectedPrice * selectedQuantity;
+    const numericPrice = Math.round(Number(customPriceInput || selectedPrice));
+    const numericQty = Math.round(Number(customQuantityInput || selectedQuantity));
 
-    const offerSummary = `Offer Proposed: ${selectedQuantity} unit(s) at preset price of ₦${selectedPrice.toLocaleString()} each (Total: ₦${totalAmount.toLocaleString()})`;
+    if (!Number.isFinite(numericPrice) || numericPrice < 100 || numericPrice > 10_000_000) {
+      notify('Enter a unit price between ₦100 and ₦10,000,000.', 'error');
+      return;
+    }
+    if (!Number.isFinite(numericQty) || numericQty < 1 || numericQty > 50) {
+      notify('Quantity must be between 1 and 50.', 'error');
+      return;
+    }
+    if (offerNote.trim() && checkNumbersInText(offerNote).hasNumber) {
+      notify('Remove numbers from the offer note and put your price in the unit price box.', 'error');
+      return;
+    }
 
+    setSelectedPrice(numericPrice);
+    setSelectedQuantity(numericQty);
     setSending(true);
-    const res = await sendMessage(
-      activeConv.id,
-      offerSummary,
-      undefined,
-      {
-        price: selectedPrice,
-        quantity: selectedQuantity,
-        title: itemTitle,
-      }
-    );
+    const res = await sendChatOffer({
+      conversationId: activeConv.id,
+      productId: counteringOffer?.productId || activeConv.productId || matchedProduct?.id,
+      unitPrice: numericPrice,
+      quantity: numericQty,
+      parentOfferId: counteringOffer?.offerId,
+      note: offerNote.trim() || undefined,
+    });
     setSending(false);
 
-    if (res.success) {
+    if (res.status) {
       setShowOfferPicker(false);
-      notify(`Offer of ₦${selectedPrice.toLocaleString()} (Qty: ${selectedQuantity}) sent!`, 'success');
+      setCounteringOffer(null);
+      setOfferNote('');
+      setOfferNoteWarning(null);
     }
+  };
+
+  const handleRespondOffer = async (offerId: string, action: 'accept' | 'decline' | 'cancel') => {
+    if (!activeConv || offerActionBusyId) return;
+    setOfferActionBusyId(offerId);
+    await respondToChatOffer({
+      conversationId: activeConv.id,
+      offerId,
+      action,
+    });
+    setOfferActionBusyId(null);
+  };
+
+  const handleOpenCounterOffer = (msg: ChatMessage) => {
+    if (!msg.presetOffer?.offerId) return;
+    const unitPrice = Math.max(100, Math.round(msg.presetOffer.unitPrice ?? msg.presetOffer.price ?? 1000));
+    const qty = Math.max(1, Math.min(50, Math.round(msg.presetOffer.quantity || 1)));
+    setCounteringOffer({
+      offerId: msg.presetOffer.offerId,
+      productId: msg.presetOffer.productId || activeConv?.productId,
+      title: msg.presetOffer.title || activeConv?.productTitle,
+      senderDisplayName: msg.senderDisplayName,
+      price: unitPrice,
+      quantity: qty,
+    });
+    handleOfferPriceSelect(unitPrice);
+    handleOfferQuantitySelect(qty);
+    setShowOfferPicker(true);
   };
 
   const handleAcceptOffer = async (msg: ChatMessage) => {
@@ -270,10 +378,13 @@ export const LockedChatView: React.FC = () => {
       return;
     }
 
-    let targetProduct = matchedProduct;
-    if (!targetProduct && activeConv.productId) {
+    const offerProductId = msg.presetOffer.productId || activeConv.productId;
+    let targetProduct = offerProductId
+      ? products.find(p => p.id === offerProductId) || matchedProduct
+      : matchedProduct;
+    if (!targetProduct && offerProductId) {
       try {
-        const res = await fetch(`/api/products/${encodeURIComponent(activeConv.productId)}`, {
+        const res = await fetch(`/api/products/${encodeURIComponent(offerProductId)}`, {
           credentials: 'include',
         });
         const data = await res.json().catch(() => ({}));
@@ -296,24 +407,23 @@ export const LockedChatView: React.FC = () => {
     }
 
     const qty = Math.max(1, Math.min(msg.presetOffer.quantity || 1, targetProduct.stock));
+    const agreedUnit =
+      msg.presetOffer.offerId && msg.presetOffer.status === 'accepted'
+        ? Math.max(100, Math.round(msg.presetOffer.unitPrice ?? msg.presetOffer.price))
+        : undefined;
+
     addToCart({
-      id: `cart_offer_${Date.now()}`,
+      id: `cart_offer_${msg.presetOffer.offerId || Date.now()}`,
       product: targetProduct,
       quantity: qty,
       deliveryMethod: 'pickup',
+      ...(msg.presetOffer.offerId && msg.presetOffer.status === 'accepted'
+        ? {
+            acceptedOfferId: msg.presetOffer.offerId,
+            negotiatedUnitPrice: agreedUnit,
+          }
+        : {}),
     });
-
-    if (
-      msg.presetOffer.price !== targetProduct.displayPrice &&
-      msg.presetOffer.price !== targetProduct.sellerPrice
-    ) {
-      notify(
-        paymentsEnabled
-          ? `Added to bag! Checkout uses the verified listing price (₦${targetProduct.displayPrice.toLocaleString()}). Ask the seller to update the listing price if a discount was agreed.`
-          : `Added to bag at the listing price (₦${targetProduct.displayPrice.toLocaleString()}). You can arrange directly with the seller here in chat.`,
-        'info'
-      );
-    }
 
     if (paymentsEnabled) {
       openCheckoutModal();
@@ -580,12 +690,15 @@ export const LockedChatView: React.FC = () => {
               {/* Security Rule Notice Banner */}
               <div className="px-3.5 py-2 bg-[#FBFBFC] dark:bg-[#1E2028] border-b border-[#E4E4E7] dark:border-[#27272A] text-[11px] text-[#52525B] dark:text-[#A1A1AA] flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0 flex-1">
-                  <strong>Rule:</strong> Digits and number words are blocked in text. Use preset chips to propose offers!
+                  <strong>Rule:</strong> Numbers in plain chat, pictures &amp; documents are blocked. Negotiate any custom or preset price using the Offer builder!
                 </span>
                 {!isThreadDisabled && (
                   <button
                     type="button"
-                    onClick={() => setShowOfferPicker(!showOfferPicker)}
+                    onClick={() => {
+                      setCounteringOffer(null);
+                      setShowOfferPicker(!showOfferPicker);
+                    }}
                     className="px-3 py-1.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white text-[10px] font-black rounded-full transition-colors shadow-2xs whitespace-nowrap shrink-0"
                   >
                     {showOfferPicker ? 'Close Offer' : '+ Make Offer'}
@@ -605,60 +718,158 @@ export const LockedChatView: React.FC = () => {
                 </div>
               )}
 
-              {/* Preset Price & Quantity Picker Panel */}
+              {/* Inbuilt Price Selection & Custom Offer Panel */}
               {showOfferPicker && !isThreadDisabled && (
                 <div className="p-4 bg-[#FFF4EC] dark:bg-[#1E2028] border-b border-[#FED7AA] dark:border-[#27272A] space-y-3.5 animate-fade-in">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-[#111111] dark:text-white flex items-center gap-1.5">
-                      <Tag className="w-3.5 h-3.5 text-[#FF6B00]" />
-                      <span>Select Preset Offer (Never Typed)</span>
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-black text-[#111111] dark:text-white flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-[#FF6B00] shrink-0" />
+                        <span>
+                          {counteringOffer
+                            ? `Counter Offer to ${counteringOffer.senderDisplayName}`
+                            : 'Propose or Negotiate Price'}
+                        </span>
+                      </span>
+                      {counteringOffer && (
+                        <p className="text-[10px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                          Previous offer: ₦{counteringOffer.price.toLocaleString()} × {counteringOffer.quantity}
+                        </p>
+                      )}
+                    </div>
                     <button
-                      onClick={() => setShowOfferPicker(false)}
-                      className="text-[#71717A] hover:text-[#111111] dark:hover:text-white"
+                      type="button"
+                      onClick={() => {
+                        setShowOfferPicker(false);
+                        setCounteringOffer(null);
+                      }}
+                      className="text-[#71717A] hover:text-[#111111] dark:hover:text-white p-1"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
 
-                  {/* Quantity Chips */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-[#111111] dark:text-white mb-1">
-                      1. Pick Quantity:
+                  {/* Quantity Selection (Preset Chips + Custom Input) */}
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-[#111111] dark:text-white">
+                      1. Quantity (pick preset or type custom):
                     </label>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {PRESET_QUANTITIES.map(qty => (
                         <button
                           key={qty}
                           type="button"
-                          onClick={() => setSelectedQuantity(qty)}
-                          className={`px-3 py-1 text-xs font-bold rounded-lg border transition-all ${
+                          onClick={() => handleOfferQuantitySelect(qty)}
+                          className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-all ${
                             selectedQuantity === qty
                               ? 'bg-[#111111] text-white border-[#111111]'
-                              : 'bg-white text-[#111111] border-[#FED7AA] hover:bg-white/80'
+                              : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-[#FED7AA] dark:border-[#27272A] hover:border-[#FF6B00]'
                           }`}
                         >
-                          {qty} {qty === 1 ? 'unit' : 'units'}
+                          {qty}
                         </button>
                       ))}
+                      <div className="flex items-center gap-1.5 ml-auto sm:ml-1">
+                        <span className="text-[10px] font-bold text-[#71717A] dark:text-[#A1A1AA]">Qty:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={customQuantityInput}
+                          onChange={e => {
+                            setCustomQuantityInput(e.target.value);
+                            const n = Number(e.target.value);
+                            if (Number.isFinite(n) && n >= 1) {
+                              setSelectedQuantity(Math.min(50, Math.round(n)));
+                            }
+                          }}
+                          aria-label="Custom quantity"
+                          className="w-16 h-8 px-2 rounded-lg border border-[#FED7AA] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-xs font-bold text-[#111111] dark:text-white tabular-nums focus:outline-none focus:border-[#FF6B00]"
+                        />
+                      </div>
                     </div>
                   </div>
 
-                  {/* Price Chips */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-[#111111] dark:text-white mb-1">
-                      2. Pick Preset Unit Price (₦):
-                    </label>
+                  {/* Unit Price Selection (Custom Numeric Input + Dynamic & Preset Chips) */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="chat-custom-unit-price"
+                        className="text-[11px] font-bold text-[#111111] dark:text-white"
+                      >
+                        2. Unit Price (₦) — enter custom price or tap preset:
+                      </label>
+                      {matchedProduct && (
+                        <span className="text-[10px] font-bold text-[#52525B] dark:text-[#A1A1AA]">
+                          Listing seller price: ₦{matchedProduct.sellerPrice.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-[#FF6B00]">
+                          ₦
+                        </span>
+                        <input
+                          id="chat-custom-unit-price"
+                          type="number"
+                          min={100}
+                          max={10000000}
+                          step={50}
+                          value={customPriceInput}
+                          onChange={e => {
+                            setCustomPriceInput(e.target.value);
+                            const n = Number(e.target.value);
+                            if (Number.isFinite(n) && n >= 100) {
+                              setSelectedPrice(Math.round(n));
+                            }
+                          }}
+                          placeholder="Enter your custom price in Naira"
+                          className="w-full h-10 pl-7 pr-3 rounded-xl border-2 border-[#FF6B00]/50 dark:border-[#FF6B00]/60 bg-white dark:bg-[#15161C] text-sm font-black text-[#111111] dark:text-white tabular-nums focus:outline-none focus:border-[#FF6B00]"
+                        />
+                      </div>
+                      {matchedProduct && matchedProduct.sellerPrice > 0 && selectedPrice !== matchedProduct.sellerPrice && (
+                        <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#15161C] border border-[#FED7AA] dark:border-[#27272A] text-[10px] font-bold text-[#FF6B00] shrink-0">
+                          {selectedPrice < matchedProduct.sellerPrice
+                            ? `-${Math.round(((matchedProduct.sellerPrice - selectedPrice) / matchedProduct.sellerPrice) * 100)}% vs listing`
+                            : `+${Math.round(((selectedPrice - matchedProduct.sellerPrice) / matchedProduct.sellerPrice) * 100)}% vs listing`}
+                        </span>
+                      )}
+                    </div>
+
                     <div className="flex flex-wrap gap-1.5">
+                      {matchedProduct && matchedProduct.sellerPrice >= 200 && (
+                        <>
+                          {[
+                            { label: '-20%', val: Math.max(100, Math.round((matchedProduct.sellerPrice * 0.8) / 50) * 50) },
+                            { label: '-10%', val: Math.max(100, Math.round((matchedProduct.sellerPrice * 0.9) / 50) * 50) },
+                            { label: 'Listing', val: Math.round(matchedProduct.sellerPrice) },
+                          ].map(opt => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => handleOfferPriceSelect(opt.val)}
+                              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all ${
+                                selectedPrice === opt.val
+                                  ? 'bg-[#111111] text-[#9FE870] border-[#111111]'
+                                  : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-[#FED7AA] dark:border-[#27272A]'
+                              }`}
+                            >
+                              {opt.label} (₦{opt.val.toLocaleString()})
+                            </button>
+                          ))}
+                        </>
+                      )}
                       {PRESET_PRICES.map(price => (
                         <button
                           key={price}
                           type="button"
-                          onClick={() => setSelectedPrice(price)}
-                          className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition-all ${
+                          onClick={() => handleOfferPriceSelect(price)}
+                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all ${
                             selectedPrice === price
                               ? 'bg-[#FF6B00] text-white border-[#FF6B00] shadow-xs'
-                              : 'bg-white text-[#111111] border-[#FED7AA] hover:bg-white/80'
+                              : 'bg-white dark:bg-[#15161C] text-[#111111] dark:text-white border-[#FED7AA] dark:border-[#27272A] hover:border-[#FF6B00]'
                           }`}
                         >
                           ₦{price.toLocaleString()}
@@ -667,23 +878,44 @@ export const LockedChatView: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Optional Note (numbers blocked) */}
+                  <div>
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={offerNote}
+                      onChange={e => handleOfferNoteChange(e.target.value)}
+                      placeholder="Optional note in words (e.g. Custom colour request, no numbers)..."
+                      className="w-full h-9 px-3 rounded-xl border border-[#FED7AA] dark:border-[#27272A] bg-white dark:bg-[#15161C] text-xs text-[#111111] dark:text-white focus:outline-none focus:border-[#FF6B00]"
+                    />
+                    {offerNoteWarning && (
+                      <p className="text-[10px] font-semibold text-rose-600 mt-1">{offerNoteWarning}</p>
+                    )}
+                  </div>
+
                   {/* Summary & Submit */}
-                  <div className="pt-2 border-t border-[#FED7AA] dark:border-[#27272A] flex items-center justify-between">
+                  <div className="pt-2 border-t border-[#FED7AA] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs">
                       <span className="text-[#71717A] dark:text-[#A1A1AA]">{trustCopy.chatOfferTotalLabel} </span>
-                      <strong className="text-[#111111] dark:text-white text-sm font-black">
-                        ₦{(selectedPrice * selectedQuantity).toLocaleString()}
+                      <strong className="text-[#111111] dark:text-white text-sm font-black tabular-nums">
+                        ₦{(Math.max(0, Number(customPriceInput || selectedPrice) || 0) * Math.max(1, Number(customQuantityInput || selectedQuantity) || 1)).toLocaleString()}
                       </strong>
                     </div>
 
                     <button
                       type="button"
-                      disabled={sending}
-                      onClick={handleSendOffer}
+                      disabled={sending || Boolean(offerNoteWarning)}
+                      onClick={() => void handleSendOffer()}
                       className="px-4 py-2 bg-[#FF6B00] hover:bg-[#E55E00] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{sending ? 'Sending...' : 'Send Preset Offer'}</span>
+                      <span>
+                        {sending
+                          ? 'Sending...'
+                          : counteringOffer
+                            ? 'Send Counter-Offer'
+                            : 'Send Offer'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -853,38 +1085,128 @@ export const LockedChatView: React.FC = () => {
                         {/* Text Content */}
                         {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
 
-                        {/* Preset Offer Card */}
-                        {msg.presetOffer && (
-                          <div
-                            className={`mt-2.5 p-3 rounded-xl border ${
-                              isMe
-                                ? 'bg-white/10 border-white/20 text-white'
-                                : 'bg-[#F3FDE8] border-[#C8F3A8] text-[#111111]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-1 gap-3">
-                              <span className="font-black text-[10px] uppercase tracking-wider text-[#FF6B00]">
-                                {trustCopy.chatOfferCardHeader}
-                              </span>
-                              <span className="font-black text-xs">
-                                ₦{(msg.presetOffer.price * msg.presetOffer.quantity).toLocaleString()}
-                              </span>
+                        {/* Negotiation / Price Offer Card */}
+                        {msg.presetOffer && (() => {
+                          const offer = msg.presetOffer!;
+                          const unitPrice = Math.max(0, offer.unitPrice ?? offer.price ?? 0);
+                          const totalAmt = Math.max(0, offer.totalPrice ?? unitPrice * (offer.quantity || 1));
+                          const offerStatus = offer.status || 'pending';
+                          const isProposerMe = offer.proposerId
+                            ? offer.proposerId === currentUser?.id
+                            : isMe;
+                          const isBuyerViewer = Boolean(currentUser?.id && activeConv.buyerId === currentUser.id);
+                          const statusChip =
+                            offerStatus === 'accepted'
+                              ? { label: 'Accepted', cls: 'bg-emerald-500 text-white' }
+                              : offerStatus === 'used'
+                              ? { label: 'Used in Order', cls: 'bg-emerald-700 text-white' }
+                              : offerStatus === 'declined'
+                              ? { label: 'Declined', cls: 'bg-rose-500 text-white' }
+                              : offerStatus === 'countered'
+                              ? { label: 'Countered', cls: 'bg-slate-600 text-white' }
+                              : offerStatus === 'cancelled' || offerStatus === 'superseded'
+                              ? { label: offerStatus === 'cancelled' ? 'Withdrawn' : 'Replaced', cls: 'bg-stone-500 text-white' }
+                              : { label: 'Pending', cls: 'bg-amber-400 text-[#111111]' };
+
+                          return (
+                            <div
+                              className={`mt-2.5 p-3 rounded-xl border ${
+                                isMe
+                                  ? 'bg-white/10 border-white/20 text-white'
+                                  : 'bg-[#F3FDE8] border-[#C8F3A8] text-[#111111]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                                <span className="font-black text-[10px] uppercase tracking-wider text-[#FF6B00]">
+                                  {offer.isCustomPrice ? 'Custom Price Offer' : trustCopy.chatOfferCardHeader}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${statusChip.cls}`}>
+                                  {statusChip.label}
+                                </span>
+                              </div>
+                              <div className="flex items-baseline justify-between gap-3">
+                                <p className="text-[11px] font-semibold">
+                                  {offer.quantity} unit(s) × ₦{unitPrice.toLocaleString()}
+                                </p>
+                                <span className="font-black text-xs tabular-nums">
+                                  ₦{totalAmt.toLocaleString()}
+                                </span>
+                              </div>
+                              {offer.listingPrice && offer.listingPrice !== unitPrice && (
+                                <p className={`text-[10px] mt-0.5 ${isMe ? 'text-white/70' : 'text-[#52525B]'}`}>
+                                  Listing price was ₦{offer.listingPrice.toLocaleString()} each
+                                </p>
+                              )}
+
+                              {/* Interactive Offer Actions */}
+                              {offer.offerId ? (
+                                <div className="mt-2.5 space-y-1.5">
+                                  {offerStatus === 'pending' && !isProposerMe && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={offerActionBusyId === offer.offerId}
+                                        onClick={() => void handleRespondOffer(offer.offerId!, 'accept')}
+                                        className="flex-1 min-w-[80px] py-1.5 px-2.5 bg-[#9FE870] hover:bg-[#aef084] text-[#111111] text-[11px] font-black rounded-lg border border-[#111111] disabled:opacity-50"
+                                      >
+                                        {offerActionBusyId === offer.offerId ? 'Saving...' : 'Accept'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={offerActionBusyId === offer.offerId}
+                                        onClick={() => handleOpenCounterOffer(msg)}
+                                        className="flex-1 min-w-[80px] py-1.5 px-2.5 bg-white text-[#111111] text-[11px] font-bold rounded-lg border border-[#111111]/30 hover:border-[#FF6B00] disabled:opacity-50"
+                                      >
+                                        Counter
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={offerActionBusyId === offer.offerId}
+                                        onClick={() => void handleRespondOffer(offer.offerId!, 'decline')}
+                                        className="py-1.5 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold rounded-lg border border-rose-200 disabled:opacity-50"
+                                      >
+                                        Decline
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  {offerStatus === 'pending' && isProposerMe && (
+                                    <button
+                                      type="button"
+                                      disabled={offerActionBusyId === offer.offerId}
+                                      onClick={() => void handleRespondOffer(offer.offerId!, 'cancel')}
+                                      className="w-full py-1.5 bg-white/15 hover:bg-white/25 text-current text-[10px] font-bold rounded-lg border border-current/20 disabled:opacity-50"
+                                    >
+                                      Withdraw Offer
+                                    </button>
+                                  )}
+
+                                  {offerStatus === 'accepted' && isBuyerViewer && !offer.usedInOrderId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleAcceptOffer(msg)}
+                                      className="w-full py-2 bg-[#FF6B00] hover:bg-[#ff7a1a] text-[#111111] text-[11px] font-black rounded-lg transition-all border-2 border-[#111111] shadow-[0_2px_0_#111111] active:translate-y-0.5 flex items-center justify-center gap-1.5"
+                                    >
+                                      <ShieldCheck className="w-3.5 h-3.5 text-[#111111]" />
+                                      <span>Pay Agreed Price (₦{totalAmt.toLocaleString()})</span>
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                !isMe && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleAcceptOffer(msg)}
+                                    className="mt-2 w-full py-2 bg-[#FF6B00] hover:bg-[#ff7a1a] text-[#111111] text-[11px] font-black rounded-lg transition-all border-2 border-[#111111] shadow-[0_2px_0_#111111] active:translate-y-0.5 flex items-center justify-center gap-1.5"
+                                  >
+                                    <ShieldCheck className="w-3.5 h-3.5 text-[#111111]" />
+                                    <span>{trustCopy.chatOfferAcceptLabel}</span>
+                                  </button>
+                                )
+                              )}
                             </div>
-                            <p className="text-[11px]">
-                              {msg.presetOffer.quantity} unit(s) at ₦{msg.presetOffer.price.toLocaleString()} each
-                            </p>
-                            {!isMe && (
-                              <button
-                                type="button"
-                                onClick={() => void handleAcceptOffer(msg)}
-                                className="mt-2 w-full py-2 bg-[#FF6B00] hover:bg-[#ff7a1a] text-[#111111] text-[11px] font-black rounded-lg transition-all border-2 border-[#111111] shadow-[0_2px_0_#111111] active:translate-y-0.5 flex items-center justify-center gap-1.5"
-                              >
-                                <ShieldCheck className="w-3.5 h-3.5 text-[#111111]" />
-                                <span>{trustCopy.chatOfferAcceptLabel}</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     </div>
                   )}
@@ -893,6 +1215,23 @@ export const LockedChatView: React.FC = () => {
                 })}
                 <div ref={messagesEndRef} />
               </div>
+
+              {/* Flagged / Deleted File Safety Alert */}
+              {uploadBlockAlert && (
+                <div className="px-3.5 py-2.5 bg-rose-50 dark:bg-rose-950/40 border-t border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                    <span className="font-semibold">{uploadBlockAlert}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUploadBlockAlert(null)}
+                    className="p-0.5 text-rose-600 hover:text-rose-800"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
               {/* Number Warning Indicator */}
               {numberWarning && (
@@ -980,7 +1319,7 @@ export const LockedChatView: React.FC = () => {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.pdf,.txt,.csv,.docx,.xlsx"
                     disabled={isThreadDisabled || isUploadingFile}
                     onChange={handleAttachmentPick}
                     className="hidden"
@@ -989,7 +1328,7 @@ export const LockedChatView: React.FC = () => {
                     type="button"
                     disabled={isThreadDisabled || isUploadingFile}
                     onClick={() => fileInputRef.current?.click()}
-                    title="Attach image"
+                    title="Attach photo or document"
                     className="w-10 h-10 rounded-full border border-[#E4E4E7] dark:border-[#27272A] hover:border-[#FF6B00] bg-[#FAFAFA] dark:bg-[#1E2028] text-[#111111] dark:text-white disabled:opacity-50 shrink-0 flex items-center justify-center"
                   >
                     {isUploadingFile ? (

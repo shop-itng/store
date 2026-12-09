@@ -130,6 +130,8 @@ export const CORE_SCHEMA_TABLES = [
   'shopit_mutes',
   'shopit_profile_slug_history',
   'shopit_reviews',
+  'shopit_chat_offers',
+  'shopit_anti_bypass_flags',
 ] as const;
 
 export function getDatabaseUrlSource(): string | null {
@@ -1191,6 +1193,61 @@ export async function runMigration(): Promise<MigrationResult> {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_reviews_order_product ON shopit_reviews (order_id, product_id);
     CREATE INDEX IF NOT EXISTS idx_shopit_reviews_product ON shopit_reviews (product_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_shopit_reviews_seller ON shopit_reviews (seller_id, created_at DESC);
+
+    -- 34. In-Chat Price Negotiation Offers Table (Buyer/Seller custom prices)
+    CREATE TABLE IF NOT EXISTS shopit_chat_offers (
+      id VARCHAR(64) PRIMARY KEY,
+      conversation_id VARCHAR(64) NOT NULL REFERENCES shopit_chat_conversations(id) ON DELETE CASCADE,
+      product_id VARCHAR(64) NOT NULL,
+      product_title VARCHAR(255) NOT NULL,
+      buyer_id VARCHAR(64) NOT NULL,
+      seller_id VARCHAR(64) NOT NULL,
+      proposer_id VARCHAR(64) NOT NULL,
+      proposer_role VARCHAR(20) NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price_kobo BIGINT NOT NULL,
+      total_price_kobo BIGINT NOT NULL,
+      listing_price_kobo BIGINT NOT NULL DEFAULT 0,
+      status VARCHAR(24) NOT NULL DEFAULT 'pending',
+      parent_offer_id VARCHAR(64),
+      note TEXT,
+      responded_by VARCHAR(64),
+      responded_at TIMESTAMPTZ,
+      used_in_order_id VARCHAR(64),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_shopit_offers_conv ON shopit_chat_offers (conversation_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_shopit_offers_buyer ON shopit_chat_offers (buyer_id, status);
+
+    -- 35. Persistent Anti-Bypass & Media/Document Number Flags Table
+    CREATE TABLE IF NOT EXISTS shopit_anti_bypass_flags (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(64),
+      user_name VARCHAR(255),
+      user_role VARCHAR(32),
+      conversation_id VARCHAR(64),
+      file_id VARCHAR(80),
+      file_name VARCHAR(255),
+      file_mime_type VARCHAR(100),
+      file_purpose VARCHAR(40),
+      flag_type VARCHAR(40) NOT NULL DEFAULT 'image_number',
+      reason TEXT NOT NULL,
+      message_snippet TEXT,
+      masked_snippet TEXT,
+      detected_patterns JSONB DEFAULT '[]',
+      file_deleted BOOLEAN NOT NULL DEFAULT false,
+      deleted_at TIMESTAMPTZ,
+      deleted_by VARCHAR(120),
+      status VARCHAR(32) NOT NULL DEFAULT 'pending',
+      action_taken VARCHAR(120),
+      reviewed_by VARCHAR(255),
+      reviewed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_shopit_ab_flags_created ON shopit_anti_bypass_flags (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_shopit_ab_flags_status ON shopit_anti_bypass_flags (status, created_at DESC);
   `;
 
   // Comprehensive column healing: ensures every table has all required columns regardless of initial creation schema
@@ -1367,6 +1424,7 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS auto_release_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS packed_at TIMESTAMPTZ;',
+    'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;',
@@ -1483,6 +1541,11 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_chat_conversations ADD COLUMN IF NOT EXISTS seller_last_read_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_chat_messages ADD COLUMN IF NOT EXISTS attachment JSONB;',
     'ALTER TABLE shopit_chat_messages ADD COLUMN IF NOT EXISTS reply_to_id VARCHAR(64);',
+
+    // 14. Anti-Bypass Flags healing
+    'ALTER TABLE shopit_anti_bypass_flags ADD COLUMN IF NOT EXISTS file_deleted BOOLEAN DEFAULT false;',
+    'ALTER TABLE shopit_anti_bypass_flags ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;',
+    'ALTER TABLE shopit_anti_bypass_flags ADD COLUMN IF NOT EXISTS detected_patterns JSONB DEFAULT \'[]\'::jsonb;',
   ];
 
   const stripLeadingComments = (sql: string): string =>

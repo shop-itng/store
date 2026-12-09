@@ -641,7 +641,9 @@ var CORE_SCHEMA_TABLES = [
   "shopit_files",
   "shopit_mutes",
   "shopit_profile_slug_history",
-  "shopit_reviews"
+  "shopit_reviews",
+  "shopit_chat_offers",
+  "shopit_anti_bypass_flags"
 ];
 function getDatabaseUrlSource() {
   const candidates = [
@@ -1634,6 +1636,61 @@ async function runMigration() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_reviews_order_product ON shopit_reviews (order_id, product_id);
     CREATE INDEX IF NOT EXISTS idx_shopit_reviews_product ON shopit_reviews (product_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_shopit_reviews_seller ON shopit_reviews (seller_id, created_at DESC);
+
+    -- 34. In-Chat Price Negotiation Offers Table (Buyer/Seller custom prices)
+    CREATE TABLE IF NOT EXISTS shopit_chat_offers (
+      id VARCHAR(64) PRIMARY KEY,
+      conversation_id VARCHAR(64) NOT NULL REFERENCES shopit_chat_conversations(id) ON DELETE CASCADE,
+      product_id VARCHAR(64) NOT NULL,
+      product_title VARCHAR(255) NOT NULL,
+      buyer_id VARCHAR(64) NOT NULL,
+      seller_id VARCHAR(64) NOT NULL,
+      proposer_id VARCHAR(64) NOT NULL,
+      proposer_role VARCHAR(20) NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price_kobo BIGINT NOT NULL,
+      total_price_kobo BIGINT NOT NULL,
+      listing_price_kobo BIGINT NOT NULL DEFAULT 0,
+      status VARCHAR(24) NOT NULL DEFAULT 'pending',
+      parent_offer_id VARCHAR(64),
+      note TEXT,
+      responded_by VARCHAR(64),
+      responded_at TIMESTAMPTZ,
+      used_in_order_id VARCHAR(64),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_shopit_offers_conv ON shopit_chat_offers (conversation_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_shopit_offers_buyer ON shopit_chat_offers (buyer_id, status);
+
+    -- 35. Persistent Anti-Bypass & Media/Document Number Flags Table
+    CREATE TABLE IF NOT EXISTS shopit_anti_bypass_flags (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(64),
+      user_name VARCHAR(255),
+      user_role VARCHAR(32),
+      conversation_id VARCHAR(64),
+      file_id VARCHAR(80),
+      file_name VARCHAR(255),
+      file_mime_type VARCHAR(100),
+      file_purpose VARCHAR(40),
+      flag_type VARCHAR(40) NOT NULL DEFAULT 'image_number',
+      reason TEXT NOT NULL,
+      message_snippet TEXT,
+      masked_snippet TEXT,
+      detected_patterns JSONB DEFAULT '[]',
+      file_deleted BOOLEAN NOT NULL DEFAULT false,
+      deleted_at TIMESTAMPTZ,
+      deleted_by VARCHAR(120),
+      status VARCHAR(32) NOT NULL DEFAULT 'pending',
+      action_taken VARCHAR(120),
+      reviewed_by VARCHAR(255),
+      reviewed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_shopit_ab_flags_created ON shopit_anti_bypass_flags (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_shopit_ab_flags_status ON shopit_anti_bypass_flags (status, created_at DESC);
   `;
     const alterStatements = [
       // 1. shopit_users
@@ -1804,6 +1861,7 @@ async function runMigration() {
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS auto_release_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS packed_at TIMESTAMPTZ;",
+      "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;",
@@ -1911,7 +1969,11 @@ async function runMigration() {
       "ALTER TABLE shopit_chat_conversations ADD COLUMN IF NOT EXISTS buyer_last_read_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_chat_conversations ADD COLUMN IF NOT EXISTS seller_last_read_at TIMESTAMPTZ;",
       "ALTER TABLE shopit_chat_messages ADD COLUMN IF NOT EXISTS attachment JSONB;",
-      "ALTER TABLE shopit_chat_messages ADD COLUMN IF NOT EXISTS reply_to_id VARCHAR(64);"
+      "ALTER TABLE shopit_chat_messages ADD COLUMN IF NOT EXISTS reply_to_id VARCHAR(64);",
+      // 14. Anti-Bypass Flags healing
+      "ALTER TABLE shopit_anti_bypass_flags ADD COLUMN IF NOT EXISTS file_deleted BOOLEAN DEFAULT false;",
+      "ALTER TABLE shopit_anti_bypass_flags ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;",
+      "ALTER TABLE shopit_anti_bypass_flags ADD COLUMN IF NOT EXISTS detected_patterns JSONB DEFAULT '[]'::jsonb;"
     ];
     const stripLeadingComments = /* @__PURE__ */ __name((sql) => sql.split("\n").map((line) => line.replace(/^\s*--.*$/, "")).join("\n").trim(), "stripLeadingComments");
     let processedMigrationSql = migrationSql;
@@ -3227,6 +3289,13 @@ async function restoreOrderStockInTx(client, order) {
     }
   }
   await client.query("UPDATE shopit_orders SET stock_reserved = false, updated_at = NOW() WHERE id = $1", [order.id]);
+  await client.query(
+    `UPDATE shopit_chat_offers
+       SET status = 'accepted', used_in_order_id = NULL, updated_at = NOW()
+       WHERE used_in_order_id = $1 AND status = 'used'`,
+    [order.id]
+  ).catch(() => {
+  });
 }
 __name(restoreOrderStockInTx, "restoreOrderStockInTx");
 async function expireStalePendingOrders(batchLimit = 50) {
@@ -3340,7 +3409,7 @@ async function commitPaidOrderTransaction(params) {
       return { found: false, committed: false, alreadyPaid: false };
     }
     const order = orderRes.rows[0];
-    const paidStatuses = ["paid", "packed", "shipped", "delivered", "completed"];
+    const paidStatuses = ["paid", "confirmed", "packed", "shipped", "delivered", "completed"];
     if (paidStatuses.includes(order.status)) {
       if (params.webhookReceived || params.gatewayData?.flwTransactionId) {
         const payRowRes = await client.query("SELECT data FROM shopit_payments WHERE reference = $1", [params.reference]);
@@ -3583,27 +3652,74 @@ async function commitPaidOrderTransaction(params) {
   }
   if (txResult.committed && txResult.order) {
     const order = txResult.order;
-    const items = Array.isArray(order.items) ? order.items : [];
+    const items = Array.isArray(order.items) ? order.items : typeof order.items === "string" ? (() => {
+      try {
+        const parsed = JSON.parse(order.items);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })() : [];
     const sellerIds = Array.from(new Set(items.map((i) => i.sellerId).filter(Boolean)));
     try {
       const emailTasks = [];
+      const firstTitle = items[0]?.title || "handmade craft";
+      const extraCount = items.length > 1 ? ` + ${items.length - 1} more` : "";
+      const totalNaira = koboToNaira(order.grand_total_kobo || 0);
+      if (order.buyer_id) {
+        emailTasks.push(
+          query(
+            `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+             VALUES ($1, $2, $3, $4, 'new_order', false, $5, NOW())`,
+            [
+              `notif_ord_${Date.now()}_${crypto4.randomBytes(3).toString("hex")}`,
+              order.buyer_id,
+              `Order Placed (#${order.id})`,
+              `Payment of \u20A6${totalNaira.toLocaleString()} confirmed for ${firstTitle}${extraCount}. Track your order step-by-step.`,
+              `/orders?order=${encodeURIComponent(order.id)}`
+            ]
+          )
+        );
+      }
       const buyerEmail = params.customerEmail || order.buyer_email;
       if (buyerEmail) {
         const buyerMail = renderTransactionalEmail("order_placed_buyer", {
           name: order.buyer_name || "Customer",
           order_id: order.id,
-          total: koboToNaira(order.grand_total_kobo || 0)
+          total: totalNaira
         });
         emailTasks.push(sendBrevoDirect(buyerEmail, buyerMail.subject, buyerMail.text, buyerMail.html, order.buyer_name));
       }
       for (const sId of sellerIds) {
-        const sRes = await query("SELECT email, shop_name FROM shopit_sellers WHERE id = $1 OR user_id = $1", [sId]);
+        const sRes = await query("SELECT user_id, email, shop_name FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1", [sId]);
+        const targetSellerUserId = sRes.rows[0]?.user_id || sId;
+        const sellerItems = items.filter((i) => i.sellerId === sId);
+        const sellerSummary = sellerItems.map((i) => `${i.title || "Item"} \xD7${i.quantity || 1}`).join(", ").slice(0, 120);
+        const sellerGrossKobo = sellerItems.reduce(
+          (sum, it) => sum + (Number(it.sellerPriceKobo) || Math.round(Number(it.sellerPrice || 0) * 100)) * Math.max(1, Number(it.quantity) || 1),
+          0
+        );
+        if (targetSellerUserId) {
+          emailTasks.push(
+            query(
+              `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+               VALUES ($1, $2, $3, $4, 'item_sold', false, $5, NOW())`,
+              [
+                `notif_sold_${Date.now()}_${crypto4.randomBytes(3).toString("hex")}`,
+                targetSellerUserId,
+                `Item Sold! (#${order.id})`,
+                `Sold ${sellerSummary || "handmade item"} (\u20A6${koboToNaira(sellerGrossKobo).toLocaleString()} in escrow). Confirm order in Seller Studio.`,
+                `/dashboard?tab=orders&order=${encodeURIComponent(order.id)}`
+              ]
+            )
+          );
+        }
         const sellerEmail = sRes.rows[0]?.email;
         if (sellerEmail) {
           const sMail = renderTransactionalEmail("new_order_seller", {
             name: sRes.rows[0]?.shop_name || "Artisan",
             order_id: order.id,
-            item: items.find((i) => i.sellerId === sId)?.title || "Craft item"
+            item: sellerItems[0]?.title || "Craft item"
           });
           emailTasks.push(sendBrevoDirect(sellerEmail, sMail.subject, sMail.text, sMail.html, sRes.rows[0]?.shop_name));
         }
@@ -6856,6 +6972,7 @@ async function mapOrdersWithTracking(rows, viewer) {
       statusHistory: historyMap.get(String(row.id)) || [],
       autoReleaseAt: row.auto_release_at,
       createdAt: row.created_at,
+      confirmedAt: row.confirmed_at || row.packed_at || void 0,
       packedAt: row.packed_at,
       shippedAt: row.shipped_at,
       deliveredAt: row.delivered_at,
@@ -6953,6 +7070,7 @@ router.get("/admin/orders", requireModerator, async (req, res) => {
       total: allRes.rows.length,
       pendingPayment: 0,
       paid: 0,
+      confirmed: 0,
       packed: 0,
       shipped: 0,
       delivered: 0,
@@ -6965,6 +7083,7 @@ router.get("/admin/orders", requireModerator, async (req, res) => {
       const s = String(row.status || "").toLowerCase();
       if (s === "pending_payment") summary.pendingPayment++;
       else if (s === "paid") summary.paid++;
+      else if (s === "confirmed") summary.confirmed++;
       else if (s === "packed") summary.packed++;
       else if (s === "shipped") summary.shipped++;
       else if (s === "delivered") summary.delivered++;
@@ -7055,7 +7174,7 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
     const { id } = req.params;
     const { status: requestedStatus, notes, handshakeOtp, packedPhotoUrl } = req.body || {};
     const cleanNotes = notes !== void 0 && notes !== null ? sanitizePlainText(String(notes), 400) : "";
-    const validTargets = ["pending_payment", "paid", "packed", "shipped", "delivered", "completed", "disputed", "cancelled"];
+    const validTargets = ["pending_payment", "paid", "confirmed", "packed", "shipped", "delivered", "completed", "disputed", "cancelled"];
     if (requestedStatus && !validTargets.includes(requestedStatus)) {
       return res.status(400).json({ status: false, message: "Invalid order target status." });
     }
@@ -7093,22 +7212,29 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
         if (newStatus === "pending_payment" || newStatus === "paid") {
           return { code: 400, body: { status: false, message: `Cannot transition order status directly to '${newStatus}'.` } };
         }
-        if (newStatus === "packed") {
+        if (newStatus === "confirmed") {
+          if (!isOrderSeller && !isAdmin) {
+            return { code: 403, body: { status: false, message: "Only the seller can confirm an order." } };
+          }
+          if (prevStatus !== "paid") {
+            return { code: 400, body: { status: false, message: `Cannot confirm order from status '${prevStatus}'.` } };
+          }
+        } else if (newStatus === "packed") {
           if (!isOrderSeller && !isAdmin) {
             return { code: 403, body: { status: false, message: "Only the seller can mark an order as packed." } };
           }
-          if (prevStatus !== "paid") {
+          if (prevStatus !== "paid" && prevStatus !== "confirmed") {
             return { code: 400, body: { status: false, message: `Cannot mark as packed from status '${prevStatus}'.` } };
           }
         } else if (newStatus === "shipped") {
           if (!isOrderSeller && !isAdmin) {
             return { code: 403, body: { status: false, message: "Only the seller can mark an order as shipped." } };
           }
-          if (prevStatus !== "paid" && prevStatus !== "packed") {
+          if (prevStatus !== "paid" && prevStatus !== "confirmed" && prevStatus !== "packed") {
             return { code: 400, body: { status: false, message: `Cannot mark as shipped from status '${prevStatus}'.` } };
           }
         } else if (newStatus === "delivered" || newStatus === "completed") {
-          const allowedFrom = isAdmin ? ["paid", "packed", "shipped", ...newStatus === "completed" ? ["delivered"] : []] : newStatus === "delivered" ? ["shipped"] : ["shipped", "delivered"];
+          const allowedFrom = isAdmin ? ["paid", "confirmed", "packed", "shipped", ...newStatus === "completed" ? ["delivered"] : []] : newStatus === "delivered" ? ["confirmed", "packed", "shipped"] : ["confirmed", "packed", "shipped", "delivered"];
           if (!allowedFrom.includes(prevStatus)) {
             return { code: 400, body: { status: false, message: `Cannot transition order from '${prevStatus}' to '${newStatus}'.` } };
           }
@@ -7128,17 +7254,17 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
             };
           }
         } else if (newStatus === "disputed") {
-          if (!["paid", "packed", "shipped", "delivered"].includes(prevStatus)) {
+          if (!["paid", "confirmed", "packed", "shipped", "delivered"].includes(prevStatus)) {
             return { code: 400, body: { status: false, message: `Cannot dispute an order in '${prevStatus}' status.` } };
           }
         } else if (newStatus === "cancelled") {
           if (!isAdmin && !isBuyer) {
-            return { code: 403, body: { status: false, message: "Only the buyer (before packing) or an administrator can cancel an order." } };
+            return { code: 403, body: { status: false, message: "Only the buyer (before confirmation/packing) or an administrator can cancel an order." } };
           }
           if (!isAdmin && prevStatus !== "paid") {
             return { code: 403, body: { status: false, message: `Orders cannot be cancelled by the buyer once status is '${prevStatus}'. Please open a dispute if you have an issue.` } };
           }
-          const cancelAllowedFrom = isAdmin ? ["pending_payment", "paid", "packed", "shipped", "delivered", "disputed"] : ["pending_payment", "paid"];
+          const cancelAllowedFrom = isAdmin ? ["pending_payment", "paid", "confirmed", "packed", "shipped", "delivered", "disputed"] : ["pending_payment", "paid"];
           if (!cancelAllowedFrom.includes(prevStatus)) {
             return { code: 400, body: { status: false, message: `Cannot cancel order from status '${prevStatus}'.` } };
           }
@@ -7167,6 +7293,7 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
          SET status = $1,
              handshake_verified = $2,
              packed_photo_url = COALESCE($3, packed_photo_url),
+             confirmed_at = CASE WHEN $1 IN ('confirmed', 'packed', 'shipped', 'delivered', 'completed') AND confirmed_at IS NULL THEN NOW() ELSE confirmed_at END,
              packed_at = CASE WHEN $1 = 'packed' AND packed_at IS NULL THEN NOW() ELSE packed_at END,
              shipped_at = CASE WHEN $1 = 'shipped' AND shipped_at IS NULL THEN NOW() ELSE shipped_at END,
              delivered_at = CASE WHEN ($1 = 'delivered' OR $1 = 'completed') AND delivered_at IS NULL THEN NOW() ELSE delivered_at END,
@@ -7368,6 +7495,51 @@ router.patch("/orders/:id/status", requireAuth, async (req, res) => {
       const updatedRes = await query("SELECT * FROM shopit_orders WHERE id = $1 LIMIT 1", [id]).catch(() => ({ rows: [] }));
       if (updatedRes.rows.length > 0) {
         const [mappedOrder] = await mapOrdersWithTracking(updatedRes.rows, user);
+        const auditInfo = result.audit;
+        if (auditInfo && !auditInfo.trackingNoteOnly && auditInfo.newStatus !== auditInfo.prevStatus) {
+          const nextSt = auditInfo.newStatus;
+          if (["confirmed", "packed", "shipped", "delivered"].includes(nextSt) && mappedOrder.buyerId && mappedOrder.buyerId !== user.userId) {
+            const labelMap = {
+              confirmed: "Order Confirmed by Seller",
+              packed: "Order Packed",
+              shipped: "Order Dispatched",
+              delivered: "Order Marked Delivered"
+            };
+            await query(
+              `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+               VALUES ($1, $2, $3, $4, 'new_order', false, $5, NOW())`,
+              [
+                `notif_ordupd_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`,
+                mappedOrder.buyerId,
+                `${labelMap[nextSt] || "Order Update"} (#${id})`,
+                `Order #${id} moved to ${nextSt}. View tracking timeline in Orders.`,
+                `/orders?order=${encodeURIComponent(id)}`
+              ]
+            ).catch(() => {
+            });
+          }
+          if (nextSt === "completed" && Array.isArray(mappedOrder.items)) {
+            const sellerIds = Array.from(new Set(mappedOrder.items.map((it) => it?.sellerId).filter(Boolean)));
+            for (const sId of sellerIds) {
+              const sRow = await query("SELECT user_id FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1", [sId]).catch(() => ({ rows: [] }));
+              const targetUid = sRow.rows[0]?.user_id || sId;
+              if (targetUid && targetUid !== user.userId) {
+                await query(
+                  `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+                   VALUES ($1, $2, $3, $4, 'item_sold', false, $5, NOW())`,
+                  [
+                    `notif_ordcomp_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`,
+                    targetUid,
+                    `Order Completed! (#${id})`,
+                    `Buyer confirmed Order #${id} is completed. Earnings released to Available Wallet Balance.`,
+                    `/dashboard?tab=orders&order=${encodeURIComponent(id)}`
+                  ]
+                ).catch(() => {
+                });
+              }
+            }
+          }
+        }
         return res.status(200).json({ ...result.body, order: mappedOrder });
       }
     }
@@ -8498,7 +8670,31 @@ router.get("/chat/conversations/:id/messages", requireAuth, async (req, res) => 
     if (result.rows.length === 0) {
       return res.json({ status: true, messages: [], hasNew: false });
     }
-    const senderMap = await batchLoadUserMeta([conv.buyer_id, conv.seller_id, ...result.rows.map((r) => r.sender_id)]);
+    const [senderMap, offersRes] = await Promise.all([
+      batchLoadUserMeta([conv.buyer_id, conv.seller_id, ...result.rows.map((r) => r.sender_id)]),
+      query("SELECT * FROM shopit_chat_offers WHERE conversation_id = $1", [id]).catch(() => ({ rows: [] }))
+    ]);
+    const offerById = /* @__PURE__ */ new Map();
+    for (const o of offersRes.rows) {
+      offerById.set(String(o.id), {
+        offerId: o.id,
+        productId: o.product_id,
+        title: o.product_title,
+        price: koboToNaira(o.unit_price_kobo || 0),
+        unitPrice: koboToNaira(o.unit_price_kobo || 0),
+        listingPrice: koboToNaira(o.listing_price_kobo || 0),
+        totalPrice: koboToNaira(o.total_price_kobo || 0),
+        quantity: Number(o.quantity || 1),
+        status: o.status || "pending",
+        proposerId: o.proposer_id,
+        proposerRole: o.proposer_role,
+        parentOfferId: o.parent_offer_id || void 0,
+        note: o.note || void 0,
+        respondedAt: o.responded_at || void 0,
+        usedInOrderId: o.used_in_order_id || void 0,
+        isCustomPrice: Number(o.unit_price_kobo || 0) !== Number(o.listing_price_kobo || 0)
+      });
+    }
     const buyerReadMs = conv.buyer_last_read_at ? new Date(conv.buyer_last_read_at).getTime() : 0;
     const sellerReadMs = conv.seller_last_read_at ? new Date(conv.seller_last_read_at).getTime() : 0;
     return res.json({
@@ -8517,6 +8713,14 @@ router.get("/chat/conversations/:id/messages", requireAuth, async (req, res) => 
             return void 0;
           }
         })() : row.attachment || void 0;
+        const rawPresetOffer = row.preset_offer && typeof row.preset_offer === "string" ? (() => {
+          try {
+            return JSON.parse(row.preset_offer);
+          } catch {
+            return void 0;
+          }
+        })() : row.preset_offer || void 0;
+        const mergedPresetOffer = rawPresetOffer?.offerId && offerById.has(String(rawPresetOffer.offerId)) ? { ...rawPresetOffer, ...offerById.get(String(rawPresetOffer.offerId)) } : rawPresetOffer;
         return {
           id: row.id,
           conversationId: row.conversation_id,
@@ -8529,7 +8733,7 @@ router.get("/chat/conversations/:id/messages", requireAuth, async (req, res) => 
           attachment: parsedAttachment,
           readByOther,
           isBlockedBypass: Boolean(row.is_blocked_bypass),
-          presetOffer: row.preset_offer || void 0,
+          presetOffer: mergedPresetOffer,
           createdAt: row.created_at,
           timestamp: row.created_at
         };
@@ -8620,9 +8824,7 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
       if (fRow.conversation_id && fRow.conversation_id !== id) {
         return res.status(403).json({ status: false, message: "This file is attached to a different conversation." });
       }
-      if (!String(fRow.mime_type || "").startsWith("image/")) {
-        return res.status(400).json({ status: false, message: "Only verified image attachments are permitted in chat." });
-      }
+      const isImg = String(fRow.mime_type || "").startsWith("image/");
       await query("UPDATE shopit_files SET conversation_id = $1, is_public = false WHERE id = $2", [id, fileId]);
       attachmentMeta = {
         id: fRow.id,
@@ -8630,7 +8832,7 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
         originalName: fRow.original_name,
         mimeType: fRow.mime_type,
         sizeBytes: Number(fRow.size_bytes || 0),
-        kind: "image"
+        kind: isImg ? "image" : "document"
       };
     }
     const sanitizedPresetOffer = presetOffer && typeof presetOffer === "object" && Number.isFinite(Number(presetOffer.price)) && Number.isFinite(Number(presetOffer.quantity)) ? {
@@ -8679,6 +8881,28 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
       ]
     );
     const storedCreatedAt = insRes.rows[0]?.created_at ? new Date(insRes.rows[0].created_at).toISOString() : nowIso;
+    if (isBypass) {
+      const flagId = `flag_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
+      await query(
+        `INSERT INTO shopit_anti_bypass_flags (
+          id, user_id, user_name, user_role, conversation_id,
+          flag_type, reason, message_snippet, masked_snippet,
+          detected_patterns, file_deleted, status, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, 'chat_text_bypass', $6, $7, $8, $9::jsonb, false, 'pending', NOW(), NOW())`,
+        [
+          flagId,
+          user.userId,
+          senderDisplayName,
+          role,
+          id,
+          contactCheck.reason || "Numbers or off-platform contact terms detected in chat text",
+          cleanContent.slice(0, 200),
+          cleanContent.replace(/\d/g, "#").slice(0, 200),
+          JSON.stringify(["chat_text_number_or_contact"])
+        ]
+      ).catch(() => {
+      });
+    }
     const nextViolations = (parseInt(conv.bypass_violations_count, 10) || 0) + (isBypass ? 1 : 0);
     const readCursorColumn = conv.buyer_id === user.userId ? "buyer_last_read_at" : "seller_last_read_at";
     await query(
@@ -8702,12 +8926,13 @@ router.post("/chat/conversations/:id/messages", requireAuth, async (req, res) =>
           const notifBody = isBypass ? "A blocked safety notice was logged in your conversation." : lastMessagePreview.slice(0, 140);
           await query(
             `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
-             VALUES ($1, $2, $3, $4, 'info', false, '/chat', NOW())`,
+             VALUES ($1, $2, $3, $4, 'new_message', false, $5, NOW())`,
             [
               `notif_chat_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`,
               recipientUserId,
               notifTitle,
-              notifBody
+              notifBody,
+              `/chat?conversation=${encodeURIComponent(id)}`
             ]
           );
           const recRes = await query(
@@ -8773,6 +8998,346 @@ ${senderDisplayName} sent you a message on Shop It: "${notifBody}"`,
   } catch (err) {
     console.error("[Chat Send Error]:", err?.message || err);
     return res.status(500).json({ status: false, message: "Failed to send message." });
+  }
+});
+router.post("/chat/conversations/:id/offers", requireAuth, async (req, res) => {
+  try {
+    const user = req.user;
+    const rl = await checkAndRecordRateLimit(`chat_offer:${user.userId}`, 30, 60 * 1e3);
+    if (!rl.allowed) {
+      return res.status(429).json({ status: false, message: "Submitting offers too quickly. Please wait a moment." });
+    }
+    const { id } = req.params;
+    const check = rejectUnknownFields(req.body || {}, ["productId", "unitPrice", "quantity", "parentOfferId", "note"]);
+    if (!check.ok) {
+      return res.status(400).json({ status: false, message: check.message });
+    }
+    const rawPrice = Number(check.obj.unitPrice);
+    const qty = Math.max(1, Math.min(50, Math.floor(Number(check.obj.quantity) || 1)));
+    const requestedProductId = check.obj.productId ? String(check.obj.productId).trim() : "";
+    const parentOfferId = check.obj.parentOfferId ? String(check.obj.parentOfferId).trim() : null;
+    const cleanNote = check.obj.note ? sanitizePlainText(check.obj.note, 200) : "";
+    if (!Number.isFinite(rawPrice) || rawPrice < 100 || rawPrice > 1e7) {
+      return res.status(400).json({ status: false, message: "Offer price must be between \u20A6100 and \u20A610,000,000." });
+    }
+    if (cleanNote) {
+      const contactCheck = containsForbiddenContactInfo(cleanNote);
+      if (contactCheck.blocked || /\d/.test(cleanNote)) {
+        return res.status(400).json({
+          status: false,
+          message: contactCheck.reason || "Numbers and contact links are not allowed inside the offer note."
+        });
+      }
+    }
+    const unitPriceNaira = Math.round(rawPrice);
+    const unitPriceKobo = nairaToKobo(unitPriceNaira);
+    const totalPriceKobo = unitPriceKobo * qty;
+    const convRes = await query("SELECT * FROM shopit_chat_conversations WHERE id = $1 LIMIT 1", [id]);
+    if (convRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Conversation not found." });
+    }
+    const conv = convRes.rows[0];
+    const isBuyer = conv.buyer_id === user.userId;
+    const isSeller = isUserSellerOwner(user, conv.seller_id);
+    if (!isBuyer && !isSeller && user.role !== "admin") {
+      return res.status(403).json({ status: false, message: "Access denied to this conversation." });
+    }
+    if (conv.is_chat_locked) {
+      return res.status(403).json({ status: false, message: "This conversation is locked by safety moderation." });
+    }
+    const sellerOwnerRes = await query(
+      "SELECT user_id, is_suspended FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1",
+      [conv.seller_id]
+    );
+    const sellerUserId = sellerOwnerRes.rows[0]?.user_id || conv.seller_id;
+    if (sellerOwnerRes.rows[0]?.is_suspended) {
+      return res.status(403).json({ status: false, message: "Offers are disabled because this seller is currently suspended." });
+    }
+    if (user.role !== "admin") {
+      const blkRes = await query(
+        `SELECT id FROM shopit_blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1) LIMIT 1`,
+        [conv.buyer_id, sellerUserId]
+      );
+      if (blkRes.rows.length > 0) {
+        return res.status(403).json({ status: false, message: "Messaging and offers are disabled because one user has blocked the other." });
+      }
+    }
+    const targetProductId = requestedProductId || String(conv.product_id || "").trim();
+    if (!targetProductId) {
+      return res.status(400).json({ status: false, message: "Please choose which product this offer is for." });
+    }
+    const prodRes = await query(
+      "SELECT id, seller_id, title, seller_price_kobo, stock, is_sold_out FROM shopit_products WHERE id = $1 LIMIT 1",
+      [targetProductId]
+    );
+    if (prodRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Product listing not found." });
+    }
+    const prod = prodRes.rows[0];
+    if (prod.seller_id !== conv.seller_id && prod.seller_id !== sellerUserId) {
+      return res.status(403).json({ status: false, message: "Selected product does not belong to this seller." });
+    }
+    if (Boolean(prod.is_sold_out) || Number(prod.stock || 0) < qty) {
+      return res.status(400).json({ status: false, message: `"${prod.title}" only has ${Number(prod.stock || 0)} unit(s) left.` });
+    }
+    const listingPriceKobo = Number(prod.seller_price_kobo || unitPriceKobo);
+    const role = isSeller ? "seller" : "buyer";
+    const senderMap = await batchLoadUserMeta([user.userId]);
+    const sMeta = senderMap.get(user.userId);
+    const senderDisplayName = role === "seller" ? conv.seller_shop_name || sMeta?.displayName || "Artisan" : sMeta?.displayName || extractFirstName(user.name || "Buyer");
+    const offerId = `offer_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
+    const msgId = `msg_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
+    const isCounter = Boolean(parentOfferId);
+    const isCustomPrice = unitPriceKobo !== listingPriceKobo;
+    const presetOfferPayload = {
+      offerId,
+      productId: prod.id,
+      title: prod.title,
+      price: unitPriceNaira,
+      unitPrice: unitPriceNaira,
+      listingPrice: koboToNaira(listingPriceKobo),
+      totalPrice: koboToNaira(totalPriceKobo),
+      quantity: qty,
+      status: "pending",
+      proposerId: user.userId,
+      proposerRole: role,
+      ...parentOfferId ? { parentOfferId } : {},
+      ...cleanNote ? { note: cleanNote } : {},
+      isCustomPrice
+    };
+    const msgContent = cleanNote ? cleanNote : `${isCounter ? "Counter-offer" : "Price offer"} on ${prod.title} (${qty} \xD7 \u20A6${unitPriceNaira.toLocaleString()})`;
+    await withTransaction(async (client) => {
+      if (parentOfferId) {
+        await client.query(
+          `UPDATE shopit_chat_offers
+           SET status = 'countered', responded_by = $1, responded_at = NOW(), updated_at = NOW()
+           WHERE id = $2 AND conversation_id = $3 AND status = 'pending'`,
+          [user.userId, parentOfferId, id]
+        );
+      }
+      await client.query(
+        `INSERT INTO shopit_chat_offers (
+          id, conversation_id, product_id, product_title, buyer_id, seller_id,
+          proposer_id, proposer_role, quantity, unit_price_kobo, total_price_kobo,
+          listing_price_kobo, status, parent_offer_id, note, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14, NOW(), NOW())`,
+        [
+          offerId,
+          id,
+          prod.id,
+          prod.title,
+          conv.buyer_id,
+          conv.seller_id,
+          user.userId,
+          role,
+          qty,
+          unitPriceKobo,
+          totalPriceKobo,
+          listingPriceKobo,
+          parentOfferId,
+          cleanNote || null
+        ]
+      );
+      await client.query(
+        `INSERT INTO shopit_chat_messages (
+          id, conversation_id, sender_id, sender_role, sender_masked_name,
+          content, is_blocked_bypass, preset_offer, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, false, $7, NOW())`,
+        [msgId, id, user.userId, role, senderDisplayName, msgContent, JSON.stringify(presetOfferPayload)]
+      );
+      const readCol = isBuyer ? "buyer_last_read_at" : "seller_last_read_at";
+      await client.query(
+        `UPDATE shopit_chat_conversations
+         SET last_message = $1, last_message_at = NOW(), ${readCol} = NOW(), product_id = COALESCE(product_id, $2), product_title = COALESCE(product_title, $3)
+         WHERE id = $4`,
+        [`[Offer: \u20A6${unitPriceNaira.toLocaleString()} \xD7 ${qty}]`, prod.id, prod.title, id]
+      );
+    });
+    const recipientUserId = role === "buyer" ? sellerUserId : conv.buyer_id;
+    if (recipientUserId && recipientUserId !== user.userId) {
+      await query(
+        `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+         VALUES ($1, $2, $3, $4, 'new_message', false, $5, NOW())`,
+        [
+          `notif_offer_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`,
+          recipientUserId,
+          `${isCounter ? "Counter-Offer" : "New Price Offer"} from ${senderDisplayName}`,
+          `\u20A6${unitPriceNaira.toLocaleString()} each (\xD7${qty}) for ${prod.title}. Open chat to accept or counter.`,
+          `/chat?conversation=${encodeURIComponent(id)}`
+        ]
+      ).catch(() => {
+      });
+    }
+    return res.status(201).json({
+      status: true,
+      offer: presetOfferPayload,
+      message: {
+        id: msgId,
+        conversationId: id,
+        senderId: user.userId,
+        senderRole: role,
+        senderDisplayName,
+        senderAvatarUrl: sMeta?.avatarUrl,
+        senderProfileSlug: sMeta?.profileSlug,
+        content: msgContent,
+        readByOther: false,
+        isBlockedBypass: false,
+        presetOffer: presetOfferPayload,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        timestamp: (/* @__PURE__ */ new Date()).toISOString()
+      }
+    });
+  } catch (err) {
+    console.error("[Chat Offer Create Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to send price offer." });
+  }
+});
+router.patch("/chat/conversations/:id/offers/:offerId", requireAuth, async (req, res) => {
+  try {
+    const user = req.user;
+    const { id, offerId } = req.params;
+    const action = String(req.body?.action || "").trim().toLowerCase();
+    if (!["accept", "decline", "cancel"].includes(action)) {
+      return res.status(400).json({ status: false, message: "Offer action must be accept, decline, or cancel." });
+    }
+    const convRes = await query("SELECT * FROM shopit_chat_conversations WHERE id = $1 LIMIT 1", [id]);
+    if (convRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Conversation not found." });
+    }
+    const conv = convRes.rows[0];
+    const isBuyer = conv.buyer_id === user.userId;
+    const isSeller = isUserSellerOwner(user, conv.seller_id);
+    if (!isBuyer && !isSeller && user.role !== "admin") {
+      return res.status(403).json({ status: false, message: "Access denied to this conversation." });
+    }
+    const sellerOwnerRes = await query(
+      "SELECT user_id FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1",
+      [conv.seller_id]
+    );
+    const sellerUserId = sellerOwnerRes.rows[0]?.user_id || conv.seller_id;
+    const role = isSeller ? "seller" : "buyer";
+    const senderMap = await batchLoadUserMeta([user.userId]);
+    const sMeta = senderMap.get(user.userId);
+    const actorDisplayName = role === "seller" ? conv.seller_shop_name || sMeta?.displayName || "Artisan" : sMeta?.displayName || extractFirstName(user.name || "Buyer");
+    const txResult = await withTransaction(async (client) => {
+      const oRes = await client.query(
+        "SELECT * FROM shopit_chat_offers WHERE id = $1 AND conversation_id = $2 FOR UPDATE",
+        [offerId, id]
+      );
+      if (oRes.rows.length === 0) {
+        return { code: 404, body: { status: false, message: "Offer not found in this conversation." } };
+      }
+      const offer = oRes.rows[0];
+      if (offer.status !== "pending") {
+        return { code: 409, body: { status: false, message: `Offer has already been marked as '${offer.status}'.` } };
+      }
+      if (action === "cancel") {
+        if (offer.proposer_id !== user.userId && user.role !== "admin") {
+          return { code: 403, body: { status: false, message: "Only the sender can withdraw a pending offer." } };
+        }
+      } else if (offer.proposer_id === user.userId && user.role !== "admin") {
+        return { code: 403, body: { status: false, message: "Wait for the other party to accept or decline your offer." } };
+      }
+      const nextStatus = action === "accept" ? "accepted" : action === "decline" ? "declined" : "cancelled";
+      if (nextStatus === "accepted") {
+        await client.query(
+          `UPDATE shopit_chat_offers
+           SET status = 'superseded', updated_at = NOW()
+           WHERE conversation_id = $1 AND product_id = $2 AND status = 'accepted' AND id != $3`,
+          [id, offer.product_id, offerId]
+        );
+      }
+      await client.query(
+        `UPDATE shopit_chat_offers
+         SET status = $1, responded_by = $2, responded_at = NOW(), updated_at = NOW()
+         WHERE id = $3`,
+        [nextStatus, user.userId, offerId]
+      );
+      const unitPriceNaira = koboToNaira(offer.unit_price_kobo || 0);
+      const totalPriceNaira = koboToNaira(offer.total_price_kobo || 0);
+      const updatedPresetPayload = {
+        offerId: offer.id,
+        productId: offer.product_id,
+        title: offer.product_title,
+        price: unitPriceNaira,
+        unitPrice: unitPriceNaira,
+        listingPrice: koboToNaira(offer.listing_price_kobo || 0),
+        totalPrice: totalPriceNaira,
+        quantity: Number(offer.quantity || 1),
+        status: nextStatus,
+        proposerId: offer.proposer_id,
+        proposerRole: offer.proposer_role,
+        respondedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        isCustomPrice: Number(offer.unit_price_kobo || 0) !== Number(offer.listing_price_kobo || 0)
+      };
+      const msgId = `msg_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
+      const statusVerb = nextStatus === "accepted" ? `accepted the offer of \u20A6${unitPriceNaira.toLocaleString()} \xD7 ${offer.quantity} for ${offer.product_title}` : nextStatus === "declined" ? `declined the offer for ${offer.product_title}` : `withdrew the offer for ${offer.product_title}`;
+      await client.query(
+        `INSERT INTO shopit_chat_messages (
+          id, conversation_id, sender_id, sender_role, sender_masked_name,
+          content, is_blocked_bypass, preset_offer, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, false, $7, NOW())`,
+        [
+          msgId,
+          id,
+          user.userId,
+          role,
+          actorDisplayName,
+          `${actorDisplayName} ${statusVerb}.`,
+          JSON.stringify(updatedPresetPayload)
+        ]
+      );
+      const readCol = isBuyer ? "buyer_last_read_at" : "seller_last_read_at";
+      await client.query(
+        `UPDATE shopit_chat_conversations SET last_message = $1, last_message_at = NOW(), ${readCol} = NOW() WHERE id = $2`,
+        [`Offer ${nextStatus}: \u20A6${unitPriceNaira.toLocaleString()}`, id]
+      );
+      return {
+        code: 200,
+        body: {
+          status: true,
+          offer: updatedPresetPayload,
+          message: {
+            id: msgId,
+            conversationId: id,
+            senderId: user.userId,
+            senderRole: role,
+            senderDisplayName: actorDisplayName,
+            senderAvatarUrl: sMeta?.avatarUrl,
+            senderProfileSlug: sMeta?.profileSlug,
+            content: `${actorDisplayName} ${statusVerb}.`,
+            readByOther: false,
+            isBlockedBypass: false,
+            presetOffer: updatedPresetPayload,
+            createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+            timestamp: (/* @__PURE__ */ new Date()).toISOString()
+          }
+        },
+        notifyUserId: offer.proposer_id !== user.userId ? offer.proposer_id : role === "buyer" ? sellerUserId : conv.buyer_id,
+        nextStatus,
+        productTitle: offer.product_title,
+        unitPriceNaira
+      };
+    });
+    if (txResult.code === 200 && txResult.notifyUserId) {
+      const info = txResult;
+      await query(
+        `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+         VALUES ($1, $2, $3, $4, 'new_message', false, $5, NOW())`,
+        [
+          `notif_offerresp_${Date.now()}_${crypto8.randomBytes(2).toString("hex")}`,
+          info.notifyUserId,
+          `Offer ${info.nextStatus === "accepted" ? "Accepted!" : info.nextStatus === "declined" ? "Declined" : "Withdrawn"}`,
+          `${actorDisplayName} ${info.nextStatus} the \u20A6${info.unitPriceNaira.toLocaleString()} offer for ${info.productTitle}.`,
+          `/chat?conversation=${encodeURIComponent(id)}`
+        ]
+      ).catch(() => {
+      });
+    }
+    return res.status(txResult.code).json(txResult.body);
+  } catch (err) {
+    console.error("[Chat Offer Respond Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update price offer." });
   }
 });
 router.get("/disputes", requireAuth, async (req, res) => {
@@ -11592,15 +12157,59 @@ async function optimizeImageBuffer(mimeType, verifiedBuf) {
   }
 }
 __name(optimizeImageBuffer, "optimizeImageBuffer");
+var ALLOWED_DOCUMENT_MIMES = {
+  "application/pdf": { ext: "pdf", maxBytes: MAX_PDF_UPLOAD_BYTES, magic: "pdf" },
+  "text/plain": { ext: "txt", maxBytes: MAX_TXT_UPLOAD_BYTES, magic: "text" },
+  "text/csv": { ext: "csv", maxBytes: MAX_TXT_UPLOAD_BYTES, magic: "text" },
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+    ext: "docx",
+    maxBytes: MAX_PDF_UPLOAD_BYTES,
+    magic: "zip"
+  },
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+    ext: "xlsx",
+    maxBytes: MAX_PDF_UPLOAD_BYTES,
+    magic: "zip"
+  }
+};
+function verifyMagicBytesForDocument(mime, buf) {
+  const rule = ALLOWED_DOCUMENT_MIMES[mime];
+  if (!rule) return { ok: false, message: "Unsupported document type." };
+  if (buf.length === 0 || buf.length > rule.maxBytes) {
+    const limitLabel = rule.maxBytes >= 1024 * 1024 ? `${Math.round(rule.maxBytes / (1024 * 1024))} MB` : `${Math.round(rule.maxBytes / 1024)} KB`;
+    return { ok: false, message: `Document exceeds maximum allowed size (${limitLabel}).` };
+  }
+  if (rule.magic === "pdf") {
+    const head = buf.subarray(0, 5).toString("ascii");
+    if (head !== "%PDF-") {
+      return { ok: false, message: "File content does not match a valid PDF signature." };
+    }
+    return { ok: true, buf };
+  }
+  if (rule.magic === "zip") {
+    const isZip = buf.length >= 4 && buf[0] === 80 && buf[1] === 75 && (buf[2] === 3 || buf[2] === 5);
+    if (!isZip) {
+      return { ok: false, message: "File content does not match a valid Office document archive." };
+    }
+    return { ok: true, buf };
+  }
+  const sample = buf.subarray(0, Math.min(buf.length, 8192));
+  const isUtf16Le = sample.length >= 2 && sample[0] === 255 && sample[1] === 254;
+  if (!isUtf16Le && sample.includes(0)) {
+    return { ok: false, message: "Binary content is not allowed in text documents." };
+  }
+  return { ok: true, buf };
+}
+__name(verifyMagicBytesForDocument, "verifyMagicBytesForDocument");
 function buildSafeServerFilename(fileId, mimeType) {
   const safeId = String(fileId || "file").replace(/[^a-zA-Z0-9_-]/g, "");
   const cleanMime = String(mimeType || "").toLowerCase();
-  const ext = cleanMime === "image/jpeg" ? "jpg" : cleanMime === "image/png" ? "png" : cleanMime === "image/webp" ? "webp" : cleanMime === "image/gif" ? "gif" : "bin";
+  const ext = cleanMime === "image/jpeg" ? "jpg" : cleanMime === "image/png" ? "png" : cleanMime === "image/webp" ? "webp" : cleanMime === "image/gif" ? "gif" : ALLOWED_DOCUMENT_MIMES[cleanMime]?.ext || "bin";
   return `${safeId}.${ext}`;
 }
 __name(buildSafeServerFilename, "buildSafeServerFilename");
 async function processAndValidateUpload(params) {
-  const { dataUrl, fileName } = params;
+  const { dataUrl, fileName, purpose } = params;
   if (typeof dataUrl !== "string" || !dataUrl.trim()) {
     return { valid: false, message: "File data URL is required." };
   }
@@ -11616,25 +12225,51 @@ async function processAndValidateUpload(params) {
   if (!match) {
     return {
       valid: false,
-      message: "Invalid image format. Only JPG, PNG, WebP, or GIF image files are allowed."
+      message: "Invalid file format. Upload JPG, PNG, WebP, GIF, or supported documents (PDF, TXT, CSV, DOCX, XLSX)."
     };
   }
   let mimeType = match[1].toLowerCase();
   if (mimeType === "image/jpg") mimeType = "image/jpeg";
-  if (mimeType.includes("svg") || mimeType.includes("html") || mimeType.includes("javascript") || mimeType.includes("xml")) {
-    return { valid: false, message: "SVG, HTML, and script files are blocked for security." };
+  if (mimeType.includes("svg") || mimeType.includes("html") || mimeType.includes("javascript") || mimeType.includes("ecmascript") || mimeType === "text/xml" || mimeType === "application/xml" || mimeType.endsWith("+xml")) {
+    return { valid: false, message: "SVG, HTML, XML, and script files are blocked for security." };
   }
   const isImageMime = mimeType === "image/jpeg" || mimeType === "image/png" || mimeType === "image/webp" || mimeType === "image/gif";
-  if (!isImageMime) {
+  const isDocMime = Boolean(ALLOWED_DOCUMENT_MIMES[mimeType]);
+  if (!isImageMime && !isDocMime) {
     return {
       valid: false,
-      message: "Only JPG, PNG, WebP, or GIF image files are allowed."
+      message: "Allowed files: JPG, PNG, WebP, GIF images and PDF, TXT, CSV, DOCX, XLSX documents."
+    };
+  }
+  if (isDocMime && !["chat", "dispute", "general"].includes(purpose)) {
+    return {
+      valid: false,
+      message: "Documents can only be uploaded in chat, disputes, or general attachments. Use an image file here."
     };
   }
   const base64Body = match[2].replace(/\s+/g, "");
   const rawBuf = Buffer.from(base64Body, "base64");
   if (rawBuf.length === 0 || rawBuf.length > MAX_RAW_UPLOAD_BYTES) {
     return { valid: false, statusCode: 413, message: "File rejected: maximum raw upload size is 4 MB." };
+  }
+  if (isDocMime) {
+    const docCheck = verifyMagicBytesForDocument(mimeType, rawBuf);
+    if (!docCheck.ok) {
+      return { valid: false, message: docCheck.message };
+    }
+    const finalBuf2 = docCheck.buf;
+    const sha2562 = crypto10.createHash("sha256").update(finalBuf2).digest("hex");
+    return {
+      valid: true,
+      mimeType,
+      sizeBytes: finalBuf2.length,
+      base64Data: finalBuf2.toString("base64"),
+      cleanName,
+      kind: "document",
+      sha256: sha2562,
+      rawBuffer: rawBuf,
+      finalBuffer: finalBuf2
+    };
   }
   const magic = verifyMagicBytesForImage2(mimeType, rawBuf);
   if (!magic.ok) {
@@ -11653,7 +12288,9 @@ async function processAndValidateUpload(params) {
     base64Data: finalBuf.toString("base64"),
     cleanName,
     kind: "image",
-    sha256
+    sha256,
+    rawBuffer: rawBuf,
+    finalBuffer: finalBuf
   };
 }
 __name(processAndValidateUpload, "processAndValidateUpload");
@@ -11812,6 +12449,415 @@ var PostgresFileStorage = class {
 };
 var fileStorage = new PostgresFileStorage();
 
+// server/lib/mediaNumberScanner.ts
+init_validation();
+import { createRequire } from "module";
+import path from "path";
+import fs from "fs";
+import sharp2 from "sharp";
+import AdmZip from "adm-zip";
+import { createWorker } from "tesseract.js";
+var require2 = createRequire(import.meta.url);
+var NUMBER_WORDS = [
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
+  "twenty",
+  "thirty",
+  "forty",
+  "fifty",
+  "sixty",
+  "seventy",
+  "eighty",
+  "ninety",
+  "hundred",
+  "thousand",
+  "million",
+  "billion",
+  "naira",
+  "kobo",
+  "ngn"
+];
+var NUMBER_WORD_REGEX = new RegExp(`\\b(${NUMBER_WORDS.join("|")})\\b`, "gi");
+var CONTACT_HINTS_REGEX = /\b(call|dial|text|dm|whatsapp|watsap|telegram|opay|palmpay|kuda|bank|account|acct|transfer|pay|price|cost|send|reach|contact|phone|number|pin)\b/i;
+function normalizeUnicodeDigits(input) {
+  let out = "";
+  for (const ch of input) {
+    const code = ch.codePointAt(0);
+    if (!code) continue;
+    if (code >= 65296 && code <= 65305) {
+      out += String(code - 65296);
+      continue;
+    }
+    if (code >= 1632 && code <= 1641) {
+      out += String(code - 1632);
+      continue;
+    }
+    if (code >= 1776 && code <= 1785) {
+      out += String(code - 1776);
+      continue;
+    }
+    if (code >= 9312 && code <= 9320) {
+      out += String(code - 9312 + 1);
+      continue;
+    }
+    if (code === 9450) {
+      out += "0";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+__name(normalizeUnicodeDigits, "normalizeUnicodeDigits");
+function maskSensitiveText(text) {
+  return String(text || "").replace(/\d/g, "#").replace(NUMBER_WORD_REGEX, "[num]").replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, "[blocked-email]").replace(/(?:https?:\/\/|www\.)\S+/gi, "[blocked-link]").trim().slice(0, 220);
+}
+__name(maskSensitiveText, "maskSensitiveText");
+function isBenignCameraFilename(fileName) {
+  const base = path.basename(String(fileName || ""), path.extname(String(fileName || ""))).trim();
+  if (!base) return true;
+  if (/^(?:upload|photo|image|img|file|doc|document|attachment|scan)$/i.test(base)) return true;
+  if (/^(?:IMG|DSC|DSCN|PXL|MVIMG|VID|Screenshot|Screen_Shot|Photo|Image|WhatsApp[ _-]Image|file)[_-]?[0-9._ -]{1,40}$/i.test(
+    base
+  )) {
+    return true;
+  }
+  return false;
+}
+__name(isBenignCameraFilename, "isBenignCameraFilename");
+function resolveLocalEngTrainedDataDir() {
+  const candidates = [
+    path.resolve(process.cwd(), "node_modules/@tesseract.js-data/eng/4.0.0"),
+    path.resolve(process.cwd(), "node_modules/@tesseract.js-data/eng")
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "eng.traineddata.gz"))) {
+      return dir;
+    }
+  }
+  return void 0;
+}
+__name(resolveLocalEngTrainedDataDir, "resolveLocalEngTrainedDataDir");
+var ocrWorkerPromise = null;
+var ocrQueue = Promise.resolve();
+async function getOcrWorker() {
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = (async () => {
+      try {
+        const langPath = resolveLocalEngTrainedDataDir();
+        const worker = await createWorker("eng", 1, {
+          ...langPath ? { langPath, gzip: true } : {},
+          cacheMethod: "none",
+          logger: /* @__PURE__ */ __name(() => {
+          }, "logger")
+        });
+        return worker;
+      } catch (err) {
+        console.warn("[MediaScanner] OCR worker init fallback:", err?.message || err);
+        ocrWorkerPromise = null;
+        return null;
+      }
+    })();
+  }
+  return ocrWorkerPromise;
+}
+__name(getOcrWorker, "getOcrWorker");
+async function runImageOcr(buffer) {
+  if (!buffer || buffer.length < 64) {
+    return { fullText: "", highConfidenceTokens: [] };
+  }
+  let preprocessed;
+  try {
+    const meta = await sharp2(buffer, { limitInputPixels: 36e6 }).metadata();
+    if (!meta.width || !meta.height || meta.width < 12 || meta.height < 12) {
+      return { fullText: "", highConfidenceTokens: [] };
+    }
+    let pipeline = sharp2(buffer, { limitInputPixels: 36e6 }).rotate().grayscale().normalize();
+    if (meta.width < 950) {
+      pipeline = pipeline.resize({
+        width: Math.min(1600, Math.max(950, meta.width * 2)),
+        withoutEnlargement: false
+      });
+    } else if (meta.width > 1600) {
+      pipeline = pipeline.resize({ width: 1600, withoutEnlargement: true });
+    }
+    preprocessed = await pipeline.png().toBuffer();
+  } catch {
+    return { fullText: "", highConfidenceTokens: [] };
+  }
+  const task = ocrQueue.then(async () => {
+    const worker = await getOcrWorker();
+    if (!worker) return { fullText: "", highConfidenceTokens: [] };
+    try {
+      const result = await worker.recognize(preprocessed);
+      const fullText = normalizeUnicodeDigits(String(result?.data?.text || "")).trim();
+      const highConfidenceTokens = [];
+      const words = result?.data?.words;
+      if (Array.isArray(words)) {
+        for (const w of words) {
+          const token = normalizeUnicodeDigits(String(w?.text || "")).trim();
+          const conf = Number(w?.confidence ?? 0);
+          if (!token) continue;
+          if (/\d{2,}/.test(token) && conf >= 38) {
+            highConfidenceTokens.push(token);
+          } else if (/^\d$/.test(token) && conf >= 62) {
+            highConfidenceTokens.push(token);
+          } else if (/\d/.test(token) && conf >= 58) {
+            highConfidenceTokens.push(token);
+          }
+        }
+      }
+      return { fullText, highConfidenceTokens };
+    } catch {
+      return { fullText: "", highConfidenceTokens: [] };
+    }
+  });
+  ocrQueue = task.catch(() => void 0);
+  return task;
+}
+__name(runImageOcr, "runImageOcr");
+function extractImageMetadataText(buffer, mimeType) {
+  const collected = [];
+  if (mimeType === "image/png" && buffer.length > 8) {
+    let offset = 8;
+    while (offset + 12 <= buffer.length) {
+      const length = buffer.readUInt32BE(offset);
+      const chunkType = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+      if (offset + 12 + length > buffer.length) break;
+      const chunkData = buffer.subarray(offset + 8, offset + 8 + length);
+      if (chunkType === "tEXt" || chunkType === "iTXt") {
+        const text = chunkData.toString("utf8").replace(/\0+/g, " ").trim();
+        if (text) collected.push(text);
+      }
+      offset += 12 + length;
+      if (chunkType === "IEND") break;
+    }
+  }
+  if (mimeType === "image/jpeg" && buffer.length > 4) {
+    let offset = 2;
+    while (offset + 4 < buffer.length) {
+      if (buffer[offset] !== 255) break;
+      const marker = buffer[offset + 1];
+      if (marker === 218 || marker === 217) break;
+      if (marker === 0 || marker === 1 || marker >= 208 && marker <= 216) {
+        offset += 2;
+        continue;
+      }
+      const segLen = buffer.readUInt16BE(offset + 2);
+      if (segLen < 2 || offset + 2 + segLen > buffer.length) break;
+      if (marker === 254 || marker === 225 || marker === 237) {
+        const raw = buffer.subarray(offset + 4, offset + 2 + segLen).toString("latin1");
+        const cleaned = raw.replace(/\b\d{4}[:\-]\d{2}[:\-]\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?\b/g, " ").replace(/[^\x20-\x7E]+/g, " ").replace(/\s+/g, " ").trim();
+        if (cleaned) collected.push(cleaned);
+      }
+      offset += 2 + segLen;
+    }
+  }
+  return normalizeUnicodeDigits(collected.join(" ")).trim();
+}
+__name(extractImageMetadataText, "extractImageMetadataText");
+function extractPdfTextFallback(buffer) {
+  const latin = buffer.toString("latin1");
+  const pieces = [];
+  const textBlocks = latin.match(/BT[\s\S]{1,12000}?ET/g) || [];
+  for (const block of textBlocks) {
+    const literalMatches = block.match(/\(([^()]{1,400})\)/g) || [];
+    for (const m of literalMatches) {
+      pieces.push(m.slice(1, -1).replace(/\\([()\\])/g, "$1"));
+    }
+  }
+  return pieces.join(" ").trim();
+}
+__name(extractPdfTextFallback, "extractPdfTextFallback");
+async function extractDocumentText(buffer, mimeType) {
+  if (mimeType === "text/plain" || mimeType === "text/csv") {
+    const isUtf16Le = buffer.length >= 2 && buffer[0] === 255 && buffer[1] === 254;
+    const raw = isUtf16Le ? buffer.subarray(2).toString("utf16le") : buffer.toString("utf8");
+    return normalizeUnicodeDigits(raw).trim();
+  }
+  if (mimeType === "application/pdf") {
+    let parsedText = "";
+    try {
+      const pdfParseModule = require2("pdf-parse/lib/pdf-parse.js");
+      const pdfParse = typeof pdfParseModule === "function" ? pdfParseModule : pdfParseModule?.default;
+      if (typeof pdfParse === "function") {
+        const parsed = await pdfParse(buffer);
+        parsedText = String(parsed?.text || "").trim();
+      }
+    } catch {
+      parsedText = "";
+    }
+    const fallbackText = extractPdfTextFallback(buffer);
+    return normalizeUnicodeDigits([parsedText, fallbackText].filter(Boolean).join(" ")).trim();
+  }
+  if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
+    try {
+      const zip = new AdmZip(buffer);
+      const entries = zip.getEntries();
+      const chunks = [];
+      for (const entry of entries) {
+        const name = entry.entryName.toLowerCase();
+        if (name.endsWith(".xml") && (name.startsWith("word/document") || name.startsWith("word/header") || name.startsWith("word/footer") || name.startsWith("word/comments") || name.startsWith("xl/sharedstrings") || name.startsWith("xl/worksheets/") || name === "docprops/core.xml")) {
+          const xml = entry.getData().toString("utf8");
+          const textOnly = xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim();
+          if (textOnly) chunks.push(textOnly);
+        }
+      }
+      return normalizeUnicodeDigits(chunks.join(" ")).trim();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+__name(extractDocumentText, "extractDocumentText");
+function analyzeTextForNumbersAndContact(text, options) {
+  const normalized = normalizeUnicodeDigits(String(text || "")).trim();
+  const patterns = [];
+  const contact = containsForbiddenContactInfo(normalized);
+  if (contact.blocked) {
+    patterns.push("contact_or_link");
+  }
+  if (/\d(?:[\s._-]*\d){2,}/.test(normalized)) {
+    patterns.push("multi_digit_sequence");
+  }
+  if (options.strictAllDigits) {
+    if (/\d{2,}/.test(normalized)) {
+      patterns.push("digits_detected");
+    } else if (Array.isArray(options.highConfidenceTokens) && options.highConfidenceTokens.some((t) => /\d/.test(t))) {
+      patterns.push("digit_character_detected");
+    } else if (/\d/.test(normalized) && !options.highConfidenceTokens) {
+      patterns.push("digits_detected");
+    }
+  } else {
+    if (/(?:\d[\s._-]*){7,}/.test(normalized)) {
+      patterns.push("long_number_sequence");
+    }
+  }
+  const wordMatches = normalized.match(NUMBER_WORD_REGEX) || [];
+  if (wordMatches.length >= 2 || wordMatches.length >= 1 && CONTACT_HINTS_REGEX.test(normalized)) {
+    patterns.push("spelled_number_words");
+  }
+  const uniquePatterns = Array.from(new Set(patterns));
+  if (uniquePatterns.length === 0) {
+    return { flagged: false, patterns: [], reason: "" };
+  }
+  const reason = contact.reason || (uniquePatterns.includes("spelled_number_words") ? "Numbers or spelled-out numeric sequences are not allowed in uploaded files." : "Numbers detected inside uploaded file. Files containing numbers or contact info are automatically flagged and deleted.");
+  return {
+    flagged: true,
+    patterns: uniquePatterns,
+    reason
+  };
+}
+__name(analyzeTextForNumbersAndContact, "analyzeTextForNumbersAndContact");
+async function scanMediaOrDocumentForNumbers(params) {
+  const { rawBuffer, mimeType, fileName, kind, purpose } = params;
+  const strictAllDigits = kind === "document" || purpose !== "packed_proof" && purpose !== "dispute";
+  if (fileName && !isBenignCameraFilename(fileName)) {
+    const cleanFileName = normalizeUnicodeDigits(
+      path.basename(fileName, path.extname(fileName))
+    );
+    const contactInName = containsForbiddenContactInfo(cleanFileName);
+    if (contactInName.blocked || /(?:\d[\s._-]*){6,}/.test(cleanFileName)) {
+      return {
+        flagged: true,
+        flagType: "filename_number",
+        reason: contactInName.reason || "Suspicious number or contact pattern in filename.",
+        detectedPatterns: ["filename_number"],
+        snippet: cleanFileName.slice(0, 120),
+        maskedSnippet: maskSensitiveText(cleanFileName),
+        source: "filename"
+      };
+    }
+  }
+  if (kind === "document") {
+    const docText = await extractDocumentText(rawBuffer, mimeType);
+    const analysis = analyzeTextForNumbersAndContact(docText, { strictAllDigits: true });
+    if (analysis.flagged) {
+      return {
+        flagged: true,
+        flagType: "document_number",
+        reason: analysis.reason,
+        detectedPatterns: analysis.patterns,
+        snippet: docText.slice(0, 220),
+        maskedSnippet: maskSensitiveText(docText),
+        source: "document"
+      };
+    }
+    return {
+      flagged: false,
+      flagType: "clean",
+      reason: "",
+      detectedPatterns: [],
+      snippet: "",
+      maskedSnippet: "",
+      source: "none"
+    };
+  }
+  const metaText = extractImageMetadataText(rawBuffer, mimeType);
+  if (metaText) {
+    const metaContact = containsForbiddenContactInfo(metaText);
+    const hasCustomPngNumber = mimeType === "image/png" && /(?:\d[\s._-]*){2,}/.test(metaText);
+    if (metaContact.blocked || hasCustomPngNumber) {
+      return {
+        flagged: true,
+        flagType: "metadata_number",
+        reason: metaContact.reason || "Numbers or contact details detected in embedded image metadata.",
+        detectedPatterns: ["metadata_number"],
+        snippet: metaText.slice(0, 220),
+        maskedSnippet: maskSensitiveText(metaText),
+        source: "metadata"
+      };
+    }
+  }
+  const { fullText, highConfidenceTokens } = await runImageOcr(rawBuffer);
+  if (fullText || highConfidenceTokens.length > 0) {
+    const ocrAnalysis = analyzeTextForNumbersAndContact(fullText, {
+      strictAllDigits,
+      highConfidenceTokens
+    });
+    if (ocrAnalysis.flagged) {
+      return {
+        flagged: true,
+        flagType: ocrAnalysis.patterns.includes("contact_or_link") ? "contact_bypass" : "image_number",
+        reason: ocrAnalysis.reason,
+        detectedPatterns: ocrAnalysis.patterns,
+        snippet: fullText.slice(0, 220),
+        maskedSnippet: maskSensitiveText(fullText),
+        source: "ocr"
+      };
+    }
+  }
+  return {
+    flagged: false,
+    flagType: "clean",
+    reason: "",
+    detectedPatterns: [],
+    snippet: "",
+    maskedSnippet: "",
+    source: "none"
+  };
+}
+__name(scanMediaOrDocumentForNumbers, "scanMediaOrDocumentForNumbers");
+
 // server/routes/files.ts
 var router3 = express3.Router();
 var PUBLIC_PURPOSES = /* @__PURE__ */ new Set(["avatar", "cover", "product"]);
@@ -11905,6 +12951,84 @@ router3.post("/files/upload", requireAuth, async (req, res) => {
     const fileId = "file_" + crypto11.randomBytes(12).toString("hex");
     const isPublic = PUBLIC_PURPOSES.has(purpose);
     const serverFileName = buildSafeServerFilename(fileId, validated.mimeType);
+    const scanResult = await scanMediaOrDocumentForNumbers({
+      rawBuffer: validated.rawBuffer,
+      mimeType: validated.mimeType,
+      fileName: validated.cleanName,
+      kind: validated.kind,
+      purpose
+    });
+    if (scanResult.flagged) {
+      const flagId = "flag_" + crypto11.randomBytes(8).toString("hex");
+      const userName = caller.name || caller.email || caller.userId;
+      await query(
+        `INSERT INTO shopit_anti_bypass_flags (
+          id, user_id, user_name, user_role, conversation_id,
+          file_id, file_name, file_mime_type, file_purpose,
+          flag_type, reason, message_snippet, masked_snippet,
+          detected_patterns, file_deleted, deleted_at, deleted_by,
+          status, action_taken, created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5,
+          $6, $7, $8, $9,
+          $10, $11, $12, $13,
+          $14::jsonb, true, NOW(), 'auto_scanner',
+          'file_deleted', 'Auto-flagged and permanently deleted file containing numbers/contact info', NOW(), NOW()
+        )`,
+        [
+          flagId,
+          caller.userId,
+          userName,
+          caller.role,
+          cleanConversationId,
+          fileId,
+          validated.cleanName,
+          validated.mimeType,
+          purpose,
+          scanResult.flagType,
+          scanResult.reason,
+          scanResult.snippet,
+          scanResult.maskedSnippet,
+          JSON.stringify(scanResult.detectedPatterns)
+        ]
+      );
+      await fileStorage.deleteFile(fileId).catch(() => {
+      });
+      if (cleanConversationId) {
+        await query(
+          `UPDATE shopit_chat_conversations
+           SET bypass_violations_count = COALESCE(bypass_violations_count, 0) + 1
+           WHERE id = $1`,
+          [cleanConversationId]
+        ).catch(() => {
+        });
+      }
+      await logAuditEvent({
+        action: "MEDIA_NUMBER_FLAGGED_AND_DELETED",
+        actor: { id: caller.userId, email: caller.email, role: caller.role },
+        target: { type: "anti_bypass_flag", id: flagId },
+        details: {
+          fileId,
+          fileName: validated.cleanName,
+          mimeType: validated.mimeType,
+          purpose,
+          flagType: scanResult.flagType,
+          patterns: scanResult.detectedPatterns,
+          source: scanResult.source,
+          conversationId: cleanConversationId
+        },
+        ip: req.ip,
+        userAgent: req.get("user-agent")
+      });
+      return res.status(422).json({
+        status: false,
+        flagged: true,
+        deleted: true,
+        flagId,
+        detectedPatterns: scanResult.detectedPatterns,
+        message: scanResult.reason || "Upload deleted: pictures and documents containing numbers or contact details are automatically flagged and removed."
+      });
+    }
     const saved = await fileStorage.saveFile({
       id: fileId,
       ownerId: caller.userId,
@@ -11924,6 +13048,7 @@ router3.post("/files/upload", requireAuth, async (req, res) => {
       target: { type: "file", id: fileId },
       details: {
         purpose,
+        kind: validated.kind,
         mimeType: validated.mimeType,
         sizeBytes: validated.sizeBytes,
         isPublic,
@@ -12069,6 +13194,251 @@ router3.delete("/files/:id", requireAuth, async (req, res) => {
     return res.json({ status: true, message: "File deleted." });
   } catch (err) {
     return res.status(500).json({ status: false, message: "Failed to delete file." });
+  }
+});
+router3.get("/admin/anti-bypass-flags", requireAuth, requireModerator, async (_req, res) => {
+  try {
+    const result = await query(
+      `SELECT * FROM shopit_anti_bypass_flags ORDER BY created_at DESC LIMIT 200`
+    );
+    const flags = result.rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id || "",
+      userName: r.user_name || "Member",
+      userRole: r.user_role || "buyer",
+      conversationId: r.conversation_id || void 0,
+      fileId: r.file_id || void 0,
+      fileName: r.file_name || void 0,
+      fileMimeType: r.file_mime_type || void 0,
+      filePurpose: r.file_purpose || void 0,
+      flagType: r.flag_type || "image_number",
+      reason: r.reason || "",
+      messageSnippet: r.masked_snippet || r.message_snippet || "",
+      rawSnippet: r.message_snippet || "",
+      detectedPatterns: Array.isArray(r.detected_patterns) ? r.detected_patterns : typeof r.detected_patterns === "string" ? (() => {
+        try {
+          return JSON.parse(r.detected_patterns);
+        } catch {
+          return [];
+        }
+      })() : [],
+      fileDeleted: Boolean(r.file_deleted),
+      deletedAt: r.deleted_at || void 0,
+      deletedBy: r.deleted_by || void 0,
+      status: r.status || "pending",
+      actionTaken: r.action_taken || void 0,
+      reviewedBy: r.reviewed_by || void 0,
+      reviewedAt: r.reviewed_at || void 0,
+      timestamp: r.created_at
+    }));
+    return res.json({ status: true, flags });
+  } catch (err) {
+    console.error("[AntiBypass Flags List Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Unable to fetch moderation flags." });
+  }
+});
+router3.patch("/admin/anti-bypass-flags/:id", requireAuth, requireModerator, async (req, res) => {
+  try {
+    const caller = req.user;
+    const flagId = String(req.params.id || "").trim();
+    const action = sanitizePlainText(req.body?.action || "", 40).toLowerCase();
+    const note = sanitizePlainText(req.body?.note || "", 300);
+    const allowedActions = ["delete_file", "lock_chat", "freeze_account", "warn", "dismiss"];
+    if (!allowedActions.includes(action)) {
+      return res.status(400).json({ status: false, message: "Invalid moderation action." });
+    }
+    const flagRes = await query("SELECT * FROM shopit_anti_bypass_flags WHERE id = $1 LIMIT 1", [flagId]);
+    if (flagRes.rows.length === 0) {
+      return res.status(404).json({ status: false, message: "Flag record not found." });
+    }
+    const flag = flagRes.rows[0];
+    let nextStatus = flag.status || "pending";
+    let actionLabel = "";
+    let fileDeletedNow = Boolean(flag.file_deleted);
+    if (action === "delete_file") {
+      if (flag.file_id) {
+        await fileStorage.deleteFile(String(flag.file_id));
+        const fileUrl = `/api/files/${flag.file_id}`;
+        await query(
+          `UPDATE shopit_chat_messages
+           SET attachment = NULL,
+               content = CASE
+                 WHEN COALESCE(content, '') = '' THEN '[Deleted by safety moderation: file contained numbers or contact info]'
+                 ELSE content || ' [Attachment deleted]'
+               END,
+               is_blocked_bypass = true
+           WHERE attachment::text LIKE $1`,
+          [`%${flag.file_id}%`]
+        ).catch(() => {
+        });
+        await query(
+          `UPDATE shopit_products
+           SET image_url = '', updated_at = NOW()
+           WHERE image_url = $1`,
+          [fileUrl]
+        ).catch(() => {
+        });
+      }
+      fileDeletedNow = true;
+      nextStatus = "file_deleted";
+      actionLabel = note || "Deleted flagged file and scrubbed references";
+    } else if (action === "lock_chat") {
+      if (flag.conversation_id) {
+        await query(
+          `UPDATE shopit_chat_conversations SET is_chat_locked = true, updated_at = NOW() WHERE id = $1`,
+          [flag.conversation_id]
+        );
+      }
+      nextStatus = "chat_locked";
+      actionLabel = note || "Locked conversation due to anti-bypass violation";
+    } else if (action === "freeze_account") {
+      if (flag.user_id) {
+        await query(
+          `UPDATE shopit_wallets SET is_frozen = true, freeze_reason = $1, updated_at = NOW() WHERE user_id = $2`,
+          [note || "Frozen by moderation after repeated bypass flags", flag.user_id]
+        ).catch(() => {
+        });
+        await query(
+          `UPDATE shopit_sellers SET is_suspended = true, suspension_reason = $1, suspended_at = NOW(), updated_at = NOW() WHERE user_id = $2`,
+          [note || "Suspended by moderation after bypass violation", flag.user_id]
+        ).catch(() => {
+        });
+      }
+      nextStatus = "account_frozen";
+      actionLabel = note || "Froze user wallet and suspended seller privileges";
+    } else if (action === "warn") {
+      if (flag.user_id) {
+        await query(
+          `INSERT INTO shopit_notifications (id, user_id, title, message, type, is_read, link, created_at)
+           VALUES ($1, $2, $3, $4, 'warning', false, '/account', NOW())`,
+          [
+            "notif_" + crypto11.randomBytes(8).toString("hex"),
+            flag.user_id,
+            "Safety Warning: Numbers & Off-Platform Info",
+            note || "A file or message you sent contained numbers or off-platform contact details and was removed."
+          ]
+        ).catch(() => {
+        });
+      }
+      nextStatus = "warned";
+      actionLabel = note || "Issued safety warning notification";
+    } else if (action === "dismiss") {
+      nextStatus = "dismissed";
+      actionLabel = note || "Dismissed by moderator";
+    }
+    await query(
+      `UPDATE shopit_anti_bypass_flags
+       SET status = $1,
+           action_taken = $2,
+           file_deleted = $3,
+           deleted_at = CASE WHEN $3 = true AND deleted_at IS NULL THEN NOW() ELSE deleted_at END,
+           deleted_by = CASE WHEN $3 = true AND deleted_by IS NULL THEN $4 ELSE deleted_by END,
+           reviewed_by = $4,
+           reviewed_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $5`,
+      [nextStatus, actionLabel, fileDeletedNow, caller.email || caller.userId, flagId]
+    );
+    await logAuditEvent({
+      action: "ADMIN_ANTI_BYPASS_ACTION",
+      actor: { id: caller.userId, email: caller.email, role: caller.role },
+      target: { type: "anti_bypass_flag", id: flagId },
+      details: { action, nextStatus, fileDeletedNow, fileId: flag.file_id },
+      ip: req.ip,
+      userAgent: req.get("user-agent")
+    });
+    return res.json({
+      status: true,
+      flagId,
+      flagStatus: nextStatus,
+      fileDeleted: fileDeletedNow,
+      actionTaken: actionLabel
+    });
+  } catch (err) {
+    console.error("[AntiBypass Flag Patch Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to update moderation flag." });
+  }
+});
+router3.post("/admin/files/:id/scan-and-purge", requireAuth, requireModerator, async (req, res) => {
+  try {
+    const caller = req.user;
+    const fileId = String(req.params.id || "").trim();
+    const row = await fileStorage.getFileById(fileId);
+    if (!row) {
+      return res.status(404).json({ status: false, message: "File not found." });
+    }
+    const rawBuf = Buffer.from(String(row.dataBase64 || ""), "base64");
+    const kind = String(row.mimeType || "").startsWith("image/") ? "image" : "document";
+    const scanResult = await scanMediaOrDocumentForNumbers({
+      rawBuffer: rawBuf,
+      mimeType: row.mimeType,
+      fileName: row.originalName,
+      kind,
+      purpose: row.purpose
+    });
+    const forceDelete = Boolean(req.body?.forceDelete);
+    if (!scanResult.flagged && !forceDelete) {
+      return res.json({ status: true, flagged: false, deleted: false, message: "No numbers or bypass content detected." });
+    }
+    const flagId = "flag_" + crypto11.randomBytes(8).toString("hex");
+    await query(
+      `INSERT INTO shopit_anti_bypass_flags (
+        id, user_id, user_name, user_role, conversation_id,
+        file_id, file_name, file_mime_type, file_purpose,
+        flag_type, reason, message_snippet, masked_snippet,
+        detected_patterns, file_deleted, deleted_at, deleted_by,
+        status, action_taken, reviewed_by, reviewed_at, created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, 'member', $4,
+        $5, $6, $7, $8,
+        $9, $10, $11, $12,
+        $13::jsonb, true, NOW(), $14,
+        'file_deleted', 'Scanned and deleted by admin moderation', $14, NOW(), NOW(), NOW()
+      )`,
+      [
+        flagId,
+        row.ownerId,
+        row.ownerId,
+        row.conversationId || null,
+        row.id,
+        row.originalName,
+        row.mimeType,
+        row.purpose,
+        scanResult.flagged ? scanResult.flagType : "manual_purge",
+        scanResult.flagged ? scanResult.reason : "Removed manually by safety moderator",
+        scanResult.snippet || "",
+        scanResult.maskedSnippet || "",
+        JSON.stringify(scanResult.detectedPatterns || []),
+        caller.email || caller.userId
+      ]
+    );
+    await fileStorage.deleteFile(fileId);
+    const fileUrl = `/api/files/${fileId}`;
+    await query(
+      `UPDATE shopit_chat_messages
+       SET attachment = NULL,
+           content = CASE
+             WHEN COALESCE(content, '') = '' THEN '[Deleted by safety moderation]'
+             ELSE content || ' [Attachment deleted]'
+           END
+       WHERE attachment::text LIKE $1`,
+      [`%${fileId}%`]
+    ).catch(() => {
+    });
+    await query(`UPDATE shopit_products SET image_url = '', updated_at = NOW() WHERE image_url = $1`, [fileUrl]).catch(
+      () => {
+      }
+    );
+    return res.json({
+      status: true,
+      flagged: scanResult.flagged,
+      deleted: true,
+      flagId,
+      reason: scanResult.reason || "File deleted by moderation."
+    });
+  } catch (err) {
+    console.error("[Scan & Purge File Error]:", err?.message || err);
+    return res.status(500).json({ status: false, message: "Failed to scan and purge file." });
   }
 });
 var files_default = router3;
@@ -12232,6 +13602,8 @@ app.use(
         imgSrc: ["'self'", "data:", "blob:", "https:"],
         styleSrc: ["'self'", "'unsafe-inline'", "https:"],
         fontSrc: ["'self'", "data:", "https:"],
+        workerSrc: ["'self'"],
+        manifestSrc: ["'self'"],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         frameAncestors: IS_PROD2 ? ["'none'"] : ["'self'", "https://aistudio.google.com", "https://*.google.com"]
@@ -14672,8 +16044,10 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
       const sellerGroups = /* @__PURE__ */ new Map();
       let subtotalKobo = 0;
       let serviceFeeKobo = 0;
+      const acceptedOfferIdsToBind = [];
       for (const reqItem of items) {
         const productId = String(reqItem.productId || "").trim();
+        const acceptedOfferId = reqItem.acceptedOfferId ? String(reqItem.acceptedOfferId).trim() : "";
         const qty = Math.max(1, Math.min(50, Math.floor(Number(reqItem.quantity) || 1)));
         const deliveryMethod = "buyer_arranged";
         const selectedColor = reqItem.selectedColor ? String(reqItem.selectedColor).trim().slice(0, 40) : void 0;
@@ -14709,12 +16083,34 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         if (Boolean(p.is_sold_out) || currentStock < qty) {
           throw Object.assign(new Error(`"${p.title}" does not have enough stock available.`), { statusCode: 400 });
         }
+        let sellerPriceKobo = Math.max(0, Math.round(Number(p.seller_price_kobo || 0)));
+        if (acceptedOfferId) {
+          const offerRes = await client.query(
+            "SELECT * FROM shopit_chat_offers WHERE id = $1 FOR UPDATE",
+            [acceptedOfferId]
+          );
+          if (offerRes.rows.length === 0) {
+            throw Object.assign(new Error("Accepted price offer could not be found."), { statusCode: 404 });
+          }
+          const offer = offerRes.rows[0];
+          if (offer.buyer_id !== user.userId || offer.product_id !== p.id) {
+            throw Object.assign(new Error("You are not authorized to apply that price offer to this item."), { statusCode: 403 });
+          }
+          if (offer.status !== "accepted" || offer.used_in_order_id) {
+            throw Object.assign(new Error("This price offer is no longer active or has already been used."), { statusCode: 409 });
+          }
+          const offerUnitKobo = Math.round(Number(offer.unit_price_kobo || 0));
+          if (!Number.isFinite(offerUnitKobo) || offerUnitKobo < 1e4) {
+            throw Object.assign(new Error("Invalid negotiated offer price."), { statusCode: 400 });
+          }
+          sellerPriceKobo = offerUnitKobo;
+          acceptedOfferIdsToBind.push(offer.id);
+        }
         const nextStock = currentStock - qty;
         await client.query(
           "UPDATE shopit_products SET stock = $1, is_sold_out = $2, updated_at = NOW() WHERE id = $3",
           [nextStock, nextStock <= 0, p.id]
         );
-        const sellerPriceKobo = Math.max(0, Math.round(Number(p.seller_price_kobo || 0)));
         if (sellerPriceKobo <= 0) {
           throw Object.assign(new Error(`Invalid server price on "${p.title}".`), { statusCode: 400 });
         }
@@ -14740,6 +16136,7 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
           displayPrice: koboToNaira(sellerPriceKobo + itemServiceFeeKobo),
           deliveryMethod,
           deliveryFee: 0,
+          ...acceptedOfferId ? { acceptedOfferId } : {},
           ...selectedColor ? { selectedColor } : {},
           ...selectedSize ? { selectedSize } : {},
           ...selectedLength ? { selectedLength } : {},
@@ -14808,6 +16205,14 @@ router4.post("/payments/initialize", requirePaymentsEnabled, requireAuth, async 
         ) VALUES ($1, $2, $3, 'NGN', $4, 'pending_payment', false, $5, NOW())`,
         [reference, orderId, grandTotalKobo, paymentMethod && paymentMethod !== "paystack" ? paymentMethod : "online", buyerEmail]
       );
+      for (const offerIdToBind of acceptedOfferIdsToBind) {
+        await client.query(
+          `UPDATE shopit_chat_offers
+           SET status = 'used', used_in_order_id = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [orderId, offerIdToBind]
+        );
+      }
       return {
         orderId,
         reference,
@@ -14934,7 +16339,7 @@ router4.get("/payments/verify/:reference", requirePaymentsEnabled, requireAuth, 
     if (order.buyer_id !== user.userId && user.role !== "admin") {
       return res.status(403).json({ status: false, message: "Forbidden: you cannot verify another buyer\u2019s order." });
     }
-    if (["paid", "packed", "shipped", "delivered", "completed"].includes(order.status)) {
+    if (["paid", "confirmed", "packed", "shipped", "delivered", "completed"].includes(order.status)) {
       const amountInKobo = parseInt(String(order.grand_total_kobo || "0"), 10);
       const payMetaRes = await query("SELECT channel FROM shopit_payments WHERE reference = $1 LIMIT 1", [reference]);
       const recordedChannel = payMetaRes.rows[0]?.channel || (order.payment_method && order.payment_method !== "online" ? String(order.payment_method).replace(/^paystack_/, "") : void 0);
