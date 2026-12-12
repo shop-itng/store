@@ -21,7 +21,18 @@ export const SellerOnboardingChecklist: React.FC<Props> = ({
   onOpenWallet,
 }) => {
   const { paymentsEnabled } = useApp();
-  const isIdentityVerified = seller.isVerifiedSeller || seller.verificationStatus === 'verified';
+  const isIdentityVerified = Boolean(
+    seller.isVerifiedSeller ||
+    seller.verificationStatus === 'verified' ||
+    seller.verificationStatus === 'approved'
+  );
+  const verifStatusLabel = isIdentityVerified
+    ? 'Verified'
+    : seller.verificationStatus === 'pending'
+    ? 'Pending'
+    : seller.verificationStatus === 'rejected' || seller.verificationStatus === 'needs_resubmission'
+    ? 'Rejected'
+    : 'Not submitted';
   const hasPayoutAccount = Boolean(wallet?.payoutAccounts && wallet.payoutAccounts.length > 0);
   const hasListedProduct = productCount > 0;
   const hasSetDelivery = Boolean(seller.campus || seller.locationArea || seller.location?.area);
@@ -29,11 +40,15 @@ export const SellerOnboardingChecklist: React.FC<Props> = ({
   const steps = [
     {
       id: 'verify_id',
-      label: 'Verify your identity (NIN Slip)',
-      desc: 'Get your Verified Maker badge and unlock full buyer trust',
+      label: `Verify your identity (NIN · ${verifStatusLabel})`,
+      desc: isIdentityVerified
+        ? 'Your Verified seller badge and listing access are active'
+        : seller.verificationStatus === 'pending'
+        ? 'Your NIN documents are under review'
+        : 'Required before listing products and requesting withdrawals',
       done: isIdentityVerified,
       action: onOpenVerification,
-      actionText: isIdentityVerified ? 'Verified' : 'Verify NIN',
+      actionText: isIdentityVerified ? 'Verified' : seller.verificationStatus === 'pending' ? 'View Status' : 'Verify NIN',
       icon: ShieldCheck,
     },
     {
@@ -50,10 +65,12 @@ export const SellerOnboardingChecklist: React.FC<Props> = ({
     {
       id: 'first_product',
       label: 'List your first handmade item',
-      desc: 'Takes 60 seconds with photo, price, and campus delivery',
+      desc: isIdentityVerified
+        ? 'Takes 60 seconds with photo, price, and campus delivery'
+        : 'Unlocks as soon as your NIN verification is approved',
       done: hasListedProduct,
-      action: onOpenAddProduct,
-      actionText: hasListedProduct ? 'Listed' : 'List Item',
+      action: isIdentityVerified ? onOpenAddProduct : onOpenVerification,
+      actionText: hasListedProduct ? 'Listed' : isIdentityVerified ? 'List Item' : 'Verify NIN First',
       icon: PlusCircle,
     },
     {

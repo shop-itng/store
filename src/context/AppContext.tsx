@@ -17,6 +17,7 @@ import {
   Conversation,
   DisputeTicket,
   SellerVerificationRequest,
+  SellerVerificationSummary,
   AntiBypassFlag,
   AdminSubRole,
   FeeSettings,
@@ -95,7 +96,10 @@ interface AppContextType {
     bio: string;
     under18: boolean;
     guardianName?: string;
+    nin?: string;
   }) => Promise<{ success: boolean; error?: string }>;
+  pendingVerificationNin: string;
+  setPendingVerificationNin: (nin: string) => void;
   refreshCurrentUser: () => Promise<void>;
 
   // Catalog & Products
@@ -308,6 +312,7 @@ interface AppContextType {
   adminSubRole: AdminSubRole;
   setAdminSubRole: (subRole: AdminSubRole) => void;
   verificationRequests: SellerVerificationRequest[];
+  sellerVerificationSummaries: SellerVerificationSummary[];
   updateVerificationRequest: (
     id: string,
     status: 'approved' | 'rejected' | 'needs_resubmission' | 'verified',
@@ -729,8 +734,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isQuickListModalOpen, setIsQuickListModalOpen] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isVerificationModalOpen, setIsVerificationModalOpen] = useState<boolean>(false);
+  const [pendingVerificationNin, setPendingVerificationNin] = useState<string>('');
+  const [sellerVerificationSummaries, setSellerVerificationSummaries] = useState<SellerVerificationSummary[]>([]);
   const openVerificationModal = () => setIsVerificationModalOpen(true);
-  const closeVerificationModal = () => setIsVerificationModalOpen(false);
+  const closeVerificationModal = () => {
+    setIsVerificationModalOpen(false);
+    setPendingVerificationNin('');
+  };
 
   // Locked Chat States (hydrated from PostgreSQL)
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -854,6 +864,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (effectiveRole !== 'admin') {
         setRegisteredUsers([]);
         setVerificationRequests([]);
+        setSellerVerificationSummaries([]);
         setAdminAuditLogs([]);
         setAntiBypassFlags([]);
         return;
@@ -870,6 +881,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const verifData = await verifRes.json();
           if (verifData.status && Array.isArray(verifData.queue)) {
             setVerificationRequests(verifData.queue);
+          }
+          if (verifData.status && Array.isArray(verifData.sellersSummary)) {
+            setSellerVerificationSummaries(verifData.sellersSummary);
           }
         }
 
@@ -1424,6 +1438,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLedgerEntries([]);
     setRegisteredUsers([]);
     setVerificationRequests([]);
+    setSellerVerificationSummaries([]);
+    setPendingVerificationNin('');
     setAdminAuditLogs([]);
     setDbNotifications([]);
     setConversations([]);
@@ -1564,9 +1580,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     bio: string;
     under18: boolean;
     guardianName?: string;
+    nin?: string;
   }): Promise<{ success: boolean; error?: string }> => {
     const resolvedArea = (sellerData.locationArea || sellerData.location?.area || '').trim();
     const resolvedCampus = (sellerData.campus || '').trim();
+    const cleanNin = String(sellerData.nin || '').replace(/\D/g, '').slice(0, 11);
     const displayLocation =
       formatLocationLabel([resolvedArea, resolvedCampus, sellerData.location?.state]) || 'Nigeria';
 
@@ -1586,6 +1604,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               locationArea: resolvedArea,
               under18: sellerData.under18,
               guardianName: sellerData.guardianName,
+              ...(cleanNin ? { nin: cleanNin } : {}),
             }),
           });
           const data = await resp.json().catch(() => ({}));
@@ -1599,10 +1618,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setSellers(prev => [upgradedUser.sellerProfile, ...prev.filter(s => s.id !== upgradedUser.sellerProfile.id)]);
           }
           setCurrentUser(prev => (prev ? { ...prev, ...upgradedUser } : upgradedUser));
+          if (cleanNin.length === 11) {
+            setPendingVerificationNin(cleanNin);
+          }
           closeAuthModal();
           setActiveView('seller_dashboard');
+          openVerificationModal();
           fetchMarketplaceData();
-          notify(`Shop "${sellerData.shopName}" created and saved in database!`, 'success');
+          notify(`Shop "${sellerData.shopName}" created! Complete NIN verification & live selfie to list products.`, 'success');
           return { success: true };
         } catch {
           const msg = 'Unable to reach database server. Please try again.';
@@ -1644,6 +1667,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           campus: resolvedCampus,
           location: sellerData.location,
           locationArea: resolvedArea,
+          ...(cleanNin ? { nin: cleanNin } : {}),
         }),
       });
 
@@ -1666,6 +1690,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         locationArea: resolvedArea,
         isVerifiedSeller: false,
         verificationStatus: 'not_started',
+        verifiedNinLast4: cleanNin.length === 11 ? cleanNin.slice(-4) : undefined,
         under18: sellerData.under18,
         guardianConsent: sellerData.under18,
         guardianName: sellerData.guardianName,
@@ -1696,11 +1721,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentUser(serverUser);
       setRegisteredUsers([]);
       setVerificationRequests([]);
+      if (cleanNin.length === 11) {
+        setPendingVerificationNin(cleanNin);
+      }
 
       closeAuthModal();
       setActiveView('seller_dashboard');
+      openVerificationModal();
       fetchMarketplaceData();
-      notify(`Shop "${sellerData.shopName}" registered in ${displayLocation} and saved to database!`, 'success');
+      notify(`Shop "${sellerData.shopName}" registered in ${displayLocation}! Complete NIN verification & live selfie to list products.`, 'success');
       return { success: true };
     } catch {
       const msg = 'Unable to reach database server. Please try again.';
@@ -1732,6 +1761,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ) ||
       currentUser?.role === 'admin'
     );
+
+    if (!isSellerVerified) {
+      notify('You must complete NIN identity verification before listing products on Shop It.', 'error');
+      openVerificationModal();
+      return;
+    }
 
     const pricing = getPricingBreakdown(newProd.sellerPrice);
     const sanitizedBadges: Product['sellerBadges'] = (newProd.sellerBadges || []).filter(b => b !== 'verified');
@@ -1768,6 +1803,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.status) {
         notify(data.message || 'Failed to save product listing in database.', 'error');
+        if (data.error === 'SELLER_VERIFICATION_REQUIRED') {
+          openVerificationModal();
+        }
         return;
       }
 
@@ -1781,8 +1819,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (product.isDraft) {
         notify(`Draft "${product.title}" saved to your profile!`, 'success');
-      } else if (currentSeller && !isSellerVerified) {
-        notify('Craft published! Remember to complete your NIN identity verification before requesting bank withdrawals.', 'info');
       } else {
         notify(`Product "${product.title}" listed successfully in the marketplace!`, 'success');
       }
@@ -1794,6 +1830,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateProduct = async (id: string, updates: Partial<Product>) => {
+    const isSellerVerified = Boolean(
+      currentSeller?.isVerifiedSeller ||
+      currentSeller?.verificationStatus === 'verified' ||
+      currentSeller?.verificationStatus === 'approved' ||
+      currentUser?.sellerProfile?.isVerifiedSeller ||
+      currentUser?.sellerProfile?.verificationStatus === 'verified' ||
+      currentUser?.sellerProfile?.verificationStatus === 'approved' ||
+      (currentUser as any)?.isVerifiedSeller ||
+      (currentUser as any)?.verificationStatus === 'verified' ||
+      (currentUser as any)?.verificationStatus === 'approved' ||
+      currentUser?.role === 'admin'
+    );
+    const previousProduct = products.find(p => p.id === id);
+    const nextIsDraft = updates.isDraft !== undefined ? Boolean(updates.isDraft) : Boolean(previousProduct?.isDraft);
+    const nextIsPaused = updates.isPaused !== undefined ? Boolean(updates.isPaused) : Boolean(previousProduct?.isPaused);
+    if (!isSellerVerified && !nextIsDraft && !nextIsPaused) {
+      notify('You must complete NIN identity verification before publishing products on Shop It.', 'error');
+      openVerificationModal();
+      return;
+    }
+
     const previousProducts = products;
     setProducts(prev =>
       prev.map(p => {
@@ -1825,6 +1882,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!resp.ok || !data.status) {
         setProducts(previousProducts);
         notify(data.message || 'Failed to update product in database.', 'error');
+        if (data.error === 'SELLER_VERIFICATION_REQUIRED') {
+          openVerificationModal();
+        }
         return;
       }
       if (updates.isDraft !== undefined || updates.isPaused !== undefined) {
@@ -3799,26 +3859,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const sellerName = targetReq?.ownerName || targetReq?.shopName || targetSeller?.shopName || 'Seller';
 
     try {
-      await Promise.all([
-        fetch('/api/verification/admin/review', {
-          method: 'POST',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          credentials: 'include',
-          body: JSON.stringify({
-            requestId: id,
-            sellerId: targetSellerId,
-            decision: canonicalStatus,
-            rejectionReason: notes,
-          }),
-        }).catch(err => console.warn('Server review call warning:', err.message)),
-        fetch(`/api/admin/sellers/${encodeURIComponent(targetSellerId)}/verify`, {
-          method: 'POST',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          credentials: 'include',
-          body: JSON.stringify({ isVerified: canonicalStatus === 'verified' }),
-        }).catch(err => console.warn('Server verify seller warning:', err.message)),
-      ]);
-    } catch {}
+      const reviewResp = await fetch('/api/verification/admin/review', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({
+          requestId: id,
+          sellerId: targetSellerId,
+          decision: canonicalStatus,
+          rejectionReason: notes,
+        }),
+      });
+      const reviewData = await reviewResp.json().catch(() => ({}));
+      if (!reviewResp.ok || !reviewData?.status) {
+        notify(reviewData?.message || 'Failed to save verification review on server.', 'error');
+        void refreshAdminData('admin');
+        return;
+      }
+    } catch {
+      notify('Unable to reach verification review server.', 'error');
+      void refreshAdminData('admin');
+      return;
+    }
+
+    setSellerVerificationSummaries(prev =>
+      prev.map(s =>
+        s.sellerId === targetSellerId
+          ? {
+              ...s,
+              isVerifiedSeller: canonicalStatus === 'verified',
+              verificationStatus: canonicalStatus,
+              rejectionReason: canonicalStatus === 'verified' ? null : (notes?.trim() || null),
+              verifiedAt: canonicalStatus === 'verified' ? new Date().toISOString() : null,
+            }
+          : s
+      )
+    );
+    setRegisteredUsers(prev =>
+      prev.map(u =>
+        u.id === targetSellerId
+          ? {
+              ...u,
+              isVerifiedSeller: canonicalStatus === 'verified',
+              verificationStatus: canonicalStatus,
+              verificationRejectionReason: canonicalStatus === 'verified' ? null : (notes?.trim() || null),
+            }
+          : u
+      )
+    );
 
     if (canonicalStatus === 'verified') {
       if (sellerEmail) {
@@ -4360,6 +4448,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
 
+      const nextVerifStatus = (data.verificationStatus || (isVerified ? 'verified' : 'rejected')) as
+        | 'verified'
+        | 'rejected';
+
       setSellers(prev =>
         prev.map(s => {
           if (s.id === sellerId) {
@@ -4369,12 +4461,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return {
               ...s,
               isVerifiedSeller: isVerified,
-              verificationStatus: isVerified ? 'verified' : 'pending',
+              verificationStatus: nextVerifStatus,
               badges: newBadges as any,
             };
           }
           return s;
         })
+      );
+
+      setProducts(prev =>
+        prev.map(p =>
+          p.sellerId === sellerId
+            ? {
+                ...p,
+                sellerBadges: isVerified
+                  ? (Array.from(new Set([...(p.sellerBadges || []), 'verified'])) as any)
+                  : ((p.sellerBadges || []).filter(b => b !== 'verified') as any),
+                sellerVerificationTier: isVerified ? 'verified' : 'none',
+              }
+            : p
+        )
+      );
+
+      setSellerVerificationSummaries(prev =>
+        prev.map(s =>
+          s.sellerId === sellerId
+            ? {
+                ...s,
+                isVerifiedSeller: isVerified,
+                verificationStatus: nextVerifStatus,
+              }
+            : s
+        )
+      );
+
+      setRegisteredUsers(prev =>
+        prev.map(u =>
+          u.id === sellerId
+            ? {
+                ...u,
+                isVerifiedSeller: isVerified,
+                verificationStatus: nextVerifStatus,
+              }
+            : u
+        )
       );
 
       setCurrentUser(prev => {
@@ -4386,7 +4516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? {
                   ...prev.sellerProfile,
                   isVerifiedSeller: isVerified,
-                  verificationStatus: isVerified ? ('verified' as const) : ('pending' as const),
+                  verificationStatus: nextVerifStatus,
                   badges: isVerified
                     ? (Array.from(new Set([...(prev.sellerProfile.badges || []), 'verified'])) as any)
                     : ((prev.sellerProfile.badges || []).filter(b => b !== 'verified') as any),
@@ -4396,7 +4526,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   shopName: `${prev.name}'s Shop`,
                   bio: '',
                   isVerifiedSeller: isVerified,
-                  verificationStatus: isVerified ? ('verified' as const) : ('pending' as const),
+                  verificationStatus: nextVerifStatus,
                   badges: isVerified ? (['verified'] as any) : [],
                   under18: false,
                   guardianConsent: false,
@@ -5164,6 +5294,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingAuthData,
         verifyOtp,
         submitSellerRegistration,
+        pendingVerificationNin,
+        setPendingVerificationNin,
         refreshCurrentUser,
         products,
         filteredProducts,
@@ -5285,6 +5417,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminSubRole,
         setAdminSubRole,
         verificationRequests,
+        sellerVerificationSummaries,
         updateVerificationRequest,
         submitVerificationRequest,
         isVerificationModalOpen,

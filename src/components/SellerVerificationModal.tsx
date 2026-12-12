@@ -28,7 +28,15 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
   isOpen,
   onClose,
 }) => {
-  const { currentSeller, submitVerificationRequest, notify, adminAuditLogs, refreshCurrentUser } = useApp();
+  const {
+    currentSeller,
+    submitVerificationRequest,
+    notify,
+    adminAuditLogs,
+    refreshCurrentUser,
+    pendingVerificationNin,
+    setPendingVerificationNin,
+  } = useApp();
 
   // Current step: 'form' | 'guardian' | 'selfie' | 'review' | 'status_view'
   const [currentStep, setCurrentStep] = useState<'form' | 'guardian' | 'selfie' | 'review'>('form');
@@ -62,12 +70,17 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
   const [ndpaConsentSigned, setNdpaConsentSigned] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [serverStatus, setServerStatus] = useState<VerificationStatus | null>(null);
+  const [serverMaskedNin, setServerMaskedNin] = useState<string | null>(null);
   const [serverRejectionReason, setServerRejectionReason] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState(3);
 
-  // Sync initial verification status
+  // Sync initial verification status & optional in-memory registration NIN
   useEffect(() => {
+    if (!isOpen) return;
+    if (pendingVerificationNin && /^\d{11}$/.test(pendingVerificationNin) && !nin) {
+      setNin(pendingVerificationNin);
+    }
     if (currentSeller?.id) {
       fetch(`/api/verification/status/${encodeURIComponent(currentSeller.id)}`, {
         credentials: 'include',
@@ -75,7 +88,12 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
         .then(res => res.json())
         .then(data => {
           if (data.status) {
-            setServerStatus(data.verificationStatus);
+            const normStatus: VerificationStatus =
+              data.verificationStatus === 'approved' ? 'verified' : data.verificationStatus || 'not_started';
+            setServerStatus(normStatus);
+            setServerMaskedNin(
+              data.maskedNin || (currentSeller.verifiedNinLast4 ? `***-***-${currentSeller.verifiedNinLast4}` : null)
+            );
             setServerRejectionReason(data.rejectionReason || null);
             setIsLocked(Boolean(data.isLocked));
             if (data.attemptsLeft !== undefined) setAttemptsLeft(data.attemptsLeft);
@@ -88,9 +106,12 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
             const normStatus: VerificationStatus = rawStatus === 'approved' ? 'verified' : rawStatus;
             setServerStatus(normStatus);
           }
+          if (currentSeller.verifiedNinLast4) {
+            setServerMaskedNin(`***-***-${currentSeller.verifiedNinLast4}`);
+          }
         });
     }
-  }, [currentSeller?.id, isOpen]);
+  }, [currentSeller?.id, currentSeller?.verificationStatus, currentSeller?.verifiedNinLast4, isOpen, pendingVerificationNin]);
 
   // Clean up camera stream on unmount
   useEffect(() => {
@@ -339,7 +360,10 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
         { skipServerSubmit: true }
       );
 
-      setServerStatus(data.verificationStatus);
+      setServerStatus(data.verificationStatus === 'approved' ? 'verified' : data.verificationStatus);
+      setServerMaskedNin(data.maskedNin || `***-***-${nin.slice(-4)}`);
+      setPendingVerificationNin('');
+      await refreshCurrentUser();
       notify(data.message || 'Verification submitted successfully!', 'success');
     } catch (err: any) {
       notify(err.message || 'Verification submission error. Please try again.', 'error');
@@ -379,11 +403,42 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
           </button>
         </div>
 
+        {/* Current NIN Verification Status Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-[#FAFAFA] dark:bg-[#1E2028] border border-[#E4E4E7] dark:border-[#27272A] text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-[#71717A] dark:text-[#A1A1AA]">NIN Status:</span>
+            <span
+              className={`px-2.5 py-0.5 rounded-full font-black text-[11px] border ${
+                serverStatus === 'verified' || serverStatus === 'approved'
+                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                  : serverStatus === 'pending'
+                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                  : serverStatus === 'rejected' || serverStatus === 'needs_resubmission'
+                  ? 'bg-red-100 dark:bg-red-950/60 text-red-800 dark:text-red-300 border-red-300 dark:border-red-700'
+                  : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-300 dark:border-stone-700'
+              }`}
+            >
+              {serverStatus === 'verified' || serverStatus === 'approved'
+                ? 'Verified'
+                : serverStatus === 'pending'
+                ? 'Pending'
+                : serverStatus === 'rejected' || serverStatus === 'needs_resubmission'
+                ? 'Rejected'
+                : 'Not submitted'}
+            </span>
+          </div>
+          {serverMaskedNin && (
+            <span className="text-[11px] font-mono font-bold text-[#111111] dark:text-white">
+              NIN: {serverMaskedNin}
+            </span>
+          )}
+        </div>
+
         {/* Status Callout if already submitted or locked */}
         {serverStatus && serverStatus !== 'not_started' && (
           <div
             className={`p-4 rounded-2xl border text-xs space-y-1.5 ${
-              serverStatus === 'verified'
+              serverStatus === 'verified' || serverStatus === 'approved'
                 ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
                 : serverStatus === 'rejected'
                 ? 'bg-red-50 dark:bg-red-950/30 border-red-300 dark:border-red-800 text-red-900 dark:text-red-200'
@@ -393,39 +448,39 @@ export const SellerVerificationModal: React.FC<SellerVerificationModalProps> = (
             }`}
           >
             <div className="flex items-center gap-2 font-black">
-              {serverStatus === 'verified' ? (
+              {serverStatus === 'verified' || serverStatus === 'approved' ? (
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>IDENTITY VERIFIED · OFFICIAL SELLER BADGE ACTIVE</span>
+                  <span>VERIFIED · OFFICIAL VERIFIED SELLER BADGE ACTIVE</span>
                 </>
               ) : serverStatus === 'rejected' ? (
                 <>
                   <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400" />
-                  <span>VERIFICATION REJECTED</span>
+                  <span>REJECTED</span>
                 </>
               ) : serverStatus === 'needs_resubmission' ? (
                 <>
                   <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  <span>DOCUMENT RESUBMISSION REQUIRED</span>
+                  <span>REJECTED · RESUBMISSION REQUIRED</span>
                 </>
               ) : (
                 <>
                   <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin" />
-                  <span>VERIFICATION IN PROGRESS (ADMIN REVIEW QUEUE)</span>
+                  <span>PENDING · UNDER MODERATOR REVIEW</span>
                 </>
               )}
             </div>
 
-            {serverStatus === 'verified' && (
+            {(serverStatus === 'verified' || serverStatus === 'approved') && (
               <p className="leading-relaxed">
-                Your National Identification Number (NIN) and live selfie have been verified against NIMC records. You have full listing and withdrawal access!
+                Your National Identification Number (NIN) and live selfie have been verified. You can list products and request withdrawals!
               </p>
             )}
 
             {serverStatus === 'pending' && (
               <div className="space-y-2">
                 <p className="leading-relaxed">
-                  Your verification documents have been submitted and encrypted at rest. A platform moderator will review your NIN slip and live selfie before issuing your verified seller badge.
+                  Your NIN documents have been submitted and encrypted at rest. You will be able to list products as soon as a moderator approves your NIN verification.
                 </p>
               </div>
             )}

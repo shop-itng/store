@@ -5372,6 +5372,11 @@ import crypto8 from "crypto";
 init_validation();
 init_minorSafety();
 var router = express.Router();
+function hashNin(nin) {
+  const ninKey = deriveSubKey("nin-hash", 32);
+  return crypto8.createHmac("sha256", ninKey).update(nin.trim()).digest("hex");
+}
+__name(hashNin, "hashNin");
 function buildInClause(values, startIndex = 1) {
   const unique = Array.from(new Set(values.filter(Boolean)));
   if (unique.length === 0) return { placeholders: "$1", params: ["__none__"] };
@@ -6028,6 +6033,19 @@ router.post("/products", requireAuth, async (req, res) => {
         message: seller.suspension_reason ? `Your seller account is currently suspended (${seller.suspension_reason}) and cannot create listings.` : "Your seller account is currently suspended and cannot create listings."
       });
     }
+    const sellerVerifStatus = seller?.verification_status || "not_started";
+    const isSellerVerified = Boolean(
+      seller?.is_verified_seller || sellerVerifStatus === "verified" || sellerVerifStatus === "approved"
+    );
+    if (user.role !== "admin" && !isSellerVerified) {
+      const gateMessage = sellerVerifStatus === "pending" ? "Your NIN verification is currently pending review. You can list products once verified." : sellerVerifStatus === "rejected" || sellerVerifStatus === "needs_resubmission" ? "Your NIN verification was rejected. Please resubmit your NIN verification before listing products." : "Please complete NIN verification before listing products on Shop It.";
+      return res.status(403).json({
+        status: false,
+        error: "SELLER_VERIFICATION_REQUIRED",
+        verificationStatus: sellerVerifStatus,
+        message: gateMessage
+      });
+    }
     const requestedShopName = req.body.sellerShopName ? sanitizePlainText(req.body.sellerShopName, 120) : "";
     const requestedCampus = req.body.sellerCampus !== void 0 ? sanitizePlainText(req.body.sellerCampus, 120) : void 0;
     if (!seller) {
@@ -6158,12 +6176,30 @@ router.put("/products/:id", requireAuth, async (req, res) => {
       return res.status(403).json({ status: false, message: "You do not have permission to modify this product." });
     }
     if (user.role !== "admin") {
-      const sSuspRes = await query("SELECT is_suspended, suspension_reason FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1", [row.seller_id]);
-      if (sSuspRes.rows[0]?.is_suspended) {
+      const sSuspRes = await query(
+        "SELECT is_suspended, suspension_reason, is_verified_seller, verification_status FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1",
+        [row.seller_id]
+      );
+      const sellerGate = sSuspRes.rows[0];
+      if (sellerGate?.is_suspended) {
         return res.status(403).json({
           status: false,
           error: "SELLER_SUSPENDED",
           message: "Your seller account is suspended and cannot edit or publish listings."
+        });
+      }
+      const nextIsDraft = req.body?.isDraft !== void 0 ? Boolean(req.body.isDraft) : Boolean(row.is_draft);
+      const nextIsPaused = req.body?.isPaused !== void 0 ? Boolean(req.body.isPaused) : Boolean(row.is_paused);
+      const sVerifStatus = sellerGate?.verification_status || "not_started";
+      const sIsVerified = Boolean(
+        sellerGate?.is_verified_seller || sVerifStatus === "verified" || sVerifStatus === "approved"
+      );
+      if (!sIsVerified && !nextIsDraft && !nextIsPaused) {
+        return res.status(403).json({
+          status: false,
+          error: "SELLER_VERIFICATION_REQUIRED",
+          verificationStatus: sVerifStatus,
+          message: sVerifStatus === "pending" ? "Your NIN verification is currently pending review. You can publish products once verified." : "Please complete NIN verification before publishing products on Shop It."
         });
       }
     }
@@ -6629,7 +6665,17 @@ router.put("/sellers/:id", requireAuth, async (req, res) => {
 router.post("/sellers/upgrade", requireAuth, async (req, res) => {
   try {
     const authUser = req.user;
-    const { shopName, bio, campus, location, locationArea, under18, guardianName } = req.body || {};
+    const { shopName, bio, campus, location, locationArea, under18, guardianName, nin } = req.body || {};
+    let validatedNinLast4 = null;
+    let validatedNinHash = null;
+    if (nin !== void 0 && String(nin).trim() !== "") {
+      const cleanNin = String(nin).trim().replace(/\D/g, "");
+      if (cleanNin.length !== 11) {
+        return res.status(400).json({ status: false, message: "NIN must contain exactly 11 numeric digits." });
+      }
+      validatedNinLast4 = cleanNin.slice(-4);
+      validatedNinHash = hashNin(cleanNin);
+    }
     const cleanShopName = sanitizePlainText(shopName, 120);
     if (!cleanShopName || cleanShopName.length < 2) {
       return res.status(400).json({ status: false, message: "Please provide a valid shop name (at least 2 characters)." });
@@ -6660,20 +6706,33 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
       "SELECT * FROM shopit_sellers WHERE id = $1 OR user_id = $1",
       [authUser.userId]
     );
-    let sellerId = authUser.userId;
+    let sellerId = existingSeller.rows[0]?.id || authUser.userId;
+    if (validatedNinHash) {
+      const dupRes = await query("SELECT seller_id FROM shopit_verifications WHERE id_hash = $1 LIMIT 1", [validatedNinHash]);
+      if (dupRes.rows.length > 0 && dupRes.rows[0].seller_id !== sellerId && dupRes.rows[0].seller_id !== authUser.userId) {
+        return res.status(409).json({
+          status: false,
+          code: "DUPLICATE_NIN",
+          message: "This NIN is already associated with another Shop It account."
+        });
+      }
+    }
     let isVerifiedSeller = false;
     let verificationStatus = "not_started";
+    let verifiedNinLast4 = validatedNinLast4 || void 0;
     if (existingSeller.rows.length > 0) {
       const sRow = existingSeller.rows[0];
       sellerId = sRow.id;
       isVerifiedSeller = Boolean(sRow.is_verified_seller);
-      verificationStatus = sRow.verification_status || "not_started";
+      verificationStatus = sRow.verification_status === "approved" ? "verified" : sRow.verification_status || "not_started";
+      verifiedNinLast4 = validatedNinLast4 || sRow.verified_nin_last4 || void 0;
       await query(
         `UPDATE shopit_sellers
          SET shop_name = $1, bio = $2, campus = $3, location_state = $4, location_city = $5, location_area = $6,
              under_18 = $7, guardian_consent = $8, guardian_name = COALESCE($9, guardian_name),
+             verified_nin_last4 = COALESCE($10, verified_nin_last4),
              updated_at = NOW()
-         WHERE id = $10`,
+         WHERE id = $11`,
         [
           cleanShopName,
           resolvedBio,
@@ -6684,6 +6743,7 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
           Boolean(under18),
           Boolean(under18),
           cleanGuardianName || null,
+          validatedNinLast4,
           sellerId
         ]
       );
@@ -6692,9 +6752,9 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
         `INSERT INTO shopit_sellers (
           id, user_id, shop_name, owner_name, email, bio, campus,
           location_state, location_city, location_area,
-          under_18, guardian_consent, guardian_name,
+          under_18, guardian_consent, guardian_name, verified_nin_last4,
           is_verified_seller, verification_status, verification_tier, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'not_started', 'none', NOW(), NOW())`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, 'not_started', 'none', NOW(), NOW())`,
         [
           sellerId,
           authUser.userId,
@@ -6708,7 +6768,8 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
           resolvedArea,
           Boolean(under18),
           Boolean(under18),
-          cleanGuardianName || null
+          cleanGuardianName || null,
+          validatedNinLast4
         ]
       );
     }
@@ -6780,6 +6841,7 @@ router.post("/sellers/upgrade", requireAuth, async (req, res) => {
           locationArea: resolvedArea,
           isVerifiedSeller,
           verificationStatus,
+          verifiedNinLast4,
           under18: Boolean(under18),
           guardianConsent: Boolean(under18),
           guardianName: guardianName || void 0,
@@ -13695,11 +13757,11 @@ function getPaystackPublicKey() {
   return (process.env.PAYSTACK_PUBLIC_KEY || process.env.VITE_PAYSTACK_PUBLIC_KEY || "").trim().replace(/^["']|["']$/g, "");
 }
 __name(getPaystackPublicKey, "getPaystackPublicKey");
-function hashNin(nin) {
+function hashNin2(nin) {
   const ninKey = deriveSubKey("nin-hash", 32);
   return crypto12.createHmac("sha256", ninKey).update(nin.trim()).digest("hex");
 }
-__name(hashNin, "hashNin");
+__name(hashNin2, "hashNin");
 var VALID_EMAIL_TEMPLATES = /* @__PURE__ */ new Set([
   "signup_code",
   "new_device_login",
@@ -13827,6 +13889,7 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
       location,
       locationArea,
       bio,
+      nin,
       signupVerificationToken
     } = req.body;
     if (!email || !password || !name) {
@@ -13885,6 +13948,16 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
       });
     }
     const userRole = role === "seller" ? "seller" : "buyer";
+    let regNinLast4 = null;
+    let regNinDigest = null;
+    if (userRole === "seller" && nin !== void 0 && String(nin).trim() !== "") {
+      const cleanNin = String(nin).trim().replace(/\D/g, "");
+      if (cleanNin.length !== 11) {
+        return res.status(400).json({ status: false, message: "NIN must contain exactly 11 numeric digits." });
+      }
+      regNinLast4 = cleanNin.slice(-4);
+      regNinDigest = hashNin2(cleanNin);
+    }
     const userId = `user_${Date.now()}_${crypto12.randomBytes(4).toString("hex")}`;
     const passwordHash = hashPassword(cleanPassword);
     const defaultDisplayName = extractFirstName(cleanName);
@@ -13899,6 +13972,12 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
       const existing = await client.query("SELECT id FROM shopit_users WHERE LOWER(email) = LOWER($1)", [cleanEmail]);
       if (existing.rows.length > 0) {
         return { conflict: true };
+      }
+      if (regNinDigest) {
+        const dupNin = await client.query("SELECT seller_id FROM shopit_verifications WHERE id_hash = $1 LIMIT 1", [regNinDigest]);
+        if (dupNin.rows.length > 0) {
+          return { duplicateNin: true };
+        }
       }
       const verifiedConsumed = await consumeSignupVerificationTokenInTx(client, cleanEmail, cleanVerificationToken);
       if (!verifiedConsumed) {
@@ -13942,8 +14021,8 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
         const sellerInsert = await client.query(
           `INSERT INTO shopit_sellers (
             id, user_id, shop_name, owner_name, email, bio, campus, location_state, location_city, location_area,
-            is_verified_seller, verification_status, verification_tier, under_18, guardian_consent, guardian_name, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 'not_started', 'none', $11, $12, $13, NOW(), NOW())
+            is_verified_seller, verification_status, verification_tier, verified_nin_last4, under_18, guardian_consent, guardian_name, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 'not_started', 'none', $11, $12, $13, $14, NOW(), NOW())
           RETURNING *`,
           [
             userId,
@@ -13956,6 +14035,7 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
             resolvedState || "Lagos",
             resolvedCity || resolvedState || "Lagos",
             resolvedArea || "Nigeria",
+            regNinLast4,
             parsedAge < 18,
             Boolean(hasGuardianConsent),
             cleanGuardianName || null
@@ -14012,12 +14092,19 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
           ]
         );
       }
-      return { conflict: false, unverifiedSignup: false, savedUser: userInsert.rows[0], sellerProfile };
+      return { conflict: false, duplicateNin: false, unverifiedSignup: false, savedUser: userInsert.rows[0], sellerProfile };
     });
     if (txResult.conflict) {
       return res.status(409).json({
         status: false,
         message: "An account with this email address already exists. Please log in."
+      });
+    }
+    if (txResult.duplicateNin) {
+      return res.status(409).json({
+        status: false,
+        code: "DUPLICATE_NIN",
+        message: "This NIN is already associated with another Shop It account."
       });
     }
     if (txResult.unverifiedSignup) {
@@ -14103,7 +14190,30 @@ router4.post(["/auth/register", "/auth/signup"], async (req, res) => {
         hasGuardianConsent: txResult.savedUser.has_guardian_consent,
         guardianName: txResult.savedUser.guardian_name,
         createdAt: txResult.savedUser.created_at,
-        sellerProfile: txResult.sellerProfile
+        sellerProfile: txResult.sellerProfile ? {
+          id: txResult.sellerProfile.id,
+          shopName: txResult.sellerProfile.shop_name,
+          ownerName: txResult.sellerProfile.owner_name || defaultDisplayName,
+          bio: txResult.sellerProfile.bio || "",
+          locationState: txResult.sellerProfile.location_state || resolvedState || "Lagos",
+          campus: txResult.sellerProfile.campus || "",
+          locationArea: txResult.sellerProfile.location_area || "",
+          isVerifiedSeller: Boolean(txResult.sellerProfile.is_verified_seller),
+          verificationStatus: txResult.sellerProfile.verification_status || "not_started",
+          verificationTier: txResult.sellerProfile.verification_tier || "none",
+          verifiedNinLast4: txResult.sellerProfile.verified_nin_last4 || void 0,
+          under18: Boolean(txResult.sellerProfile.under_18),
+          guardianConsent: Boolean(txResult.sellerProfile.guardian_consent),
+          guardianName: txResult.sellerProfile.guardian_name || void 0,
+          badges: [],
+          level: 1,
+          rating: 5,
+          reviewCount: 0,
+          salesCount: 0,
+          viewsCount: 0,
+          vacationMode: false,
+          joinedDate: (/* @__PURE__ */ new Date()).toISOString().split("T")[0]
+        } : null
       },
       message: "Account successfully registered and saved to database."
     });
@@ -14795,7 +14905,7 @@ router4.get("/admin/users", requireModerator, async (req, res) => {
              u.role, u.sub_role, u.is_verified_email, u.age, u.has_guardian_consent,
              u.guardian_name, u.is_banned, u.ban_reason, u.last_login_at, u.created_at,
              s.id as seller_id, s.shop_name, s.campus, s.location_area, s.bio as s_bio,
-             s.verification_status, s.is_verified_seller
+             s.verification_status, s.is_verified_seller, s.verified_nin_last4, s.verification_rejection_reason, s.verified_at
       FROM shopit_users u
       LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
       ${whereClause}
@@ -14809,33 +14919,42 @@ router4.get("/admin/users", requireModerator, async (req, res) => {
       if (seenUserIds.has(row.id)) return false;
       seenUserIds.add(row.id);
       return true;
-    }).map((row) => ({
-      id: row.id,
-      email: row.email,
-      name: row.name,
-      displayName: row.display_name || extractFirstName(row.name || "Member"),
-      profileSlug: row.profile_slug || row.id,
-      avatarUrl: row.avatar_url || void 0,
-      role: row.role,
-      ...row.role === "admin" && row.sub_role ? { subRole: row.sub_role } : {},
-      isVerifiedEmail: Boolean(row.is_verified_email),
-      age: row.age,
-      hasGuardianConsent: Boolean(row.has_guardian_consent),
-      guardianName: row.guardian_name,
-      isBanned: Boolean(row.is_banned),
-      banReason: row.ban_reason,
-      deletedAt: row.deleted_at || void 0,
-      lastLoginAt: row.last_login_at,
-      createdAt: row.created_at,
-      isNew: row.created_at ? new Date(row.created_at).getTime() >= cutoffMs : false,
-      shopName: row.shop_name,
-      campus: row.campus || row.u_campus,
-      locationArea: row.location_area || row.u_area,
-      bio: row.bio || row.s_bio,
-      interests: Array.isArray(row.interests) ? row.interests : [],
-      verificationStatus: row.verification_status || (row.role === "seller" ? "not_started" : "not_applicable"),
-      isVerifiedSeller: Boolean(row.is_verified_seller)
-    }));
+    }).map((row) => {
+      const rawVerif = row.verification_status === "approved" ? "verified" : row.verification_status;
+      const verifStatus = rawVerif || (row.role === "seller" ? "not_started" : "not_applicable");
+      const isVerif = Boolean(row.is_verified_seller || verifStatus === "verified");
+      return {
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        displayName: row.display_name || extractFirstName(row.name || "Member"),
+        profileSlug: row.profile_slug || row.id,
+        avatarUrl: row.avatar_url || void 0,
+        role: row.role,
+        ...row.role === "admin" && row.sub_role ? { subRole: row.sub_role } : {},
+        isVerifiedEmail: Boolean(row.is_verified_email),
+        age: row.age,
+        hasGuardianConsent: Boolean(row.has_guardian_consent),
+        guardianName: row.guardian_name,
+        isBanned: Boolean(row.is_banned),
+        banReason: row.ban_reason,
+        deletedAt: row.deleted_at || void 0,
+        lastLoginAt: row.last_login_at,
+        createdAt: row.created_at,
+        isNew: row.created_at ? new Date(row.created_at).getTime() >= cutoffMs : false,
+        shopName: row.shop_name,
+        campus: row.campus || row.u_campus,
+        locationArea: row.location_area || row.u_area,
+        bio: row.bio || row.s_bio,
+        interests: Array.isArray(row.interests) ? row.interests : [],
+        verificationStatus: verifStatus,
+        isVerifiedSeller: isVerif,
+        verifiedNinLast4: row.verified_nin_last4 || null,
+        maskedNin: row.verified_nin_last4 ? `***-***-${row.verified_nin_last4}` : null,
+        verificationRejectionReason: row.verification_rejection_reason || null,
+        verifiedAt: row.verified_at || null
+      };
+    });
     return res.json({
       status: true,
       users,
@@ -15399,7 +15518,7 @@ router4.get("/admin/metrics", requireModerator, async (_req, res) => {
       query(`SELECT COUNT(*) as total_products FROM shopit_products`),
       query(
         `SELECT u.id, u.email, u.name, u.role, u.age, u.has_guardian_consent, u.guardian_name, u.is_verified_email, u.is_banned, u.created_at, u.last_login_at,
-                s.shop_name, s.campus, s.location_area, s.verification_status, s.is_verified_seller
+                s.shop_name, s.campus, s.location_area, s.verification_status, s.is_verified_seller, s.verified_nin_last4
          FROM shopit_users u
          LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
          ORDER BY u.created_at DESC
@@ -15445,8 +15564,9 @@ router4.get("/admin/metrics", requireModerator, async (_req, res) => {
         shopName: row.shop_name,
         campus: row.campus,
         locationArea: row.location_area,
-        verificationStatus: row.verification_status || (row.role === "seller" ? "not_started" : "not_applicable"),
-        isVerifiedSeller: Boolean(row.is_verified_seller)
+        verificationStatus: row.verification_status === "approved" ? "verified" : row.verification_status || (row.role === "seller" ? "not_started" : "not_applicable"),
+        isVerifiedSeller: Boolean(row.is_verified_seller),
+        maskedNin: row.verified_nin_last4 ? `***-***-${row.verified_nin_last4}` : null
       })),
       database: {
         neon: pgPing.ok && !pgPing.isPgMem,
@@ -17544,13 +17664,22 @@ router4.post(
       if (!rlCheck.allowed) {
         return res.status(429).json({ status: false, message: "Too many verification attempts today. Please try again later." });
       }
+      const ninDigest = hashNin2(cleanNin);
+      const dupRes = await query("SELECT seller_id FROM shopit_verifications WHERE id_hash = $1 LIMIT 1", [ninDigest]);
+      if (dupRes.rows.length > 0 && dupRes.rows[0].seller_id !== targetId) {
+        return res.status(409).json({
+          status: false,
+          code: "DUPLICATE_NIN",
+          message: "This NIN is already associated with another Shop It account."
+        });
+      }
       const ninLast4 = cleanNin.slice(-4);
       const reqId = `VERIF-${Date.now()}-${crypto12.randomBytes(2).toString("hex")}`;
       await query(
         `INSERT INTO shopit_verifications (
-          id, seller_id, user_id, shop_name, owner_name, id_type, id_number_masked, full_nin_last4,
+          id, seller_id, user_id, shop_name, owner_name, id_type, id_number_masked, full_nin_last4, nin_last4, id_hash,
           status, under_18, guardian_name, notes, submitted_at, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, NOW(), NOW(), NOW())`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12, $13, NOW(), NOW(), NOW())`,
         [
           reqId,
           targetId,
@@ -17560,6 +17689,8 @@ router4.post(
           idType || "nin_slip",
           ninLast4 ? `***-***-${ninLast4}` : "****",
           ninLast4 || "****",
+          ninLast4 || "****",
+          ninDigest,
           Boolean(under18),
           guardianName || null,
           "Submitted for moderator review"
@@ -17638,7 +17769,7 @@ router4.post(
           message: "Too many verification submissions today. Please wait 24 hours or contact Support."
         });
       }
-      const ninDigest = hashNin(cleanNin);
+      const ninDigest = hashNin2(cleanNin);
       const dupRes = await query("SELECT seller_id FROM shopit_verifications WHERE id_hash = $1 LIMIT 1", [ninDigest]);
       if (dupRes.rows.length > 0 && dupRes.rows[0].seller_id !== resolvedSellerId) {
         await logAuditEvent({
@@ -17805,10 +17936,10 @@ router4.get(
       const verifTier = isVerified ? sellerRow?.verification_tier === "cac_verified" || verifRes.rows[0]?.verification_tier === "cac_verified" ? "cac_verified" : "verified" : "none";
       return res.json({
         status: true,
-        verificationStatus: verifStatus,
+        verificationStatus: verifStatus === "approved" ? "verified" : verifStatus,
         verificationTier: verifTier,
         isVerified,
-        maskedNin: sellerRow?.verified_nin_last4 ? `******${sellerRow.verified_nin_last4}` : void 0,
+        maskedNin: sellerRow?.verified_nin_last4 ? `***-***-${sellerRow.verified_nin_last4}` : void 0,
         ownerName: sellerRow?.verified_legal_name,
         verifiedAt: sellerRow?.verified_at,
         rejectionReason: sellerRow?.verification_rejection_reason || verifRes.rows[0]?.rejection_reason || verifRes.rows[0]?.admin_notes,
@@ -17821,41 +17952,77 @@ router4.get(
 );
 router4.get("/verification/admin/queue", requireModerator, async (_req, res) => {
   try {
-    const dbRes = await query(`
-      SELECT v.*, s.shop_name as seller_shop_name, s.owner_name as seller_owner_name, s.verification_tier as s_verification_tier
-      FROM shopit_verifications v
-      LEFT JOIN shopit_sellers s ON (s.id = v.seller_id OR s.user_id = v.seller_id)
-      ORDER BY v.submitted_at DESC
-      LIMIT 100
-    `);
-    const auditRes = await query(
-      "SELECT id, action, target_id, actor_email, details, created_at FROM shopit_audit_logs WHERE action LIKE 'NIN_%' OR action LIKE '%VERIF%' OR action LIKE '%NIN%' ORDER BY created_at DESC LIMIT 50"
-    );
-    const queue = dbRes.rows.map((row) => ({
-      id: row.id,
-      sellerId: row.seller_id,
-      shopName: row.shop_name || row.seller_shop_name || "Artisan Shop",
-      ownerName: row.owner_name || row.seller_owner_name || "Seller",
-      idType: row.id_type || row.document_type || "nin_slip",
-      fullNinLast4: row.id_number_masked || "****",
-      idNumber: row.id_number_masked || "****",
-      under18: Boolean(row.under_18),
-      guardianName: row.guardian_name,
-      status: row.status,
-      verificationTier: row.status === "verified" ? row.s_verification_tier || row.verification_tier || "verified" : "none",
-      rejectionReason: row.rejection_reason,
-      adminNotes: row.admin_notes || row.notes,
-      reviewedBy: row.reviewed_by,
-      reviewedAt: row.reviewed_at,
-      submittedAt: row.submitted_at || row.created_at,
-      idCardPhotoUrl: row.document_url || "",
-      selfiePhotoUrl: row.selfie_url || ""
-    }));
+    const [dbRes, sellersRes, auditRes] = await Promise.all([
+      query(`
+        SELECT v.*, s.shop_name as seller_shop_name, s.owner_name as seller_owner_name, s.verification_tier as s_verification_tier
+        FROM shopit_verifications v
+        LEFT JOIN shopit_sellers s ON (s.id = v.seller_id OR s.user_id = v.seller_id)
+        ORDER BY v.submitted_at DESC
+        LIMIT 100
+      `),
+      query(`
+        SELECT s.id, s.user_id, s.shop_name, s.owner_name, s.campus, s.location_area,
+               s.is_verified_seller, s.verification_status, s.verification_tier,
+               s.verified_nin_last4, s.verification_rejection_reason, s.verified_at, s.created_at
+        FROM shopit_sellers s
+        ORDER BY s.created_at DESC
+        LIMIT 200
+      `),
+      query(
+        "SELECT id, action, target_id, actor_email, details, created_at FROM shopit_audit_logs WHERE action LIKE 'NIN_%' OR action LIKE '%VERIF%' OR action LIKE '%NIN%' ORDER BY created_at DESC LIMIT 50"
+      )
+    ]);
+    const queue = dbRes.rows.map((row) => {
+      const last4 = row.full_nin_last4 || row.nin_last4 || "";
+      const masked = row.id_number_masked || (last4 ? `***-***-${last4}` : "****");
+      const normStatus = row.status === "approved" ? "verified" : row.status || "pending";
+      return {
+        id: row.id,
+        sellerId: row.seller_id,
+        shopName: row.shop_name || row.seller_shop_name || "Artisan Shop",
+        ownerName: row.owner_name || row.seller_owner_name || "Seller",
+        idType: row.id_type || row.document_type || "nin_slip",
+        fullNinLast4: last4,
+        idNumber: masked,
+        under18: Boolean(row.under_18),
+        guardianName: row.guardian_name,
+        status: normStatus,
+        verificationTier: normStatus === "verified" ? row.s_verification_tier || row.verification_tier || "verified" : "none",
+        rejectionReason: row.rejection_reason,
+        adminNotes: row.admin_notes || row.notes,
+        reviewedBy: row.reviewed_by,
+        reviewedAt: row.reviewed_at,
+        submittedAt: row.submitted_at || row.created_at,
+        idCardPhotoUrl: row.document_url || "",
+        selfiePhotoUrl: row.selfie_url || ""
+      };
+    });
+    const sellersSummary = sellersRes.rows.map((s) => {
+      const rawStatus = s.verification_status === "approved" ? "verified" : s.verification_status || "not_started";
+      const isVerified = Boolean(s.is_verified_seller || rawStatus === "verified");
+      const last4 = s.verified_nin_last4 || null;
+      return {
+        sellerId: s.id,
+        userId: s.user_id || s.id,
+        shopName: s.shop_name || "Artisan Shop",
+        ownerName: s.owner_name || "Seller",
+        campus: s.campus || s.location_area || "Nigeria",
+        isVerifiedSeller: isVerified,
+        verificationStatus: isVerified ? "verified" : rawStatus,
+        verificationTier: isVerified ? s.verification_tier || "verified" : "none",
+        verifiedNinLast4: last4,
+        maskedNin: last4 ? `***-***-${last4}` : null,
+        rejectionReason: s.verification_rejection_reason || null,
+        verifiedAt: s.verified_at || null,
+        createdAt: s.created_at
+      };
+    });
     return res.json({
       status: true,
       totalCount: queue.length,
       pendingCount: queue.filter((q) => q.status === "pending").length,
       queue,
+      sellersSummary,
       auditLogs: auditRes.rows
     });
   } catch (err) {

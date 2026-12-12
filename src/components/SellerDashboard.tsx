@@ -284,6 +284,17 @@ export const SellerDashboard: React.FC = () => {
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (!editingProductId && !isVerified && currentUser?.role !== 'admin') {
+      if (isVerifPending) {
+        notify('Your NIN verification is still Pending review. You can list products once approved.', 'info');
+      } else {
+        notify('You must complete NIN verification before listing products on Shop It.', 'error');
+        setIsAddModalOpen(false);
+        setIsVerifModalOpen(true);
+      }
+      return;
+    }
+
     if (!formImage || formImage.startsWith('blob:')) {
       notify('Please upload a real photo of your handmade product.', 'error');
       return;
@@ -423,16 +434,21 @@ export const SellerDashboard: React.FC = () => {
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-1 break-words">
-            Location: <strong className="text-slate-800 dark:text-white">{formatLocationLabel([currentSeller.locationArea, currentSeller.campus, currentSeller.location?.state]) || 'Nigeria'}</strong> · Verification:{' '}
-            {isVerified
-              ? 'Verified'
-              : isVerifPending
-              ? 'Pending'
-              : isVerifRejected
-              ? 'Rejected'
-              : isVerifNeedsResubmit
-              ? 'Needs resubmission'
-              : 'Not submitted'}
+            Location: <strong className="text-slate-800 dark:text-white">{formatLocationLabel([currentSeller.locationArea, currentSeller.campus, currentSeller.location?.state]) || 'Nigeria'}</strong> · NIN Status:{' '}
+            <strong className="text-slate-800 dark:text-white">
+              {isVerified
+                ? 'Verified'
+                : isVerifPending
+                ? 'Pending'
+                : isVerifRejected || isVerifNeedsResubmit
+                ? 'Rejected'
+                : 'Not submitted'}
+            </strong>
+            {currentSeller.verifiedNinLast4 && (
+              <span className="ml-1.5 font-mono text-[11px] text-slate-600 dark:text-[#A1A1AA]">
+                (NIN: ***-***-{currentSeller.verifiedNinLast4})
+              </span>
+            )}
           </p>
         </div>
 
@@ -450,7 +466,7 @@ export const SellerDashboard: React.FC = () => {
             <span>{currentSeller.vacationMode ? 'Vacation Mode ON' : 'Pause Shop'}</span>
           </button>
 
-          {/* Add Product Button */}
+          {/* Add Product Button (Gated behind NIN Verification) */}
           <button
             disabled={Boolean(currentSeller.isSuspended)}
             onClick={() => {
@@ -458,16 +474,35 @@ export const SellerDashboard: React.FC = () => {
                 notify('Your seller shop is currently suspended from listing or selling.', 'error');
                 return;
               }
-              if (!isVerified) {
-                notify('Notice: Complete your ID verification to earn your Verified Seller badge and enable withdrawals.', 'info');
+              if (!isVerified && currentUser?.role !== 'admin') {
+                if (isVerifPending) {
+                  notify('Your NIN verification is Pending review. Listing unlocks as soon as it is approved.', 'info');
+                } else {
+                  notify('Complete NIN verification before listing products on Shop It.', 'error');
+                  setIsVerifModalOpen(true);
+                }
+                return;
               }
               resetForm();
               setIsAddModalOpen(true);
             }}
-            className="px-5 py-2.5 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full text-xs sm:text-sm font-black shadow-md active:scale-[0.98] flex items-center gap-1.5 transition-all min-h-[44px]"
+            className={`px-5 py-2.5 rounded-full text-xs sm:text-sm font-black shadow-md active:scale-[0.98] flex items-center gap-1.5 transition-all min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed ${
+              !isVerified && currentUser?.role !== 'admin'
+                ? 'bg-stone-200 dark:bg-[#27272A] text-stone-700 dark:text-stone-200 border border-stone-300 dark:border-stone-700'
+                : 'bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 text-white'
+            }`}
           >
-            <Plus className="w-4 h-4 text-[#9FE870] stroke-[3]" />
-            <span>List New Craft</span>
+            {!isVerified && currentUser?.role !== 'admin' ? (
+              <>
+                <ShieldCheck className="w-4 h-4 text-[#FF6B00] stroke-[2.5]" />
+                <span>{isVerifPending ? 'NIN Pending Review' : 'Verify NIN to List'}</span>
+              </>
+            ) : (
+              <>
+                <Plus className="w-4 h-4 text-[#9FE870] stroke-[3]" />
+                <span>List New Craft</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -494,6 +529,15 @@ export const SellerDashboard: React.FC = () => {
         onOpenVerification={() => setIsVerifModalOpen(true)}
         onOpenAddProduct={() => {
           if (currentSeller.isSuspended) return;
+          if (!isVerified && currentUser?.role !== 'admin') {
+            if (isVerifPending) {
+              notify('Your NIN verification is Pending review. Listing unlocks once approved.', 'info');
+            } else {
+              notify('Complete NIN verification before listing products on Shop It.', 'error');
+              setIsVerifModalOpen(true);
+            }
+            return;
+          }
           resetForm();
           setIsAddModalOpen(true);
         }}
@@ -728,6 +772,35 @@ export const SellerDashboard: React.FC = () => {
       {/* TAB 1: INVENTORY */}
       {dashboardTab === 'inventory' && (
         <div className="space-y-6">
+          {/* Product Listing NIN Gate Banner */}
+          {!isVerified && currentUser?.role !== 'admin' && (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-[#FF6B00] shrink-0 mt-0.5" />
+                <div>
+                  <strong className="block">
+                    Product listing locked — NIN status:{' '}
+                    {isVerifPending ? 'Pending' : isVerifRejected || isVerifNeedsResubmit ? 'Rejected' : 'Not submitted'}
+                  </strong>
+                  <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                    {isVerifPending
+                      ? 'Your NIN documents are under review. Listing new products unlocks automatically once approved.'
+                      : 'Verify your 11-digit NIN and live selfie before listing products on Shop It.'}
+                  </span>
+                </div>
+              </div>
+              {!isVerifPending && (
+                <button
+                  type="button"
+                  onClick={() => setIsVerifModalOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-[#111111] text-white font-bold text-xs shrink-0 hover:bg-neutral-800 transition-colors cursor-pointer"
+                >
+                  Complete NIN Verification
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Stock Alerts Warning (if any) */}
           {(lowStockCount > 0 || soldOutCount > 0) && (
             <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">

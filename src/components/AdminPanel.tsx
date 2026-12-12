@@ -93,6 +93,7 @@ export const AdminPanel: React.FC = () => {
     adminSubRole,
     setAdminSubRole,
     verificationRequests,
+    sellerVerificationSummaries,
     updateVerificationRequest,
     antiBypassFlags,
     updateFlagStatus,
@@ -138,6 +139,22 @@ export const AdminPanel: React.FC = () => {
       setActiveTab(adminSubRole);
     }
   }, [adminSubRole]);
+
+  const formatMaskedNin = (raw?: string | null): string | null => {
+    if (!raw) return null;
+    const digits = String(raw).replace(/\D/g, '');
+    if (digits.length >= 4) {
+      return `***-***-${digits.slice(-4)}`;
+    }
+    return String(raw).startsWith('***') ? String(raw) : null;
+  };
+
+  const getVerifLabel = (status?: string | null, isVerified?: boolean): 'Verified' | 'Pending' | 'Rejected' | 'Not submitted' => {
+    if (isVerified || status === 'verified' || status === 'approved') return 'Verified';
+    if (status === 'pending' || status === 'pending_approval') return 'Pending';
+    if (status === 'rejected' || status === 'needs_resubmission') return 'Rejected';
+    return 'Not submitted';
+  };
   const [selectedVerificationDoc, setSelectedVerificationDoc] = useState<string | null>(null);
   const [inspectRequest, setInspectRequest] = useState<any | null>(null);
   const [rejectModalRequest, setRejectModalRequest] = useState<any | null>(null);
@@ -2326,8 +2343,9 @@ export const AdminPanel: React.FC = () => {
               ) : (
                 verificationRequests.map(req => {
                   const isMinor = req.under18;
-                  const maskedNin = req.fullNinLast4 ? `***-***-${req.fullNinLast4}` : req.idNumber;
-                  const isReqVerified = req.status === 'verified';
+                  const maskedNin = formatMaskedNin(req.fullNinLast4 || req.idNumber) || 'Not provided';
+                  const isReqVerified = req.status === 'verified' || req.status === 'approved';
+                  const statusLabel = getVerifLabel(req.status, isReqVerified);
 
                   return (
                     <div key={req.id} className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-stone-50/40 transition-colors">
@@ -2350,13 +2368,13 @@ export const AdminPanel: React.FC = () => {
                           <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
                             isReqVerified
                               ? 'bg-emerald-100 text-emerald-800'
-                              : req.status === 'rejected'
+                              : statusLabel === 'Rejected'
                               ? 'bg-red-100 text-red-800'
-                              : req.status === 'needs_resubmission'
-                              ? 'bg-orange-100 text-orange-800'
-                              : 'bg-yellow-100 text-yellow-800'
+                              : statusLabel === 'Pending'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-stone-100 text-stone-700'
                           }`}>
-                            {isReqVerified ? 'VERIFIED' : req.status.replace('_', ' ').toUpperCase()}
+                            {req.status === 'needs_resubmission' ? 'Rejected (Resubmit)' : statusLabel}
                           </span>
                         </div>
 
@@ -2440,6 +2458,122 @@ export const AdminPanel: React.FC = () => {
                 })
               )}
             </div>
+          </div>
+
+          {/* All Sellers NIN Verification Status Roster (Includes Not submitted, Pending, Verified, Rejected) */}
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 border-b border-stone-200 bg-stone-50/60 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold font-heading text-stone-900 flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-emerald-600" />
+                  <span>All Sellers NIN Verification Status</span>
+                </h3>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Every seller&apos;s NIN status and masked NIN on file (full NIN is never exposed).
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-stone-600">
+                {(sellerVerificationSummaries.length > 0 ? sellerVerificationSummaries : sellers).length} seller(s)
+              </span>
+            </div>
+
+            {(() => {
+              const sellerRows =
+                sellerVerificationSummaries.length > 0
+                  ? sellerVerificationSummaries
+                  : sellers.map(s => ({
+                      sellerId: s.id,
+                      shopName: s.shopName,
+                      ownerName: s.ownerName || 'Seller',
+                      campus: s.locationArea || s.campus || 'Nigeria',
+                      isVerifiedSeller: Boolean(s.isVerifiedSeller),
+                      verificationStatus: s.verificationStatus || 'not_started',
+                      maskedNin: s.verifiedNinLast4 ? `***-***-${s.verifiedNinLast4}` : null,
+                      rejectionReason: s.verificationRejectionReason || null,
+                      verifiedAt: s.verifiedAt || null,
+                      createdAt: null,
+                    }));
+
+              if (sellerRows.length === 0) {
+                return (
+                  <div className="p-6 text-center text-stone-400 text-xs">
+                    No registered sellers found yet.
+                  </div>
+                );
+              }
+
+              return (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                      <tr>
+                        <th className="py-3 px-4 font-bold">Shop &amp; Owner</th>
+                        <th className="py-3 px-3 font-bold">Masked NIN</th>
+                        <th className="py-3 px-3 font-bold">NIN Status</th>
+                        <th className="py-3 px-4 font-bold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {sellerRows.map(sr => {
+                        const label = getVerifLabel(sr.verificationStatus, sr.isVerifiedSeller);
+                        const masked = formatMaskedNin(sr.maskedNin);
+                        return (
+                          <tr key={sr.sellerId} className="hover:bg-stone-50/70">
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-stone-900">{sr.shopName}</div>
+                              <div className="text-[11px] text-stone-500">
+                                {sr.ownerName} · {sr.campus || 'Nigeria'}
+                              </div>
+                              {sr.rejectionReason && label === 'Rejected' && (
+                                <div className="text-[10px] text-red-600 mt-0.5">
+                                  Reason: {sr.rejectionReason}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono text-stone-800 font-semibold">
+                              {masked || <span className="text-stone-400 font-sans font-normal">Not provided</span>}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                  label === 'Verified'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : label === 'Pending'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : label === 'Rejected'
+                                    ? 'bg-red-50 text-red-800 border-red-200'
+                                    : 'bg-stone-100 text-stone-700 border-stone-200'
+                                }`}
+                              >
+                                {label}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await adminToggleSellerVerification(sr.sellerId, label !== 'Verified');
+                                  if (ok) {
+                                    await Promise.all([fetchDbUsers(dbUsersPage), fetchMetrics()]);
+                                  }
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                  label === 'Verified'
+                                    ? 'border-stone-300 text-stone-700 hover:bg-stone-100'
+                                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                }`}
+                              >
+                                {label === 'Verified' ? 'Revoke' : 'Verify'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Anti-Bypass Flags Log */}
@@ -2910,23 +3044,32 @@ export const AdminPanel: React.FC = () => {
 
                           {/* 3. Seller Verification Status */}
                           <td className="py-3.5 px-3">
-                            {user.role === 'seller' ? (
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
-                                  user.isVerifiedSeller || user.verificationStatus === 'verified'
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : user.verificationStatus === 'pending'
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : 'bg-stone-100 text-stone-600 border-stone-200'
-                                }`}
-                              >
-                                {user.isVerifiedSeller || user.verificationStatus === 'verified'
-                                  ? '✓ NIN Verified'
-                                  : user.verificationStatus === 'pending'
-                                  ? '⏳ Pending Review'
-                                  : 'Unverified'}
-                              </span>
-                            ) : (
+                            {user.role === 'seller' ? (() => {
+                              const sellerLabel = getVerifLabel(user.verificationStatus, user.isVerifiedSeller);
+                              const masked = formatMaskedNin(user.maskedNin || user.verifiedNinLast4);
+                              return (
+                                <div className="space-y-1">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      sellerLabel === 'Verified'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : sellerLabel === 'Pending'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : sellerLabel === 'Rejected'
+                                        ? 'bg-red-50 text-red-800 border-red-200'
+                                        : 'bg-stone-100 text-stone-600 border-stone-200'
+                                    }`}
+                                  >
+                                    {sellerLabel}
+                                  </span>
+                                  {masked && (
+                                    <div className="text-[10px] font-mono text-stone-500">
+                                      NIN: {masked}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })() : (
                               <span className="text-stone-400 text-[11px]">N/A (Buyer)</span>
                             )}
                           </td>
@@ -5483,7 +5626,7 @@ export const AdminPanel: React.FC = () => {
                   <div className="bg-white p-2.5 rounded-xl border border-stone-200">
                     <span className="text-[10px] text-stone-400 block font-semibold">11-Digit NIN (Masked)</span>
                     <span className="font-mono font-bold text-stone-900">
-                      {inspectRequest.fullNinLast4 ? `***-***-${inspectRequest.fullNinLast4}` : inspectRequest.idNumber || 'Not provided'}
+                      {formatMaskedNin(inspectRequest.fullNinLast4 || inspectRequest.idNumber) || 'Not provided'}
                     </span>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-stone-200">

@@ -100,6 +100,7 @@ export const AuthModal: React.FC = () => {
   const [bio, setBio] = useState('');
   const [under18, setUnder18] = useState(false);
   const [guardianName, setGuardianName] = useState('');
+  const [sellerNin, setSellerNin] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const signupLockRef = useRef(false);
@@ -109,6 +110,9 @@ export const AuthModal: React.FC = () => {
 
   useEffect(() => {
     setModalError(null);
+    if (!isAuthModalOpen) {
+      setSellerNin('');
+    }
   }, [authTab, isAuthModalOpen]);
 
   // Sync preferredSignupRole when AuthModal opens or switches into signup
@@ -614,6 +618,14 @@ export const AuthModal: React.FC = () => {
       return;
     }
 
+    const cleanNin = sellerNin.replace(/\D/g, '');
+    if (cleanNin.length !== 11) {
+      const msg = 'Please enter your valid 11-digit NIN to register as a seller.';
+      setModalError(msg);
+      notify(msg, 'error');
+      return;
+    }
+
     const cleanCampus = sellerLocation.campus.trim();
     const cleanArea = sellerLocation.area.trim();
     if (!cleanCampus && !cleanArea) {
@@ -638,8 +650,11 @@ export const AuthModal: React.FC = () => {
         bio,
         under18,
         guardianName: under18 ? guardianName.trim() : undefined,
+        nin: cleanNin,
       });
-      if (!res.success && res.error) {
+      if (res.success) {
+        setSellerNin('');
+      } else if (res.error) {
         setModalError(res.error);
       }
     } finally {
@@ -1307,6 +1322,36 @@ export const AuthModal: React.FC = () => {
               />
             </div>
 
+            {/* 11-Digit NIN Required for Seller Registration */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-neutral-200 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#FF6B00]" />
+                  <span>11-Digit National Identification Number (NIN) *</span>
+                </label>
+                <span
+                  className={`text-[11px] font-mono font-bold ${
+                    sellerNin.length === 11 ? 'text-emerald-600 dark:text-[#9FE870]' : 'text-slate-400'
+                  }`}
+                >
+                  {sellerNin.length} / 11 digits
+                </span>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={11}
+                value={sellerNin}
+                onChange={e => setSellerNin(e.target.value.replace(/\D/g, '').slice(0, 11))}
+                placeholder="Enter your 11-digit NIN"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#1E2028] text-xs sm:text-sm font-mono tracking-widest text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#FF6B00]"
+              />
+              <p className="text-[10px] text-slate-500 dark:text-[#A1A1AA] mt-1">
+                Stored securely and masked. Never shown publicly or to buyers. Required before listing products.
+              </p>
+            </div>
+
             {/* Youth Protection: Under 18 Checkbox */}
             <div className="p-3 bg-amber-50/70 rounded-2xl border border-amber-200 space-y-2">
               <label className="flex items-start gap-2 cursor-pointer">
@@ -1341,10 +1386,10 @@ export const AuthModal: React.FC = () => {
               )}
             </div>
 
-            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-600 flex items-start gap-2">
+            <div className="p-3 bg-slate-50 dark:bg-[#1E2028] rounded-2xl border border-slate-200 dark:border-[#27272A] text-xs text-slate-600 dark:text-[#A1A1AA] flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <span>
-                <strong>ID Verification:</strong> Shop profile is reviewed by our moderator team to guarantee buyer trust.
+                <strong>NIN Verification Required:</strong> After shop setup, you&apos;ll upload your ID document &amp; live selfie. Sellers cannot list products until their NIN is verified.
               </span>
             </div>
 

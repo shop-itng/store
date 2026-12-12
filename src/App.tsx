@@ -32,6 +32,7 @@ import { SplashOnboarding } from './components/SplashOnboarding';
 import { CategoriesView, CATEGORY_ITEMS } from './components/CategoriesView';
 import { OrderSuccessView } from './components/OrderSuccessView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { VerifiedSellerBadge } from './components/VerifiedSellerBadge';
 import {
   ShieldCheck,
   MapPin,
@@ -675,10 +676,10 @@ const MarketplaceContent: React.FC = () => {
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-black text-[#111111] dark:text-white truncate flex items-center gap-1">
+                          <div className="text-xs font-black text-[#111111] dark:text-white truncate flex items-center gap-1.5 flex-wrap">
                             <span className="truncate">{prof.shopName || prof.displayName}</span>
                             {prof.isVerifiedSeller && (
-                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <VerifiedSellerBadge isVerified size="xs" />
                             )}
                           </div>
                           <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
@@ -739,10 +740,10 @@ const MarketplaceContent: React.FC = () => {
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-xs font-black text-[#111111] dark:text-white truncate flex items-center gap-1">
+                            <div className="text-xs font-black text-[#111111] dark:text-white truncate flex items-center gap-1.5 flex-wrap">
                               <span className="truncate">{sel.shopName}</span>
                               {sel.isVerifiedSeller && (
-                                <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                                <VerifiedSellerBadge isVerified size="xs" />
                               )}
                             </div>
                             <div className="text-[10px] text-[#71717A] dark:text-[#A1A1AA] truncate">
@@ -810,11 +811,23 @@ const MarketplaceContent: React.FC = () => {
                               seller.shopName[0]
                             )}
                           </div>
-                          <div className="min-w-0">
-                            <h4 className="text-xs font-bold text-[#111111] dark:text-white truncate">
-                              {seller.shopName}
-                            </h4>
-                            <div className="text-[11px] text-[#111111] font-bold truncate flex items-center gap-1">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h4 className="text-xs font-bold text-[#111111] dark:text-white truncate">
+                                {seller.shopName}
+                              </h4>
+                              <VerifiedSellerBadge
+                                isVerified={Boolean(
+                                  seller.isVerifiedSeller ||
+                                    seller.verificationStatus === 'verified' ||
+                                    seller.verificationStatus === 'approved' ||
+                                    seller.badges?.includes('verified')
+                                )}
+                                tier={seller.verificationTier}
+                                size="xs"
+                              />
+                            </div>
+                            <div className="text-[11px] text-[#111111] font-bold truncate flex items-center gap-1 mt-0.5">
                               <MapPin className="w-3 h-3 text-[#FF6B00] shrink-0" />
                               <span className="bg-[#9FE870] text-[#111111] px-1.5 py-0.5 rounded-full text-[10px] truncate max-w-[160px]">
                                 {formatLocationLabel([seller.locationArea, seller.campus, seller.location?.state]) || 'Nigeria'}

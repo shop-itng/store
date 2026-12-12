@@ -21,7 +21,7 @@ export const VerifiedSellerBadge: React.FC<VerifiedSellerBadgeProps> = ({
   if (effectiveTier === 'none') return null;
 
   const isCac = effectiveTier === 'cac_verified';
-  const label = isCac ? 'CAC Verified' : 'Verified';
+  const label = isCac ? 'CAC Verified' : 'Verified seller';
 
   return (
     <span

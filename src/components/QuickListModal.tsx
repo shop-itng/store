@@ -65,6 +65,21 @@ export const QuickListModal: React.FC = () => {
     currentUser?.role === 'admin'
   );
 
+  const rawVerifStatus =
+    currentSeller?.verificationStatus ||
+    currentUser?.sellerProfile?.verificationStatus ||
+    (currentUser as any)?.verificationStatus ||
+    'not_started';
+  const verifRejectionReason =
+    currentSeller?.verificationRejectionReason ||
+    currentUser?.sellerProfile?.verificationRejectionReason;
+  const isPendingVerif =
+    !isSellerVerified &&
+    (rawVerifStatus === 'pending' || (rawVerifStatus as string) === 'pending_approval');
+  const isRejectedVerif =
+    !isSellerVerified &&
+    (rawVerifStatus === 'rejected' || rawVerifStatus === 'needs_resubmission');
+
   const isSellerSuspended = Boolean(
     currentSeller?.isSuspended || currentUser?.sellerProfile?.isSuspended
   );
@@ -184,6 +199,16 @@ export const QuickListModal: React.FC = () => {
       );
       return;
     }
+    if (!isSellerVerified && currentUser?.role !== 'admin') {
+      if (isPendingVerif) {
+        notify('Your NIN verification is Pending review. You can list products once approved.', 'info');
+      } else {
+        notify('Complete NIN identity verification before listing products on Shop It.', 'error');
+        closeQuickListModal();
+        openVerificationModal();
+      }
+      return;
+    }
     if (titleCheck.blocked) {
       notify(titleCheck.reason || 'Title contains forbidden contact details.', 'error');
       return;
@@ -275,9 +300,6 @@ export const QuickListModal: React.FC = () => {
           'success'
         );
       } else {
-        if (!saveAsDraft && !isSellerVerified) {
-          notify('Craft published! Complete NIN identity verification anytime before requesting withdrawals.', 'info');
-        }
         await addProduct({
           sellerId: sId,
           sellerShopName: sName,
@@ -385,34 +407,53 @@ export const QuickListModal: React.FC = () => {
             </span>
           </div>
         ) : (
-          <div className="mx-4 mt-3 p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="mx-4 mt-3 p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-100">
+            <AlertCircle className="w-4 h-4 text-[#FF6B00] shrink-0 mt-0.5" />
             <div className="flex-1">
-              <span className="font-bold block">Recommended: Verify Identity Before Withdrawals</span>
-              <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
-                You can publish products right away. Identity verification (NIN and live selfie) is only required before requesting bank withdrawals.
-              </p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeQuickListModal();
-                    openVerificationModal();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#111111] text-white text-[11px] font-bold rounded-lg hover:bg-neutral-800 transition-colors"
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-black">NIN Verification Required to List Products</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                    isPendingVerif
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : isRejectedVerif
+                      ? 'bg-red-100 text-red-900 border-red-300'
+                      : 'bg-stone-100 text-stone-700 border-stone-300'
+                  }`}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#9FE870]" />
-                  <span>Verify Identity Now (NIN &amp; Live Selfie) &rarr;</span>
-                </button>
+                  {isPendingVerif ? 'Pending' : isRejectedVerif ? 'Rejected' : 'Not submitted'}
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-1">
+                {isPendingVerif
+                  ? 'Your NIN and live selfie are currently under review. Product listing unlocks as soon as your NIN is verified.'
+                  : isRejectedVerif
+                  ? `Your previous verification was rejected${verifRejectionReason ? `: ${verifRejectionReason}` : ''}. Please resubmit your NIN documents to list products.`
+                  : 'Sellers must complete 11-digit NIN verification and a live selfie check before listing products on Shop It.'}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {!isPendingVerif && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeQuickListModal();
+                      openVerificationModal();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#111111] text-white text-[11px] font-bold rounded-lg hover:bg-neutral-800 transition-colors cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#9FE870]" />
+                    <span>{isRejectedVerif ? 'Resubmit NIN Verification' : 'Verify NIN Now'} &rarr;</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {
                     await refreshCurrentUser();
-                    notify('Refreshed verification status from database.', 'info');
+                    notify('Refreshed NIN verification status.', 'info');
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
                 >
-                  <span>Re-check Moderator Approval</span>
+                  <span>Refresh Status</span>
                 </button>
               </div>
             </div>
@@ -658,21 +699,23 @@ export const QuickListModal: React.FC = () => {
           <div className="pt-2 flex flex-col-reverse sm:flex-row gap-2.5 pb-2">
             <button
               type="button"
-              disabled={isSellerSuspended || isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
+              disabled={isSellerSuspended || !isSellerVerified || isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
               onClick={() => void submitListing(true)}
-              className="sm:w-44 min-h-[44px] py-2.5 bg-[#FAFAFA] dark:bg-[#1E2028] hover:bg-[#F4F4F5] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-bold text-xs rounded-full transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="sm:w-44 min-h-[44px] py-2.5 bg-[#FAFAFA] dark:bg-[#1E2028] hover:bg-[#F4F4F5] dark:hover:bg-[#27272A] text-[#111111] dark:text-white border border-[#E4E4E7] dark:border-[#27272A] font-bold text-xs rounded-full transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Save className="w-3.5 h-3.5 text-[#FF6B00]" />
               <span>Save as Draft</span>
             </button>
             <button
               type="submit"
-              disabled={isSellerSuspended || isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
-              className="flex-1 min-h-[46px] py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 text-white font-black text-xs sm:text-sm rounded-full shadow-md transition-all flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
+              disabled={isSellerSuspended || !isSellerVerified || isSubmitting || isCompressing || titleCheck.blocked || descCheck.blocked}
+              className="flex-1 min-h-[46px] py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8A33] hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-xs sm:text-sm rounded-full shadow-md transition-all flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4 text-[#9FE870]" />
               <span>
-                {isSubmitting
+                {!isSellerVerified
+                  ? 'Verify NIN to Publish'
+                  : isSubmitting
                   ? 'Saving...'
                   : editingProduct
                   ? 'Save & Publish Listing'

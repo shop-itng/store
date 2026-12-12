@@ -238,6 +238,11 @@ export interface User {
   isVerifiedEmail: boolean;
   mustChangePassword?: boolean;
   isBanned?: boolean;
+  isVerifiedSeller?: boolean;
+  verificationStatus?: VerificationStatus;
+  maskedNin?: string | null;
+  verifiedNinLast4?: string | null;
+  verificationRejectionReason?: string | null;
   sellerProfile?: SellerProfile;
   savedDeliveryArea?: string;
   location?: NigerianLocation;
@@ -787,6 +792,19 @@ export interface SellerVerificationRequest {
   deviceFingerprint?: string;
   isFlaggedDuplicate?: boolean;
   notes?: string;
+}
+
+export interface SellerVerificationSummary {
+  sellerId: string;
+  shopName: string;
+  ownerName: string;
+  campus: string;
+  isVerifiedSeller: boolean;
+  verificationStatus: VerificationStatus;
+  maskedNin: string | null;
+  rejectionReason: string | null;
+  verifiedAt: string | null;
+  createdAt: string | null;
 }
 
 export interface AntiBypassFlag {

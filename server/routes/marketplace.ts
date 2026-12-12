@@ -40,8 +40,14 @@ import {
   evaluateMinorMessageSend,
   isMinorAccount,
 } from '../config/minorSafety.js';
+import { deriveSubKey } from '../lib/secrets.js';
 
 const router = express.Router();
+
+function hashNin(nin: string): string {
+  const ninKey = deriveSubKey('nin-hash', 32);
+  return crypto.createHmac('sha256', ninKey).update(nin.trim()).digest('hex');
+}
 
 function buildInClause(values: string[], startIndex = 1): { placeholders: string; params: string[] } {
   const unique = Array.from(new Set(values.filter(Boolean)));
@@ -812,6 +818,25 @@ router.post('/products', requireAuth, async (req: AuthenticatedRequest, res: Res
       });
     }
 
+    const sellerVerifStatus = seller?.verification_status || 'not_started';
+    const isSellerVerified = Boolean(
+      seller?.is_verified_seller || sellerVerifStatus === 'verified' || sellerVerifStatus === 'approved'
+    );
+    if (user.role !== 'admin' && !isSellerVerified) {
+      const gateMessage =
+        sellerVerifStatus === 'pending'
+          ? 'Your NIN verification is currently pending review. You can list products once verified.'
+          : sellerVerifStatus === 'rejected' || sellerVerifStatus === 'needs_resubmission'
+          ? 'Your NIN verification was rejected. Please resubmit your NIN verification before listing products.'
+          : 'Please complete NIN verification before listing products on Shop It.';
+      return res.status(403).json({
+        status: false,
+        error: 'SELLER_VERIFICATION_REQUIRED',
+        verificationStatus: sellerVerifStatus,
+        message: gateMessage,
+      });
+    }
+
     const requestedShopName = req.body.sellerShopName ? sanitizePlainText(req.body.sellerShopName, 120) : '';
     const requestedCampus = req.body.sellerCampus !== undefined ? sanitizePlainText(req.body.sellerCampus, 120) : undefined;
 
@@ -963,12 +988,33 @@ router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res: 
       return res.status(403).json({ status: false, message: 'You do not have permission to modify this product.' });
     }
     if (user.role !== 'admin') {
-      const sSuspRes = await dbQuery('SELECT is_suspended, suspension_reason FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1', [row.seller_id]);
-      if (sSuspRes.rows[0]?.is_suspended) {
+      const sSuspRes = await dbQuery(
+        'SELECT is_suspended, suspension_reason, is_verified_seller, verification_status FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1',
+        [row.seller_id]
+      );
+      const sellerGate = sSuspRes.rows[0];
+      if (sellerGate?.is_suspended) {
         return res.status(403).json({
           status: false,
           error: 'SELLER_SUSPENDED',
           message: 'Your seller account is suspended and cannot edit or publish listings.',
+        });
+      }
+      const nextIsDraft = req.body?.isDraft !== undefined ? Boolean(req.body.isDraft) : Boolean(row.is_draft);
+      const nextIsPaused = req.body?.isPaused !== undefined ? Boolean(req.body.isPaused) : Boolean(row.is_paused);
+      const sVerifStatus = sellerGate?.verification_status || 'not_started';
+      const sIsVerified = Boolean(
+        sellerGate?.is_verified_seller || sVerifStatus === 'verified' || sVerifStatus === 'approved'
+      );
+      if (!sIsVerified && !nextIsDraft && !nextIsPaused) {
+        return res.status(403).json({
+          status: false,
+          error: 'SELLER_VERIFICATION_REQUIRED',
+          verificationStatus: sVerifStatus,
+          message:
+            sVerifStatus === 'pending'
+              ? 'Your NIN verification is currently pending review. You can publish products once verified.'
+              : 'Please complete NIN verification before publishing products on Shop It.',
         });
       }
     }
@@ -1509,7 +1555,18 @@ router.put('/sellers/:id', requireAuth, async (req: AuthenticatedRequest, res: R
 router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const authUser = req.user!;
-    const { shopName, bio, campus, location, locationArea, under18, guardianName } = req.body || {};
+    const { shopName, bio, campus, location, locationArea, under18, guardianName, nin } = req.body || {};
+
+    let validatedNinLast4: string | null = null;
+    let validatedNinHash: string | null = null;
+    if (nin !== undefined && String(nin).trim() !== '') {
+      const cleanNin = String(nin).trim().replace(/\D/g, '');
+      if (cleanNin.length !== 11) {
+        return res.status(400).json({ status: false, message: 'NIN must contain exactly 11 numeric digits.' });
+      }
+      validatedNinLast4 = cleanNin.slice(-4);
+      validatedNinHash = hashNin(cleanNin);
+    }
 
     const cleanShopName = sanitizePlainText(shopName, 120);
     if (!cleanShopName || cleanShopName.length < 2) {
@@ -1544,21 +1601,35 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
       [authUser.userId]
     );
 
-    let sellerId = authUser.userId;
+    let sellerId = existingSeller.rows[0]?.id || authUser.userId;
+    if (validatedNinHash) {
+      const dupRes = await dbQuery('SELECT seller_id FROM shopit_verifications WHERE id_hash = $1 LIMIT 1', [validatedNinHash]);
+      if (dupRes.rows.length > 0 && dupRes.rows[0].seller_id !== sellerId && dupRes.rows[0].seller_id !== authUser.userId) {
+        return res.status(409).json({
+          status: false,
+          code: 'DUPLICATE_NIN',
+          message: 'This NIN is already associated with another Shop It account.',
+        });
+      }
+    }
+
     let isVerifiedSeller = false;
     let verificationStatus = 'not_started';
+    let verifiedNinLast4: string | undefined = validatedNinLast4 || undefined;
 
     if (existingSeller.rows.length > 0) {
       const sRow = existingSeller.rows[0];
       sellerId = sRow.id;
       isVerifiedSeller = Boolean(sRow.is_verified_seller);
-      verificationStatus = sRow.verification_status || 'not_started';
+      verificationStatus = sRow.verification_status === 'approved' ? 'verified' : (sRow.verification_status || 'not_started');
+      verifiedNinLast4 = validatedNinLast4 || sRow.verified_nin_last4 || undefined;
       await dbQuery(
         `UPDATE shopit_sellers
          SET shop_name = $1, bio = $2, campus = $3, location_state = $4, location_city = $5, location_area = $6,
              under_18 = $7, guardian_consent = $8, guardian_name = COALESCE($9, guardian_name),
+             verified_nin_last4 = COALESCE($10, verified_nin_last4),
              updated_at = NOW()
-         WHERE id = $10`,
+         WHERE id = $11`,
         [
           cleanShopName,
           resolvedBio,
@@ -1569,6 +1640,7 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           Boolean(under18),
           Boolean(under18),
           cleanGuardianName || null,
+          validatedNinLast4,
           sellerId,
         ]
       );
@@ -1577,9 +1649,9 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
         `INSERT INTO shopit_sellers (
           id, user_id, shop_name, owner_name, email, bio, campus,
           location_state, location_city, location_area,
-          under_18, guardian_consent, guardian_name,
+          under_18, guardian_consent, guardian_name, verified_nin_last4,
           is_verified_seller, verification_status, verification_tier, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'not_started', 'none', NOW(), NOW())`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, 'not_started', 'none', NOW(), NOW())`,
         [
           sellerId,
           authUser.userId,
@@ -1594,6 +1666,7 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           Boolean(under18),
           Boolean(under18),
           cleanGuardianName || null,
+          validatedNinLast4,
         ]
       );
     }
@@ -1670,6 +1743,7 @@ router.post('/sellers/upgrade', requireAuth, async (req: AuthenticatedRequest, r
           locationArea: resolvedArea,
           isVerifiedSeller,
           verificationStatus,
+          verifiedNinLast4,
           under18: Boolean(under18),
           guardianConsent: Boolean(under18),
           guardianName: guardianName || undefined,
