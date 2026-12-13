@@ -15,6 +15,7 @@ export const PAYMENT_CONFIG = {
 
 export interface PaymentInitResponse {
   status: boolean;
+  code?: string;
   message?: string;
   data?: {
     authorization_url: string;
@@ -24,6 +25,9 @@ export interface PaymentInitResponse {
     amountInKobo: number;
     grandTotalNaira: number;
     orderId: string;
+    sellerId?: string;
+    sellerShareNaira?: number;
+    platformFeeNaira?: number;
     expiresAt?: string;
     pricing: {
       subtotal: number;
@@ -32,6 +36,8 @@ export interface PaymentInitResponse {
       discountTotal: number;
       grandTotalNaira: number;
       amountInKobo: number;
+      sellerShareNaira?: number;
+      platformFeeNaira?: number;
     };
   };
 }
@@ -85,6 +91,11 @@ export async function verifyPaymentOnServer(
   reference?: string;
   orderId?: string;
   amountNaira?: number;
+  paymentStatus?: string;
+  sellerId?: string;
+  sellerShareNaira?: number;
+  platformFeeNaira?: number;
+  paidProductIds?: string[];
   message?: string;
 }> {
   try {
@@ -182,7 +193,8 @@ export async function resolveBankAccount(
 ): Promise<{
   status: boolean;
   accountName?: string;
-  accountNumber?: string;
+  bankCode?: string;
+  last4?: string;
   message?: string;
 }> {
   try {
@@ -198,13 +210,125 @@ export async function resolveBankAccount(
     return {
       status: Boolean(data.status && data.accountName),
       accountName: data.accountName,
-      accountNumber: data.accountNumber,
+      bankCode: data.bankCode,
+      last4: data.last4,
       message: data.message,
     };
   } catch (err: any) {
     return {
       status: false,
       message: err.message || 'Bank account lookup failed.',
+    };
+  }
+}
+
+export interface SellerPayoutAccountResponse {
+  status: boolean;
+  hasPayoutAccount: boolean;
+  payoutAccount: {
+    bankCode: string;
+    bankName: string;
+    last4: string;
+    accountNumberMasked: string;
+    accountName: string;
+    subaccountCode?: string | null;
+    updatedAt?: string | null;
+  } | null;
+  message?: string;
+}
+
+export async function fetchSellerPayoutAccount(): Promise<SellerPayoutAccountResponse> {
+  try {
+    const res = await fetch('/api/seller/payout-account', {
+      credentials: 'include',
+    });
+    const data = await res.json();
+    return {
+      status: Boolean(data.status),
+      hasPayoutAccount: Boolean(data.hasPayoutAccount),
+      payoutAccount: data.payoutAccount || null,
+      message: data.message,
+    };
+  } catch (err: any) {
+    return {
+      status: false,
+      hasPayoutAccount: false,
+      payoutAccount: null,
+      message: err.message || 'Failed to load payout account.',
+    };
+  }
+}
+
+export async function saveSellerPayoutAccount(payload: {
+  bankCode: string;
+  bankName?: string;
+  accountNumber: string;
+  confirmAccountName?: string;
+  isUpdate?: boolean;
+}): Promise<SellerPayoutAccountResponse> {
+  try {
+    const res = await fetch('/api/seller/payout-account', {
+      method: payload.isUpdate ? 'PUT' : 'POST',
+      headers: withCsrfHeaders({
+        'Content-Type': 'application/json',
+      }),
+      credentials: 'include',
+      body: JSON.stringify({
+        bankCode: payload.bankCode,
+        bankName: payload.bankName,
+        accountNumber: payload.accountNumber,
+        confirmAccountName: payload.confirmAccountName,
+      }),
+    });
+    const data = await res.json();
+    return {
+      status: Boolean(res.ok && data.status),
+      hasPayoutAccount: Boolean(data.hasPayoutAccount),
+      payoutAccount: data.payoutAccount || null,
+      message: data.message,
+    };
+  } catch (err: any) {
+    return {
+      status: false,
+      hasPayoutAccount: false,
+      payoutAccount: null,
+      message: err.message || 'Failed to save payout account.',
+    };
+  }
+}
+
+export interface AdminPaymentsSummary {
+  totalCollectedNaira: number;
+  totalPlatformFeesNaira: number;
+  totalSellerSharesNaira: number;
+  paidCount: number;
+  pendingCount: number;
+  failedCount: number;
+  totalCount: number;
+}
+
+export async function fetchAdminPayments(): Promise<{
+  status: boolean;
+  payments: any[];
+  summary?: AdminPaymentsSummary;
+  message?: string;
+}> {
+  try {
+    const res = await fetch('/api/payments/payments', {
+      credentials: 'include',
+    });
+    const data = await res.json();
+    return {
+      status: Boolean(res.ok && data.status),
+      payments: Array.isArray(data.payments) ? data.payments : [],
+      summary: data.summary,
+      message: data.message,
+    };
+  } catch (err: any) {
+    return {
+      status: false,
+      payments: [],
+      message: err.message || 'Failed to load payments.',
     };
   }
 }

@@ -230,10 +230,11 @@ interface AppContextType {
   wishlist: string[];
   toggleWishlist: (productId: string) => void;
   cart: CartItem[];
-  addToCart: (item: CartItem) => void;
+  addToCart: (item: CartItem) => boolean;
   updateCartQuantity: (cartItemId: string, quantity: number) => void;
   removeFromCart: (cartItemId: string) => void;
   clearCart: () => void;
+  clearPaidSellerCartItems: (sellerId?: string | null, paidProductIds?: string[]) => void;
   cartCount: number;
   savedAddresses: SavedAddress[];
   saveDeliveryAddresses: (addresses: SavedAddress[]) => Promise<boolean>;
@@ -378,7 +379,9 @@ interface AppContextType {
 
   // Checkout modal & coupons
   isCheckoutModalOpen: boolean;
+  checkoutSellerId: string | null;
   openCheckoutModal: () => void;
+  openCheckoutForSeller: (sellerId: string) => void;
   closeCheckoutModal: () => void;
   appliedCoupon: Coupon | null;
   applyCoupon: (code: string, currentTotal: number) => Promise<boolean>;
@@ -462,6 +465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     import.meta.env.VITE_PAYOUTS_ENABLED === 'true'
   );
   const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false);
+  const [checkoutSellerId, setCheckoutSellerId] = useState<string | null>(null);
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
 
   // Search and filter states
@@ -2062,14 +2066,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
 
-        if (data.isVerifiedSeller !== undefined) {
+        if (data.isVerifiedSeller !== undefined || serverUser.sellerProfile?.hasPayoutAccount !== undefined) {
           setSellers(prev =>
             prev.map(s => {
               if (s.id === serverUser.id || (s.email && s.email.toLowerCase() === serverUser.email.toLowerCase())) {
                 return {
                   ...s,
-                  isVerifiedSeller: Boolean(data.isVerifiedSeller),
-                  verificationStatus: data.verificationStatus || (data.isVerifiedSeller ? 'verified' : s.verificationStatus),
+                  isVerifiedSeller:
+                    data.isVerifiedSeller !== undefined ? Boolean(data.isVerifiedSeller) : s.isVerifiedSeller,
+                  verificationStatus:
+                    data.verificationStatus || (data.isVerifiedSeller ? 'verified' : s.verificationStatus),
+                  hasPayoutAccount:
+                    serverUser.sellerProfile?.hasPayoutAccount !== undefined
+                      ? Boolean(serverUser.sellerProfile.hasPayoutAccount)
+                      : s.hasPayoutAccount,
+                  payoutAccount:
+                    serverUser.sellerProfile?.payoutAccount !== undefined
+                      ? serverUser.sellerProfile.payoutAccount
+                      : s.payoutAccount,
                   badges: data.isVerifiedSeller
                     ? (Array.from(new Set([...s.badges, 'verified'])) as any)
                     : s.badges,
@@ -2214,7 +2228,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const addToCart = (item: CartItem) => {
+  const addToCart = (item: CartItem): boolean => {
+    const sellerObj = sellers.find(s => s.id === item.product.sellerId);
+    const sellerMissingPayout =
+      item.product.hasPayoutAccount === false || (sellerObj && sellerObj.hasPayoutAccount === false);
+    if (sellerMissingPayout) {
+      notify(
+        'This product cannot be purchased yet because the seller has not set up their payout account.',
+        'error'
+      );
+      return false;
+    }
     cartDirtyRef.current = true;
     setCart(prev => {
       const existingIdx = prev.findIndex(
@@ -2257,6 +2281,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     });
     notify(`Added "${item.product.title.slice(0, 26)}" to your bag!`, 'success');
+    return true;
   };
 
   const updateCartQuantity = (cartItemId: string, quantity: number) => {
@@ -2284,8 +2309,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const clearCart = () => {
     cartDirtyRef.current = true;
     setCart([]);
+    setCheckoutSellerId(null);
     trackActivity('CART_CLEARED', { targetType: 'cart' });
   };
+
+  const clearPaidSellerCartItems = useCallback((sellerId?: string | null, paidProductIds?: string[]) => {
+    cartDirtyRef.current = true;
+    setCart(prev => {
+      if (sellerId) {
+        return prev.filter(item => item.product.sellerId !== sellerId);
+      }
+      if (Array.isArray(paidProductIds) && paidProductIds.length > 0) {
+        const paidSet = new Set(paidProductIds);
+        return prev.filter(item => !paidSet.has(item.product.id));
+      }
+      return [];
+    });
+    setCheckoutSellerId(null);
+  }, []);
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -4690,10 +4731,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const openCheckoutModal = () => {
+    const eligibleSellers = Array.from(
+      new Set(cart.filter(i => i.product.hasPayoutAccount !== false).map(i => i.product.sellerId))
+    );
+    setCheckoutSellerId(eligibleSellers[0] || cart[0]?.product.sellerId || null);
     setIsCheckoutModalOpen(true);
     trackActivity('CHECKOUT_OPENED', { targetType: 'checkout', details: { itemCount: cart.length } });
   };
-  const closeCheckoutModal = () => setIsCheckoutModalOpen(false);
+  const openCheckoutForSeller = (sellerId: string) => {
+    setCheckoutSellerId(sellerId || null);
+    setIsCheckoutModalOpen(true);
+    trackActivity('CHECKOUT_OPENED', { targetType: 'checkout', details: { sellerId, itemCount: cart.length } });
+  };
+  const closeCheckoutModal = () => {
+    setIsCheckoutModalOpen(false);
+    setCheckoutSellerId(null);
+  };
 
   const toggleLowDataMode = () => {
     setLowDataMode(prev => {
@@ -4823,6 +4876,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const channelText = formatChannelLabel(data.channel);
           const amountNaira = Number(data.amountNaira || 0);
           const orderId = data.orderId || cleanRef;
+          const paidSellerId = data.sellerId ? String(data.sellerId) : undefined;
+          const sellerShare = data.sellerShareNaira !== undefined ? Number(data.sellerShareNaira) : undefined;
+          const platformFee = data.platformFeeNaira !== undefined ? Number(data.platformFeeNaira) : undefined;
 
           setLastCompletedOrder({
             orderId,
@@ -4830,6 +4886,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             paymentMethod: channelText,
             reference: cleanRef,
             createdAt: new Date().toISOString(),
+            sellerId: paidSellerId,
+            sellerShare,
+            platformFee,
           });
           setPaymentVerification({
             status: 'paid',
@@ -4837,9 +4896,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             orderId,
             amountPaid: amountNaira,
             paymentMethod: channelText,
+            sellerId: paidSellerId,
+            sellerShare,
+            platformFee,
             message: data.message || 'Your payment is confirmed and held safely until your item arrives.',
           });
-          clearCart();
+          clearPaidSellerCartItems(paidSellerId, Array.isArray(data.paidProductIds) ? data.paidProductIds : undefined);
           removeCoupon();
           void refreshFinancials();
           _setActiveView('order_success');
@@ -4913,7 +4975,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         _setActiveView('order_success');
       }
     },
-    [refreshFinancials]
+    [refreshFinancials, clearPaidSellerCartItems]
   );
 
   useEffect(() => {
@@ -5376,6 +5438,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateCartQuantity,
         removeFromCart,
         clearCart,
+        clearPaidSellerCartItems,
         cartCount,
         savedAddresses,
         saveDeliveryAddresses,
@@ -5470,7 +5533,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         paymentsEnabled,
         payoutsEnabled,
         isCheckoutModalOpen,
+        checkoutSellerId,
         openCheckoutModal,
+        openCheckoutForSeller,
         closeCheckoutModal,
         appliedCoupon,
         applyCoupon,

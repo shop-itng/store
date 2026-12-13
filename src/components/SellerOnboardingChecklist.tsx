@@ -33,7 +33,11 @@ export const SellerOnboardingChecklist: React.FC<Props> = ({
     : seller.verificationStatus === 'rejected' || seller.verificationStatus === 'needs_resubmission'
     ? 'Rejected'
     : 'Not submitted';
-  const hasPayoutAccount = Boolean(wallet?.payoutAccounts && wallet.payoutAccounts.length > 0);
+  const hasPayoutAccount = Boolean(
+    seller.hasPayoutAccount ||
+      seller.payoutAccount?.subaccountCode ||
+      (wallet?.payoutAccounts && wallet.payoutAccounts.length > 0)
+  );
   const hasListedProduct = productCount > 0;
   const hasSetDelivery = Boolean(seller.campus || seller.locationArea || seller.location?.area);
 

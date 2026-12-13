@@ -22,6 +22,7 @@ import {
 export const CheckoutModal: React.FC = () => {
   const {
     isCheckoutModalOpen,
+    checkoutSellerId,
     closeCheckoutModal,
     cart,
     currentUser,
@@ -103,6 +104,17 @@ export const CheckoutModal: React.FC = () => {
 
   if (!isCheckoutModalOpen || cart.length === 0) return null;
 
+  const activeSellerId =
+    checkoutSellerId && cart.some(i => i.product.sellerId === checkoutSellerId)
+      ? checkoutSellerId
+      : cart.find(i => i.product.hasPayoutAccount !== false)?.product.sellerId || cart[0].product.sellerId;
+
+  const checkoutItems = cart.filter(i => i.product.sellerId === activeSellerId);
+  const remainingOtherSellerItems = cart.filter(i => i.product.sellerId !== activeSellerId);
+  const activeSellerShopName =
+    checkoutItems[0]?.product.sellerShopName || checkoutItems[0]?.product.sellerDisplayName || 'Seller';
+  const sellerMissingPayout = checkoutItems.some(i => i.product.hasPayoutAccount === false);
+
   const getItemPricing = (item: (typeof cart)[number]) => {
     const unitSeller =
       item.negotiatedUnitPrice !== undefined ? item.negotiatedUnitPrice : item.product.sellerPrice;
@@ -113,11 +125,11 @@ export const CheckoutModal: React.FC = () => {
     return { unitSeller, unitFee };
   };
 
-  const subtotalItems = cart.reduce((sum, item) => sum + getItemPricing(item).unitSeller * item.quantity, 0);
-  const totalServiceFees = cart.reduce((sum, item) => sum + getItemPricing(item).unitFee * item.quantity, 0);
+  const subtotalItems = checkoutItems.reduce((sum, item) => sum + getItemPricing(item).unitSeller * item.quantity, 0);
+  const totalServiceFees = checkoutItems.reduce((sum, item) => sum + getItemPricing(item).unitFee * item.quantity, 0);
   const discountAmount = appliedCoupon ? appliedCoupon.discountAmount : 0;
   const grandTotal = Math.max(0, subtotalItems + totalServiceFees - discountAmount);
-  const totalUnits = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const totalUnits = checkoutItems.reduce((sum, item) => sum + item.quantity, 0);
   const isLiveMode = activePublicKey.startsWith('pk_live_');
 
   const selectedAddress = savedAddresses.find(a => a.id === selectedAddressId) || null;
@@ -226,7 +238,7 @@ export const CheckoutModal: React.FC = () => {
         credentials: 'include',
         body: JSON.stringify({
           email: cleanBuyerEmail,
-          items: cart.map(item => ({
+          items: checkoutItems.map(item => ({
             productId: item.product.id,
             quantity: item.quantity,
             deliveryMethod: 'buyer_arranged',
@@ -489,18 +501,25 @@ export const CheckoutModal: React.FC = () => {
         {/* 2. Clean Itemized Order Summary */}
         <section className="space-y-3.5 bg-[#FAFAFA] dark:bg-[#1E2028] border border-neutral-200/60 dark:border-[#27272A] p-4 sm:p-5 rounded-3xl">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#111111] dark:text-white flex items-center gap-1.5">
-              <ShoppingBag className="w-4 h-4 text-[#FF6B00] shrink-0" />
-              <span>Order Summary</span>
-            </h3>
-            <span className="text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] tabular-nums">
+            <div>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#111111] dark:text-white flex items-center gap-1.5">
+                <ShoppingBag className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                <span>Order Summary · {activeSellerShopName}</span>
+              </h3>
+              {remainingOtherSellerItems.length > 0 && (
+                <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                  Paying for {activeSellerShopName} only. Your other {remainingOtherSellerItems.length} item(s) remain in your bag for separate checkout.
+                </p>
+              )}
+            </div>
+            <span className="text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] tabular-nums shrink-0">
               {totalUnits} {totalUnits === 1 ? 'item' : 'items'}
             </span>
           </div>
 
           {/* Itemized list */}
           <div className="space-y-2.5 max-h-48 overflow-y-auto pr-0.5">
-            {cart.map(item => {
+            {checkoutItems.map(item => {
               const { unitSeller } = getItemPricing(item);
               const variantParts = [
                 item.selectedColor,
@@ -630,12 +649,21 @@ export const CheckoutModal: React.FC = () => {
           </div>
         )}
 
+        {sellerMissingPayout && (
+          <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-2xl text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="font-semibold">
+              {activeSellerShopName} has not saved a payout account yet, so checkout is disabled.
+            </span>
+          </div>
+        )}
+
         {/* Prominent 1-Click Pay with Paystack CTA */}
         <div className="space-y-3">
           <button
             type="button"
             onClick={() => void handleCompletePayment()}
-            disabled={isProcessing || emergencyControls?.pauseNewOrders || !paymentsEnabled}
+            disabled={isProcessing || emergencyControls?.pauseNewOrders || !paymentsEnabled || sellerMissingPayout}
             className="w-full h-12 sm:h-13 btn-brand-primary disabled:opacity-50 text-sm flex items-center justify-center gap-2"
           >
             {!paymentsEnabled ? (
@@ -659,7 +687,7 @@ export const CheckoutModal: React.FC = () => {
               <span>Pay securely on Paystack with any Nigerian method:</span>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {['Card', 'Bank Transfer', 'USSD', 'Pay with Bank', 'OPay', 'Visa QR', 'Apple Pay'].map(
+              {['Card', 'Bank Transfer', 'USSD'].map(
                 method => (
                   <span
                     key={method}

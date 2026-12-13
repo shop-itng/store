@@ -119,7 +119,8 @@ function mapProductRow(
   sellerAvatarUrl?: string,
   sellerProfileSlug?: string,
   sellerIsVerified?: boolean,
-  sellerVerificationTier?: 'none' | 'verified' | 'cac_verified'
+  sellerVerificationTier?: 'none' | 'verified' | 'cac_verified',
+  sellerHasPayoutAccount?: boolean
 ) {
   const displayPrice = Math.round(Number(row.display_price_kobo || 0)) / 100;
   const compareAtNaira = Math.round(Number(row.compare_at_price_kobo || 0)) / 100;
@@ -199,6 +200,10 @@ function mapProductRow(
     isDraft: Boolean(row.is_draft),
     isPinned: Boolean(row.is_pinned),
     pinnedAt: row.pinned_at || undefined,
+    hasPayoutAccount:
+      sellerHasPayoutAccount !== undefined
+        ? Boolean(sellerHasPayoutAccount)
+        : Boolean(row.s_paystack_subaccount_code),
     createdAt: row.created_at,
   };
 }
@@ -441,7 +446,7 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
               s.logo_url as s_logo_url, s.banner_url as s_banner_url,
               s.is_verified_seller, s.verification_status, s.verification_tier,
               s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
-              s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
+              s.vacation_mode, s.paystack_subaccount_code, s.created_at as s_created_at, s.rating as s_rating
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE u.id = $1`,
@@ -494,6 +499,7 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
           is_suspended: Boolean(row.is_suspended),
           suspension_reason: row.suspension_reason || undefined,
           vacation_mode: row.vacation_mode,
+          paystack_subaccount_code: row.paystack_subaccount_code || null,
           created_at: row.s_created_at,
           rating: row.s_rating,
         }
@@ -561,7 +567,15 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
         pendingFollowRequestsCount,
         ...stats,
         products: pRes.rows.map((p: any) =>
-          mapProductRow(p, displayName, row.avatar_url || sellerRow?.logo_url, row.profile_slug, stats.isVerifiedSeller, stats.verificationTier)
+          mapProductRow(
+            p,
+            displayName,
+            row.avatar_url || sellerRow?.logo_url,
+            row.profile_slug,
+            stats.isVerifiedSeller,
+            stats.verificationTier,
+            Boolean(sellerRow?.paystack_subaccount_code)
+          )
         ),
         seller: sellerRow
           ? {
@@ -583,6 +597,7 @@ router.get('/profiles/me', requireAuth, async (req: AuthenticatedRequest, res: R
               isSuspended: Boolean(sellerRow.is_suspended),
               suspensionReason: sellerRow.suspension_reason || undefined,
               vacationMode: Boolean(sellerRow.vacation_mode),
+              hasPayoutAccount: Boolean(sellerRow.paystack_subaccount_code),
             }
           : null,
       },
@@ -1677,7 +1692,7 @@ router.get('/feed/following', requireAuth, async (req: AuthenticatedRequest, res
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
               u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
               s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
-              s.verification_tier as s_verif_tier
+              s.verification_tier as s_verif_tier, s.paystack_subaccount_code as s_paystack_subaccount_code
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
@@ -2335,7 +2350,7 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
               s.logo_url as s_logo_url, s.banner_url as s_banner_url,
               s.is_verified_seller, s.verification_status, s.verification_tier,
               s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
-              s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
+              s.vacation_mode, s.paystack_subaccount_code, s.created_at as s_created_at, s.rating as s_rating
        FROM shopit_users u
        LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
        WHERE LOWER(u.profile_slug) = LOWER($1) OR u.id = $1 OR s.id = $1
@@ -2357,7 +2372,7 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
                   s.logo_url as s_logo_url, s.banner_url as s_banner_url,
                   s.is_verified_seller, s.verification_status, s.verification_tier,
                   s.is_suspended, s.suspension_reason, s.under_18 as s_under_18,
-                  s.vacation_mode, s.created_at as s_created_at, s.rating as s_rating
+                  s.vacation_mode, s.paystack_subaccount_code, s.created_at as s_created_at, s.rating as s_rating
            FROM shopit_users u
            LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
            WHERE u.id = $1
@@ -2461,6 +2476,7 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
           is_suspended: Boolean(row.is_suspended),
           suspension_reason: row.suspension_reason || undefined,
           vacation_mode: row.vacation_mode,
+          paystack_subaccount_code: row.paystack_subaccount_code || null,
           created_at: row.s_created_at,
           rating: row.s_rating,
         }
@@ -2523,7 +2539,15 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
     const coverUrl = row.cover_url || sellerRow?.banner_url || null;
 
     const mappedProducts = visibleProds.map((p: any) =>
-      mapProductRow(p, displayName, avatarUrl || undefined, row.profile_slug, stats.isVerifiedSeller, stats.verificationTier)
+      mapProductRow(
+        p,
+        displayName,
+        avatarUrl || undefined,
+        row.profile_slug,
+        stats.isVerifiedSeller,
+        stats.verificationTier,
+        Boolean(sellerRow?.paystack_subaccount_code)
+      )
     );
 
     let ownerWishlist: any[] = [];
@@ -2533,7 +2557,10 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
       if (wishIds.length > 0) {
         const wishIn = buildInClause(wishIds);
         const wpRes = await dbQuery(
-          `SELECT * FROM shopit_products WHERE id IN (${wishIn.placeholders}) AND is_paused IS NOT TRUE AND is_draft IS NOT TRUE`,
+          `SELECT p.*, s.paystack_subaccount_code as s_paystack_subaccount_code
+           FROM shopit_products p
+           LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
+           WHERE p.id IN (${wishIn.placeholders}) AND p.is_paused IS NOT TRUE AND p.is_draft IS NOT TRUE`,
           wishIn.params
         );
         ownerWishlist = wpRes.rows.map((p: any) => mapProductRow(p));
@@ -2626,6 +2653,7 @@ router.get('/profiles/:slug', optionalAuth, async (req: AuthenticatedRequest, re
               isSuspended: Boolean(sellerRow.is_suspended),
               suspensionReason: sellerRow.suspension_reason || undefined,
               vacationMode: Boolean(sellerRow.vacation_mode),
+              hasPayoutAccount: Boolean(sellerRow.paystack_subaccount_code),
             }
           : null,
       },

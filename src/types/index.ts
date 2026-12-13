@@ -117,7 +117,18 @@ export interface PublicProfileData {
     suspensionReason?: string;
     vacationMode: boolean;
     under18?: boolean;
+    hasPayoutAccount?: boolean;
   } | null;
+}
+
+export interface SellerPayoutAccount {
+  bankCode: string;
+  bankName: string;
+  last4: string;
+  accountNumberMasked: string;
+  accountName: string;
+  subaccountCode?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface SavedAddress {
@@ -138,6 +149,9 @@ export interface OrderSuccessSummary {
   paymentMethod: string;
   reference: string;
   createdAt: string;
+  sellerId?: string;
+  sellerShare?: number;
+  platformFee?: number;
 }
 
 export interface PaymentReturnVerification {
@@ -148,6 +162,9 @@ export interface PaymentReturnVerification {
   paymentMethod?: string;
   message?: string;
   expired?: boolean;
+  sellerId?: string;
+  sellerShare?: number;
+  platformFee?: number;
 }
 
 export interface SellerProfile {
@@ -187,6 +204,8 @@ export interface SellerProfile {
   vacationMode: boolean;
   joinedDate: string;
   profileSlug?: string;
+  hasPayoutAccount?: boolean;
+  payoutAccount?: SellerPayoutAccount | null;
 }
 
 export type AppView =
@@ -332,6 +351,7 @@ export interface Product {
   isDraft?: boolean;
   isPinned?: boolean;
   pinnedAt?: string;
+  hasPayoutAccount?: boolean;
   createdAt: string;
 }
 
@@ -425,6 +445,10 @@ export interface Order {
     | 'online'
     | string;
   paymentReference: string;
+  sellerId?: string;
+  paymentStatus?: string;
+  sellerShare?: number;
+  isSplitSettled?: boolean;
   packedPhotoUrl?: string; // Uploaded by seller before dispatch
   createdAt: string;
   confirmedAt?: string;

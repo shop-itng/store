@@ -55,7 +55,7 @@ export const LockedChatView: React.FC = () => {
     pendingOfferComposer,
     setPendingOfferComposer,
     setActiveView,
-    openCheckoutModal,
+    openCheckoutForSeller,
     openAuthModal,
     openProduct,
     blockUser,
@@ -406,13 +406,21 @@ export const LockedChatView: React.FC = () => {
       return;
     }
 
+    if (targetProduct.hasPayoutAccount === false) {
+      notify(
+        'This seller has not set up their payout account yet, so checkout is unavailable.',
+        'error'
+      );
+      return;
+    }
+
     const qty = Math.max(1, Math.min(msg.presetOffer.quantity || 1, targetProduct.stock));
     const agreedUnit =
       msg.presetOffer.offerId && msg.presetOffer.status === 'accepted'
         ? Math.max(100, Math.round(msg.presetOffer.unitPrice ?? msg.presetOffer.price))
         : undefined;
 
-    addToCart({
+    const added = addToCart({
       id: `cart_offer_${msg.presetOffer.offerId || Date.now()}`,
       product: targetProduct,
       quantity: qty,
@@ -425,8 +433,10 @@ export const LockedChatView: React.FC = () => {
         : {}),
     });
 
+    if (!added) return;
+
     if (paymentsEnabled) {
-      openCheckoutModal();
+      openCheckoutForSeller(targetProduct.sellerId);
     } else {
       setActiveView('cart');
     }

@@ -34,6 +34,7 @@ import { SellerOnboardingChecklist } from './SellerOnboardingChecklist';
 import { UserIdentityBadge } from './UserIdentityBadge';
 import { OrderProgressTracker } from './OrderProgressTracker';
 import { VerifiedSellerBadge } from './VerifiedSellerBadge';
+import { SellerPayoutAccountSection } from './SellerPayoutAccountSection';
 
 export const SellerDashboard: React.FC = () => {
   const {
@@ -541,8 +542,18 @@ export const SellerDashboard: React.FC = () => {
           resetForm();
           setIsAddModalOpen(true);
         }}
-        onOpenWallet={() => setDashboardTab('wallet')}
+        onOpenWallet={() => {
+          const el = document.getElementById('seller-payout-account-section');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } else {
+            setDashboardTab('wallet');
+          }
+        }}
       />
+
+      {/* Automated Paystack Split Payout Account Section */}
+      <SellerPayoutAccountSection />
 
       {/* 'Get Verified' Badge & Trust Component with Real Identity Check */}
       <div
@@ -945,6 +956,38 @@ export const SellerDashboard: React.FC = () => {
               {sellerOrders.map(order => {
                 const myItems = order.items.filter(i => i.sellerId === currentSeller.id);
                 const myEarnings = myItems.reduce((sum, item) => sum + item.sellerPrice * item.quantity, 0);
+                const sellerShareAmount =
+                  typeof order.sellerShare === 'number' && order.sellerShare > 0
+                    ? order.sellerShare
+                    : myEarnings;
+                const rawPaymentStatus = String(
+                  order.paymentStatus ||
+                    (order.status === 'pending_payment'
+                      ? 'pending_payment'
+                      : order.status === 'refunded'
+                      ? 'refunded'
+                      : 'paid')
+                ).toLowerCase();
+                const paymentBadge =
+                  rawPaymentStatus === 'paid'
+                    ? {
+                        label: order.isSplitSettled ? 'Paid · Auto-Split' : 'Paid',
+                        cls: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-[#9FE870]',
+                      }
+                    : rawPaymentStatus === 'failed'
+                    ? {
+                        label: 'Payment Failed',
+                        cls: 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300',
+                      }
+                    : rawPaymentStatus === 'refunded'
+                    ? {
+                        label: 'Refunded',
+                        cls: 'bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300',
+                      }
+                    : {
+                        label: 'Payment Pending',
+                        cls: 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300',
+                      };
 
                 return (
                   <div
@@ -971,9 +1014,14 @@ export const SellerDashboard: React.FC = () => {
                         <span className="text-slate-500 dark:text-[#A1A1AA] truncate max-w-[200px]">{order.deliveryArea}</span>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-slate-900 dark:text-white font-mono-numbers">
-                          Your Earnings: {formatNaira(myEarnings)}
+                          {rawPaymentStatus === 'paid' && order.isSplitSettled
+                            ? `Paid to Bank: ${formatNaira(sellerShareAmount)}`
+                            : `Your Share: ${formatNaira(sellerShareAmount)}`}
+                        </span>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${paymentBadge.cls}`}>
+                          {paymentBadge.label}
                         </span>
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
@@ -1103,7 +1151,11 @@ export const SellerDashboard: React.FC = () => {
                       {order.status === 'completed' && (
                         <span className="text-xs text-emerald-800 dark:text-[#9FE870] font-bold flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#9FE870]" />
-                          <span>Completed · Funds Released to Your Available Balance</span>
+                          <span>
+                            {order.isSplitSettled
+                              ? 'Completed · Settled Automatically to Your Bank via Paystack'
+                              : 'Completed · Funds Released to Your Available Balance'}
+                          </span>
                         </span>
                       )}
                     </div>

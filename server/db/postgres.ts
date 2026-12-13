@@ -649,6 +649,12 @@ export async function runMigration(): Promise<MigrationResult> {
       is_suspended BOOLEAN NOT NULL DEFAULT false,
       suspension_reason TEXT,
       suspended_at TIMESTAMPTZ,
+      paystack_subaccount_code VARCHAR(100),
+      payout_bank_code VARCHAR(32),
+      payout_bank_name VARCHAR(120),
+      payout_account_last4 VARCHAR(8),
+      payout_account_name VARCHAR(160),
+      payout_account_updated_at TIMESTAMPTZ,
       under_18 BOOLEAN DEFAULT false,
       guardian_consent BOOLEAN DEFAULT false,
       guardian_name VARCHAR(255),
@@ -755,6 +761,10 @@ export async function runMigration(): Promise<MigrationResult> {
       discount_total_kobo BIGINT NOT NULL DEFAULT 0,
       coupon_code VARCHAR(50),
       grand_total_kobo BIGINT NOT NULL DEFAULT 0,
+      seller_id VARCHAR(64),
+      seller_share_kobo BIGINT NOT NULL DEFAULT 0,
+      payment_status VARCHAR(32) NOT NULL DEFAULT 'pending',
+      paystack_subaccount_code VARCHAR(100),
       payment_method VARCHAR(50) DEFAULT 'online',
       payment_reference VARCHAR(255) UNIQUE,
       handshake_otp VARCHAR(10),
@@ -783,17 +793,24 @@ export async function runMigration(): Promise<MigrationResult> {
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_orders_ref ON shopit_orders (payment_reference);
     CREATE INDEX IF NOT EXISTS idx_shopit_orders_status ON shopit_orders (status);
+    CREATE INDEX IF NOT EXISTS idx_shopit_orders_seller ON shopit_orders (seller_id);
     CREATE INDEX IF NOT EXISTS idx_shopit_orders_created ON shopit_orders (created_at DESC);
 
     -- 6. Payments Table (Kobo-only money columns + FK to shopit_orders)
     CREATE TABLE IF NOT EXISTS shopit_payments (
       reference VARCHAR(255) PRIMARY KEY,
       order_id VARCHAR(64) REFERENCES shopit_orders(id) ON DELETE CASCADE,
+      seller_id VARCHAR(64),
       amount_kobo BIGINT NOT NULL DEFAULT 0,
+      platform_fee_kobo BIGINT NOT NULL DEFAULT 0,
+      seller_share_kobo BIGINT NOT NULL DEFAULT 0,
+      subaccount_code VARCHAR(100),
       currency VARCHAR(10) DEFAULT 'NGN',
       channel VARCHAR(50),
       status VARCHAR(50) NOT NULL DEFAULT 'pending',
+      failure_reason TEXT,
       webhook_received BOOLEAN DEFAULT false,
+      verified_at TIMESTAMPTZ,
       customer_email VARCHAR(255),
       data JSONB DEFAULT '{}',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -801,6 +818,8 @@ export async function runMigration(): Promise<MigrationResult> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_shopit_payments_order ON shopit_payments (order_id);
+    CREATE INDEX IF NOT EXISTS idx_shopit_payments_seller ON shopit_payments (seller_id);
+    CREATE INDEX IF NOT EXISTS idx_shopit_payments_status ON shopit_payments (status, created_at DESC);
 
     -- 7. Wallets Table (Kobo-only money columns + FK to shopit_sellers)
     CREATE TABLE IF NOT EXISTS shopit_wallets (
@@ -1330,6 +1349,12 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT false;',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS suspension_reason TEXT;',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS paystack_subaccount_code VARCHAR(100);',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS payout_bank_code VARCHAR(32);',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS payout_bank_name VARCHAR(120);',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS payout_account_last4 VARCHAR(8);',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS payout_account_name VARCHAR(160);',
+    'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS payout_account_updated_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();',
     'ALTER TABLE shopit_sellers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();',
 
@@ -1407,6 +1432,10 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS discount_total_kobo BIGINT DEFAULT 0;',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(50);',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS grand_total_kobo BIGINT DEFAULT 0;',
+    'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS seller_id VARCHAR(64);',
+    'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS seller_share_kobo BIGINT DEFAULT 0;',
+    'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(32) DEFAULT \'pending\';',
+    'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS paystack_subaccount_code VARCHAR(100);',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50) DEFAULT \'online\';',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(255);',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS handshake_otp VARCHAR(10);',
@@ -1433,6 +1462,7 @@ export async function runMigration(): Promise<MigrationResult> {
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();',
     'ALTER TABLE shopit_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_shopit_orders_ref_unique ON shopit_orders (payment_reference);',
+    'CREATE INDEX IF NOT EXISTS idx_shopit_orders_seller_heal ON shopit_orders (seller_id);',
     'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS account_name VARCHAR(255);',
     'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS transfer_code VARCHAR(128);',
     'ALTER TABLE shopit_payouts ADD COLUMN IF NOT EXISTS paystack_transfer_code VARCHAR(128);',
@@ -1452,15 +1482,23 @@ export async function runMigration(): Promise<MigrationResult> {
 
     // 7. shopit_payments (kobo-only money column)
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS order_id VARCHAR(64);',
+    'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS seller_id VARCHAR(64);',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS amount_kobo BIGINT DEFAULT 0;',
+    'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS platform_fee_kobo BIGINT DEFAULT 0;',
+    'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS seller_share_kobo BIGINT DEFAULT 0;',
+    'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS subaccount_code VARCHAR(100);',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS currency VARCHAR(10) DEFAULT \'NGN\';',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS channel VARCHAR(50);',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT \'pending\';',
+    'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS failure_reason TEXT;',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS webhook_received BOOLEAN DEFAULT false;',
+    'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS customer_email VARCHAR(255);',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS data JSONB DEFAULT \'{}\'::jsonb;',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();',
     'ALTER TABLE shopit_payments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();',
+    'CREATE INDEX IF NOT EXISTS idx_shopit_payments_seller_heal ON shopit_payments (seller_id);',
+    'CREATE INDEX IF NOT EXISTS idx_shopit_payments_status_heal ON shopit_payments (status, created_at DESC);',
 
     // 8. shopit_ledger_entries (kobo-only money columns)
     'ALTER TABLE shopit_ledger_entries ADD COLUMN IF NOT EXISTS wallet_id VARCHAR(64);',

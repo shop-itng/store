@@ -315,6 +315,25 @@ export const OrderSuccessView: React.FC = () => {
           <span>Buyer arranges delivery directly with the seller after confirmation.</span>
         </div>
 
+        {cart.length > 0 && (
+          <div className="rounded-2xl bg-[#FFF4EC] dark:bg-[#1E2028] border border-[#FED7AA] dark:border-[#FF6B00]/40 p-4 text-left space-y-2.5 text-xs">
+            <p className="font-bold text-[#111111] dark:text-white">
+              You still have {cart.reduce((s, i) => s + i.quantity, 0)} item(s) from another seller in your bag
+            </p>
+            <p className="text-[#52525B] dark:text-[#A1A1AA]">
+              Each seller is paid separately so Paystack can settle their share directly to their bank.
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveView('cart')}
+              className="w-full h-10 rounded-full bg-[#FF6B00] hover:bg-[#e56000] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Pay Next Seller in Bag ({cart.length})</span>
+            </button>
+          </div>
+        )}
+
         {/* Actions */}
         <div className="flex flex-col sm:flex-row gap-3 pt-1">
           <button

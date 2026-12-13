@@ -76,6 +76,7 @@ import {
   sendBrevoDirect,
   sendAdminAlert as dispatchAdminAlert,
   commitPaidOrderTransaction,
+  recordFailedOrderPayment,
   expireStalePendingOrders,
   runLazyPendingOrderExpiry,
   processUnshippedOrders,
@@ -83,6 +84,13 @@ import {
   restoreOrderStockInTx,
   isPaymentsActive,
   isPayoutsActive,
+  getPaystackSecretKey,
+  sanitizeGatewayErrorMessage,
+  sanitizePaystackDataForStorage,
+  listPaystackBanks,
+  resolvePaystackBankAccount,
+  createPaystackSubaccount,
+  updatePaystackSubaccount,
 } from './lib/payments.js';
 import { validateRequiredServerSecrets, deriveSubKey } from './lib/secrets.js';
 import { getKycProvider } from './lib/kycProvider.js';
@@ -415,10 +423,6 @@ app.use((req, res, next) => {
 
   next();
 });
-
-function getPaystackSecretKey(): string {
-  return (process.env.PAYSTACK_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
-}
 
 function getPaystackPublicKey(): string {
   return (process.env.PAYSTACK_PUBLIC_KEY || process.env.VITE_PAYSTACK_PUBLIC_KEY || '').trim().replace(/^["']|["']$/g, '');
@@ -988,6 +992,8 @@ router.post('/auth/login', async (req, res) => {
     const userRes = await dbQuery(
       `SELECT u.*, s.id as seller_id, s.shop_name, s.verification_status, s.is_verified_seller,
               s.verification_tier, s.is_suspended, s.suspension_reason,
+              s.paystack_subaccount_code, s.payout_bank_code, s.payout_bank_name,
+              s.payout_account_last4, s.payout_account_name, s.payout_account_updated_at,
               s.bio as s_bio, s.campus as s_campus, s.location_state as s_location_state,
               s.location_city as s_location_city, s.location_area as s_location_area
        FROM shopit_users u
@@ -1131,6 +1137,7 @@ router.post('/auth/login', async (req, res) => {
 
     if (userRow.role === 'seller' || userRow.seller_id) {
       const isV = Boolean(userRow.is_verified_seller || userRow.verification_status === 'verified' || userRow.verification_status === 'approved');
+      const hasPayoutAccount = Boolean(userRow.paystack_subaccount_code);
       sanitizedUser.sellerProfile = {
         id: userRow.seller_id || userRow.id,
         shopName: userRow.shop_name || `${sanitizedUser.displayName}'s Shop`,
@@ -1139,6 +1146,20 @@ router.post('/auth/login', async (req, res) => {
         isVerifiedSeller: isV,
         isSuspended: Boolean(userRow.is_suspended),
         suspensionReason: userRow.suspension_reason || undefined,
+        hasPayoutAccount,
+        ...(hasPayoutAccount
+          ? {
+              payoutAccount: {
+                bankCode: userRow.payout_bank_code || '',
+                bankName: userRow.payout_bank_name || '',
+                last4: userRow.payout_account_last4 || '****',
+                accountNumberMasked: userRow.payout_account_last4 ? `****${userRow.payout_account_last4}` : '****',
+                accountName: userRow.payout_account_name || '',
+                subaccountCode: userRow.paystack_subaccount_code,
+                updatedAt: userRow.payout_account_updated_at || undefined,
+              },
+            }
+          : {}),
         bio: userRow.s_bio || userRow.bio || '',
         locationState: userRow.s_location_state || userRow.location_state || 'Lagos',
         campus: userRow.s_campus || userRow.campus || '',
@@ -1495,6 +1516,8 @@ async function loadHydratedUserProfile(userId: string): Promise<{
             s.vacation_mode, s.logo_url as s_logo_url, s.banner_url as s_banner_url, s.is_verified_seller as seller_is_verified,
             s.verification_status as seller_verification_status, s.verification_tier as seller_verification_tier,
             s.is_suspended as seller_is_suspended, s.suspension_reason as seller_suspension_reason,
+            s.paystack_subaccount_code, s.payout_bank_code, s.payout_bank_name,
+            s.payout_account_last4, s.payout_account_name, s.payout_account_updated_at,
             s.verified_legal_name, s.verified_nin_last4, s.verified_at
      FROM shopit_users u
      LEFT JOIN shopit_sellers s ON (u.id = s.user_id OR u.id = s.id)
@@ -1562,6 +1585,7 @@ async function loadHydratedUserProfile(userId: string): Promise<{
   };
 
   if (row.role === 'seller' || row.seller_id) {
+    const hasPayoutAccount = Boolean(row.paystack_subaccount_code);
     sanitizedUser.sellerProfile = {
       id: row.seller_id || row.id,
       shopName: row.shop_name || `${displayName}'s Shop`,
@@ -1571,6 +1595,20 @@ async function loadHydratedUserProfile(userId: string): Promise<{
       isVerifiedSeller: isVerified,
       isSuspended: Boolean(row.seller_is_suspended),
       suspensionReason: row.seller_suspension_reason || undefined,
+      hasPayoutAccount,
+      ...(hasPayoutAccount
+        ? {
+            payoutAccount: {
+              bankCode: row.payout_bank_code || '',
+              bankName: row.payout_bank_name || '',
+              last4: row.payout_account_last4 || '****',
+              accountNumberMasked: row.payout_account_last4 ? `****${row.payout_account_last4}` : '****',
+              accountName: row.payout_account_name || '',
+              subaccountCode: row.paystack_subaccount_code,
+              updatedAt: row.payout_account_updated_at || undefined,
+            },
+          }
+        : {}),
       bio: row.s_bio || row.bio || '',
       shopStory: row.shop_story || '',
       craftMaterials: row.craft_materials || '',
@@ -2969,6 +3007,279 @@ router.get('/payments/webhook-info', (_req, res) => {
   });
 });
 
+function formatSellerPayoutSummary(sellerRow: any) {
+  if (!sellerRow?.paystack_subaccount_code) return null;
+  const last4 = String(sellerRow.payout_account_last4 || '****');
+  return {
+    bankCode: String(sellerRow.payout_bank_code || ''),
+    bankName: String(sellerRow.payout_bank_name || ''),
+    last4,
+    accountNumberMasked: last4 === '****' ? '****' : `****${last4}`,
+    accountName: String(sellerRow.payout_account_name || ''),
+    subaccountCode: String(sellerRow.paystack_subaccount_code),
+    updatedAt: sellerRow.payout_account_updated_at || undefined,
+  };
+}
+
+router.get('/seller/payout-account', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const user = req.user!;
+    const sellerRes = await dbQuery(
+      `SELECT id, user_id, paystack_subaccount_code, payout_bank_code, payout_bank_name,
+              payout_account_last4, payout_account_name, payout_account_updated_at
+       FROM shopit_sellers
+       WHERE id = $1 OR user_id = $1
+       LIMIT 1`,
+      [user.userId]
+    );
+    const sellerRow = sellerRes.rows[0] || null;
+    const payoutAccount = formatSellerPayoutSummary(sellerRow);
+    return res.json({
+      status: true,
+      hasPayoutAccount: Boolean(payoutAccount),
+      payoutAccount,
+    });
+  } catch (err: any) {
+    console.error('[Seller Payout Account Read Error]:', sanitizeGatewayErrorMessage(err));
+    return res.status(500).json({ status: false, message: 'Unable to load payout account details.' });
+  }
+});
+
+async function handleSaveSellerPayoutAccount(req: AuthenticatedRequest, res: any) {
+  const user = req.user!;
+  const paystackSecret = getPaystackSecretKey();
+  if (!paystackSecret) {
+    return res.status(503).json({
+      status: false,
+      error: 'PAYMENT_GATEWAY_NOT_CONFIGURED',
+      message: 'Paystack payout configuration is missing on this server.',
+    });
+  }
+
+  const bankCode = String(req.body?.bankCode || '').trim();
+  const accountNumber = String(req.body?.accountNumber || '').trim();
+  const providedBankName = sanitizePlainText(String(req.body?.bankName || ''), 100);
+  const confirmAccountName = sanitizePlainText(String(req.body?.confirmAccountName || ''), 120);
+
+  if (!bankCode || !/^[A-Za-z0-9]{2,16}$/.test(bankCode)) {
+    return res.status(400).json({ status: false, message: 'Please select a valid bank.' });
+  }
+  if (!/^\d{10}$/.test(accountNumber)) {
+    return res.status(400).json({ status: false, message: 'Please enter a valid 10-digit Nigerian account number.' });
+  }
+
+  try {
+    const existingSellerRes = await dbQuery(
+      `SELECT id, user_id, shop_name, owner_name, email, is_suspended,
+              paystack_subaccount_code, payout_bank_code, payout_bank_name,
+              payout_account_last4, payout_account_name, payout_account_updated_at
+       FROM shopit_sellers
+       WHERE id = $1 OR user_id = $1
+       LIMIT 1`,
+      [user.userId]
+    );
+
+    let sellerRow = existingSellerRes.rows[0] || null;
+    if (!sellerRow && user.role !== 'seller' && user.role !== 'admin') {
+      return res.status(403).json({
+        status: false,
+        message: 'Only sellers can configure a seller payout bank account.',
+      });
+    }
+
+    if (sellerRow?.is_suspended) {
+      return res.status(403).json({
+        status: false,
+        message: 'Suspended shops cannot update payout bank details.',
+      });
+    }
+
+    const userLookup = await dbQuery('SELECT id, name, email, display_name, campus, location_state, location_area FROM shopit_users WHERE id = $1 LIMIT 1', [
+      user.userId,
+    ]);
+    const userRow = userLookup.rows[0];
+    if (!userRow) {
+      return res.status(404).json({ status: false, message: 'Account not found.' });
+    }
+
+    if (!sellerRow) {
+      const generatedShopName = sanitizePlainText(`${userRow.display_name || extractFirstName(userRow.name || 'Seller')}'s Shop`, 80);
+      await dbQuery(
+        `INSERT INTO shopit_sellers (
+          id, user_id, shop_name, owner_name, email, campus, location_state, location_area,
+          is_verified_seller, verification_status, verification_tier, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, 'not_started', 'none', NOW(), NOW())
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          user.userId,
+          user.userId,
+          generatedShopName,
+          userRow.name || 'Seller',
+          userRow.email,
+          userRow.campus || '',
+          userRow.location_state || 'Lagos',
+          userRow.location_area || '',
+        ]
+      );
+      const createdRes = await dbQuery(
+        `SELECT id, user_id, shop_name, owner_name, email, is_suspended,
+                paystack_subaccount_code, payout_bank_code, payout_bank_name,
+                payout_account_last4, payout_account_name, payout_account_updated_at
+         FROM shopit_sellers
+         WHERE id = $1 OR user_id = $1
+         LIMIT 1`,
+        [user.userId]
+      );
+      sellerRow = createdRes.rows[0];
+    }
+
+    // Always re-resolve against Paystack server-side before creating or updating the subaccount
+    const resolved = await resolvePaystackBankAccount({ bankCode, accountNumber });
+    if (confirmAccountName && confirmAccountName.toUpperCase() !== resolved.accountName.toUpperCase()) {
+      return res.status(400).json({
+        status: false,
+        message: 'Confirmed account name does not match the bank account resolved by Paystack.',
+      });
+    }
+
+    let resolvedBankName = providedBankName;
+    if (!resolvedBankName) {
+      const banks = await listPaystackBanks().catch(() => []);
+      resolvedBankName = banks.find(b => b.code === bankCode)?.name || `Bank (${bankCode})`;
+    }
+
+    const businessName = sanitizePlainText(sellerRow.shop_name || `${userRow.display_name || userRow.name}'s Shop`, 80);
+    const contactEmail = sellerRow.email || userRow.email;
+    const isUpdate = Boolean(sellerRow.paystack_subaccount_code);
+    let subaccountCode = '';
+
+    if (sellerRow.paystack_subaccount_code) {
+      try {
+        const updatedSub = await updatePaystackSubaccount(String(sellerRow.paystack_subaccount_code), {
+          businessName,
+          bankCode,
+          accountNumber,
+          primaryContactEmail: contactEmail,
+          primaryContactName: resolved.accountName,
+        });
+        subaccountCode = updatedSub.subaccountCode;
+      } catch {
+        // If subaccount was removed or stale on Paystack side, provision a fresh one
+        const createdSub = await createPaystackSubaccount({
+          businessName,
+          bankCode,
+          accountNumber,
+          primaryContactEmail: contactEmail,
+          primaryContactName: resolved.accountName,
+        });
+        subaccountCode = createdSub.subaccountCode;
+      }
+    } else {
+      const createdSub = await createPaystackSubaccount({
+        businessName,
+        bankCode,
+        accountNumber,
+        primaryContactEmail: contactEmail,
+        primaryContactName: resolved.accountName,
+      });
+      subaccountCode = createdSub.subaccountCode;
+    }
+
+    const last4 = accountNumber.slice(-4);
+    const nowIso = new Date().toISOString();
+
+    await withTransaction(async client => {
+      await client.query(
+        `UPDATE shopit_sellers
+         SET paystack_subaccount_code = $1,
+             payout_bank_code = $2,
+             payout_bank_name = $3,
+             payout_account_last4 = $4,
+             payout_account_name = $5,
+             payout_account_updated_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $6`,
+        [subaccountCode, bankCode, resolvedBankName, last4, resolved.accountName, sellerRow.id]
+      );
+
+      await client.query(
+        `INSERT INTO shopit_wallets (seller_id, is_frozen, pending_balance_kobo, available_balance_kobo, total_withdrawn_kobo, created_at, updated_at)
+         VALUES ($1, false, 0, 0, 0, NOW(), NOW())
+         ON CONFLICT (seller_id) DO NOTHING`,
+        [sellerRow.id]
+      );
+
+      const wRes = await client.query('SELECT payout_accounts FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE', [sellerRow.id]);
+      const currentAccounts = Array.isArray(wRes.rows[0]?.payout_accounts) ? wRes.rows[0].payout_accounts : [];
+      const filteredAccounts = currentAccounts.filter((acc: any) => acc?.id !== 'subaccount_primary');
+      const primarySubEntry = {
+        id: 'subaccount_primary',
+        bankCode,
+        bankName: resolvedBankName,
+        last4,
+        accountNumberMasked: `****${last4}`,
+        accountName: resolved.accountName,
+        subaccountCode,
+        isVerified: true,
+        isSubaccount: true,
+        updatedAt: nowIso,
+      };
+      await client.query(
+        `UPDATE shopit_wallets
+         SET payout_accounts = $1,
+             active_payout_account_id = COALESCE(active_payout_account_id, 'subaccount_primary'),
+             updated_at = NOW()
+         WHERE seller_id = $2`,
+        [JSON.stringify([primarySubEntry, ...filteredAccounts]), sellerRow.id]
+      );
+    });
+
+    await logAuditEvent({
+      action: isUpdate ? 'SELLER_PAYOUT_ACCOUNT_UPDATED' : 'SELLER_PAYOUT_ACCOUNT_SAVED',
+      actor: { id: user.userId, email: user.email, role: user.role },
+      target: { type: 'seller_payout_account', id: sellerRow.id },
+      details: {
+        bankCode,
+        bankName: resolvedBankName,
+        last4,
+        subaccountCode,
+      },
+      ip: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+
+    const payoutAccount = {
+      bankCode,
+      bankName: resolvedBankName,
+      last4,
+      accountNumberMasked: `****${last4}`,
+      accountName: resolved.accountName,
+      subaccountCode,
+      updatedAt: nowIso,
+    };
+
+    return res.json({
+      status: true,
+      hasPayoutAccount: true,
+      payoutAccount,
+      message: isUpdate
+        ? 'Payout bank account re-verified and Paystack subaccount updated.'
+        : 'Payout bank account verified and Paystack subaccount created.',
+    });
+  } catch (err: any) {
+    const safeMsg = sanitizeGatewayErrorMessage(err);
+    const statusCode = err?.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 400;
+    console.error('[Seller Payout Account Save Error]:', safeMsg);
+    return res.status(statusCode).json({
+      status: false,
+      message: safeMsg || 'Unable to verify and save your payout bank account right now.',
+    });
+  }
+}
+
+router.post('/seller/payout-account', requireAuth, handleSaveSellerPayoutAccount);
+router.put('/seller/payout-account', requireAuth, handleSaveSellerPayoutAccount);
+
 router.get('/payments/banks', requireAuth, async (_req: AuthenticatedRequest, res) => {
   const paystackSecret = getPaystackSecretKey();
   if (!paystackSecret) {
@@ -2980,42 +3291,10 @@ router.get('/payments/banks', requireAuth, async (_req: AuthenticatedRequest, re
   }
 
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    let bankRes: Response;
-    let bankData: any;
-    try {
-      bankRes = await fetch('https://api.paystack.co/bank', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${paystackSecret}`,
-          'Content-Type': 'application/json',
-        },
-        signal: controller.signal,
-      });
-      bankData = await bankRes.json().catch(() => ({}));
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!bankRes.ok || !bankData?.status || !Array.isArray(bankData?.data)) {
-      return res.status(502).json({
-        status: false,
-        message: bankData?.message || 'Unable to load supported Nigerian banks from Paystack.',
-      });
-    }
-
-    const banks = bankData.data
-      .filter((b: any) => b && b.code && b.name)
-      .map((b: any) => ({
-        code: String(b.code).trim(),
-        name: String(b.name).trim(),
-      }))
-      .sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name));
-
+    const banks = await listPaystackBanks();
     return res.json({ status: true, banks });
   } catch (err: any) {
-    console.error('[Paystack Banks Lookup Error]:', err?.message || err);
+    console.error('[Paystack Banks Lookup Error]:', sanitizeGatewayErrorMessage(err));
     return res.status(502).json({ status: false, message: 'Unable to load Nigerian banks right now.' });
   }
 });
@@ -3038,40 +3317,21 @@ router.post('/payments/resolve-account', requireAuth, async (req: AuthenticatedR
   }
 
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    let resolveRes: Response;
-    let resolveData: any;
-    try {
-      resolveRes = await fetch(`https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${paystackSecret}`,
-          'Content-Type': 'application/json',
-        },
-        signal: controller.signal,
-      });
-      resolveData = await resolveRes.json().catch(() => ({}));
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!resolveRes.ok || !resolveData?.status || !resolveData?.data?.account_name) {
-      return res.status(400).json({
-        status: false,
-        message: resolveData?.message || 'Could not resolve Nigerian bank account with Paystack.',
-      });
-    }
-
+    const resolved = await resolvePaystackBankAccount({ bankCode, accountNumber });
     return res.json({
       status: true,
-      accountNumber: String(resolveData.data.account_number || accountNumber),
-      accountName: String(resolveData.data.account_name).trim(),
-      bankCode,
+      accountName: resolved.accountName,
+      bankCode: resolved.bankCode,
+      last4: resolved.last4,
     });
   } catch (err: any) {
-    console.error('[Paystack Resolve Account Error]:', err?.message || err);
-    return res.status(502).json({ status: false, message: 'Bank account verification temporarily unavailable.' });
+    const safeMsg = sanitizeGatewayErrorMessage(err);
+    const statusCode = err?.statusCode === 400 ? 400 : 502;
+    console.error('[Paystack Resolve Account Error]:', safeMsg);
+    return res.status(statusCode).json({
+      status: false,
+      message: statusCode === 400 ? safeMsg : 'Bank account verification temporarily unavailable.',
+    });
   }
 });
 
@@ -3114,7 +3374,7 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
 
     const initializedOrder = await withTransaction(async client => {
       const resolvedItems: any[] = [];
-      const sellerGroups = new Map<string, { deliveryFeeKobo: number }>();
+      const sellerGroups = new Map<string, { deliveryFeeKobo: number; subaccountCode: string }>();
 
       let subtotalKobo = 0;
       let serviceFeeKobo = 0;
@@ -3154,11 +3414,34 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
         }
 
         const sellerStatusRes = await client.query(
-          'SELECT is_suspended FROM shopit_sellers WHERE id = $1 OR user_id = $1 LIMIT 1',
+          `SELECT id, user_id, is_suspended, paystack_subaccount_code
+           FROM shopit_sellers
+           WHERE id = $1 OR user_id = $1
+           LIMIT 1`,
           [p.seller_id]
         );
-        if (sellerStatusRes.rows[0]?.is_suspended) {
+        const sellerRow = sellerStatusRes.rows[0];
+        if (sellerRow?.is_suspended) {
           throw Object.assign(new Error(`"${p.title}" is currently unavailable because the seller is suspended.`), { statusCode: 403 });
+        }
+        if (!sellerRow?.paystack_subaccount_code) {
+          throw Object.assign(
+            new Error(`"${p.title}" cannot be purchased yet because the seller has not saved a payout bank account.`),
+            { statusCode: 400, code: 'SELLER_PAYOUT_REQUIRED' }
+          );
+        }
+
+        const canonicalSellerId = String(sellerRow.id || p.seller_id);
+        const subaccountCode = String(sellerRow.paystack_subaccount_code).trim();
+        if (!sellerGroups.has(canonicalSellerId)) {
+          sellerGroups.set(canonicalSellerId, { deliveryFeeKobo: 0, subaccountCode });
+        }
+
+        if (sellerGroups.size > 1) {
+          throw Object.assign(
+            new Error('Your cart includes items from multiple sellers. Please pay for one seller at a time.'),
+            { statusCode: 400, code: 'MULTI_SELLER_SPLIT_REQUIRED' }
+          );
         }
 
         const currentStock = Math.max(0, parseInt(String(p.stock || '0'), 10));
@@ -3204,12 +3487,6 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
         subtotalKobo += sellerPriceKobo * qty;
         serviceFeeKobo += itemServiceFeeKobo * qty;
 
-        const itemDeliveryKobo = 0;
-        const sKey = String(p.seller_id);
-        if (!sellerGroups.has(sKey)) {
-          sellerGroups.set(sKey, { deliveryFeeKobo: 0 });
-        }
-
         resolvedItems.push({
           productId: p.id,
           title: p.title,
@@ -3231,6 +3508,13 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           ...(customNameText ? { customNameText } : {}),
         });
       }
+
+      const [singleSellerEntry] = Array.from(sellerGroups.entries());
+      if (!singleSellerEntry) {
+        throw Object.assign(new Error('No eligible seller items found.'), { statusCode: 400 });
+      }
+      const [primarySellerId, primarySellerGroup] = singleSellerEntry;
+      const sellerSubaccountCode = primarySellerGroup.subaccountCode;
 
       const deliveryTotalKobo = 0;
 
@@ -3256,6 +3540,10 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       }
 
       const grandTotalKobo = Math.max(10000, subtotalKobo + serviceFeeKobo + deliveryTotalKobo - discountTotalKobo);
+      // Shop It keeps the configured platform fee in the main account; seller receives the item price via Paystack subaccount split
+      const platformFeeKobo = Math.max(0, Math.min(grandTotalKobo - 100, serviceFeeKobo - discountTotalKobo));
+      const sellerShareKobo = grandTotalKobo - platformFeeKobo;
+
       const orderId = `ORD-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const reference = `SHOPIT_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const handshakeOtp = String(crypto.randomInt(1000, 10000));
@@ -3266,17 +3554,17 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
 
       await client.query(
         `INSERT INTO shopit_orders (
-          id, buyer_id, buyer_name, buyer_email, buyer_masked_id, items,
+          id, buyer_id, buyer_name, buyer_email, buyer_masked_id, seller_id, items,
           subtotal_kobo, service_fee_kobo, delivery_fee_kobo, discount_total_kobo, coupon_code,
-          grand_total_kobo, payment_method, payment_reference,
-          handshake_otp, handshake_verified, status, stock_reserved, expires_at,
+          grand_total_kobo, seller_share_kobo, payment_method, payment_reference, payment_status,
+          paystack_subaccount_code, handshake_otp, handshake_verified, status, stock_reserved, expires_at,
           campus, delivery_area, pickup_point, created_at, updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6,
-          $7, $8, $9, $10, $11,
-          $12, $13, $14,
-          $15, false, 'pending_payment', true, NOW() + INTERVAL '60 minutes',
-          $16, $17, $18, NOW(), NOW()
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12,
+          $13, $14, $15, $16, 'pending',
+          $17, $18, false, 'pending_payment', true, NOW() + INTERVAL '60 minutes',
+          $19, $20, $21, NOW(), NOW()
         )`,
         [
           orderId,
@@ -3284,6 +3572,7 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           user.name,
           buyerEmail,
           buyerDisplayLabel,
+          primarySellerId,
           JSON.stringify(resolvedItems),
           subtotalKobo,
           serviceFeeKobo,
@@ -3291,8 +3580,10 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           discountTotalKobo,
           appliedCouponCode,
           grandTotalKobo,
+          sellerShareKobo,
           paymentMethod || 'online',
           reference,
+          sellerSubaccountCode,
           handshakeOtp,
           campus || deliveryArea || '',
           deliveryArea || campus || 'Nigeria',
@@ -3302,9 +3593,20 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
 
       await client.query(
         `INSERT INTO shopit_payments (
-          reference, order_id, amount_kobo, currency, channel, status, webhook_received, customer_email, updated_at
-        ) VALUES ($1, $2, $3, 'NGN', $4, 'pending_payment', false, $5, NOW())`,
-        [reference, orderId, grandTotalKobo, paymentMethod && paymentMethod !== 'paystack' ? paymentMethod : 'online', buyerEmail]
+          reference, order_id, seller_id, amount_kobo, platform_fee_kobo, seller_share_kobo, subaccount_code,
+          currency, channel, status, webhook_received, customer_email, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'NGN', $8, 'pending_payment', false, $9, NOW())`,
+        [
+          reference,
+          orderId,
+          primarySellerId,
+          grandTotalKobo,
+          platformFeeKobo,
+          sellerShareKobo,
+          sellerSubaccountCode,
+          paymentMethod && paymentMethod !== 'paystack' ? paymentMethod : 'online',
+          buyerEmail,
+        ]
       );
 
       for (const offerIdToBind of acceptedOfferIdsToBind) {
@@ -3319,10 +3621,16 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       return {
         orderId,
         reference,
+        sellerId: primarySellerId,
+        sellerSubaccountCode,
+        platformFeeKobo,
+        sellerShareKobo,
         resolvedItems,
         pricing: {
           subtotal: koboToNaira(subtotalKobo),
           serviceFeeTotal: koboToNaira(serviceFeeKobo),
+          platformFeeNaira: koboToNaira(platformFeeKobo),
+          sellerShareNaira: koboToNaira(sellerShareKobo),
           deliveryTotal: koboToNaira(deliveryTotalKobo),
           discountTotal: koboToNaira(discountTotalKobo),
           grandTotalNaira: koboToNaira(grandTotalKobo),
@@ -3335,9 +3643,6 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
     const safeReqOrigin = rawReqOrigin && getAllowedOrigins(req).includes(rawReqOrigin) ? rawReqOrigin : '';
     const callbackOrigin = (process.env.APP_PUBLIC_URL || safeReqOrigin || APP_URL).replace(/\/$/, '');
 
-    // Call Paystack Initialize Transaction API without restricting channels
-    // so Paystack shows every payment method enabled on the merchant account
-    // (Card, Bank Transfer, USSD, Pay with Bank, OPay, Visa QR, Apple Pay, etc.)
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     let paystackRes: Response | null = null;
@@ -3354,10 +3659,18 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           amount: initializedOrder.pricing.amountInKobo,
           currency: 'NGN',
           reference: initializedOrder.reference,
+          channels: ['card', 'bank_transfer', 'ussd'],
+          subaccount: initializedOrder.sellerSubaccountCode,
+          bearer: 'account',
+          ...(initializedOrder.platformFeeKobo > 0 ? { transaction_charge: initializedOrder.platformFeeKobo } : {}),
           callback_url: `${callbackOrigin}/?view=order_success&payment_ref=${encodeURIComponent(initializedOrder.reference)}`,
           metadata: {
             orderId: initializedOrder.orderId,
             buyerId: user.userId,
+            sellerId: initializedOrder.sellerId,
+            sellerShareKobo: initializedOrder.sellerShareKobo,
+            platformFeeKobo: initializedOrder.platformFeeKobo,
+            subaccountCode: initializedOrder.sellerSubaccountCode,
             campus: campus || 'Nigeria',
           },
         }),
@@ -3365,12 +3678,13 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       });
       paystackData = await paystackRes.json().catch(() => ({}));
     } catch (gatewayErr: any) {
-      paystackData = { message: gatewayErr?.message || 'Paystack API timeout or connection error.' };
+      paystackData = { message: sanitizeGatewayErrorMessage(gatewayErr) || 'Paystack API timeout or connection error.' };
     } finally {
       clearTimeout(timeout);
     }
 
     if (!paystackRes || !paystackRes.ok || !paystackData?.status || !paystackData?.data?.authorization_url) {
+      const safeInitFailMsg = sanitizeGatewayErrorMessage(paystackData?.message || 'Gateway initialization failed');
       await withTransaction(async client => {
         await restoreOrderStockInTx(client, {
           id: initializedOrder.orderId,
@@ -3378,17 +3692,19 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
           stock_reserved: true,
         });
         await client.query(
-          "UPDATE shopit_orders SET status = 'cancelled', stock_reserved = false, notes = 'Gateway init failed', updated_at = NOW() WHERE id = $1",
+          "UPDATE shopit_orders SET status = 'cancelled', payment_status = 'failed', stock_reserved = false, notes = 'Gateway init failed', updated_at = NOW() WHERE id = $1",
           [initializedOrder.orderId]
         );
-        await client.query("UPDATE shopit_payments SET status = 'failed', updated_at = NOW() WHERE reference = $1", [
-          initializedOrder.reference,
-        ]);
+        await client.query(
+          "UPDATE shopit_payments SET status = 'failed', failure_reason = $1, updated_at = NOW() WHERE reference = $2",
+          [safeInitFailMsg.slice(0, 240), initializedOrder.reference]
+        );
       }).catch(() => {});
 
+      console.error('[Payment Gateway Init Error]:', safeInitFailMsg);
       return res.status(502).json({
         status: false,
-        message: paystackData?.message || 'Unable to initialize payment with Paystack. Please try again.',
+        message: safeInitFailMsg || 'Unable to initialize payment with Paystack. Please try again.',
       });
     }
 
@@ -3398,7 +3714,10 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       target: { type: 'order', id: initializedOrder.orderId },
       details: {
         reference: initializedOrder.reference,
+        sellerId: initializedOrder.sellerId,
         amountNaira: initializedOrder.pricing.grandTotalNaira,
+        platformFeeNaira: initializedOrder.pricing.platformFeeNaira,
+        sellerShareNaira: initializedOrder.pricing.sellerShareNaira,
         itemCount: initializedOrder.resolvedItems.length,
         campus: campus || 'Nigeria',
       },
@@ -3410,6 +3729,9 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
       gateway: 'paystack',
       reference: initializedOrder.reference,
       orderId: initializedOrder.orderId,
+      sellerId: initializedOrder.sellerId,
+      sellerShareNaira: initializedOrder.pricing.sellerShareNaira,
+      platformFeeNaira: initializedOrder.pricing.platformFeeNaira,
       amountInKobo: initializedOrder.pricing.amountInKobo,
       amountNaira: initializedOrder.pricing.grandTotalNaira,
       grandTotalNaira: initializedOrder.pricing.grandTotalNaira,
@@ -3422,10 +3744,12 @@ router.post('/payments/initialize', requirePaymentsEnabled, requireAuth, async (
     return res.json({ status: true, ...responseData, data: responseData });
   } catch (err: any) {
     const code = err?.statusCode || 500;
-    if (code >= 500) console.error('[Payment Init Error]:', err.message);
+    const safeMsg = sanitizeGatewayErrorMessage(err);
+    if (code >= 500) console.error('[Payment Init Error]:', safeMsg);
     return res.status(code).json({
       status: false,
-      message: code >= 500 ? 'Unable to initialize payment right now. Please try again.' : (err.message || 'Invalid checkout request.'),
+      ...(err?.code ? { code: err.code } : {}),
+      message: code >= 500 ? 'Unable to initialize payment right now. Please try again.' : (safeMsg || 'Invalid checkout request.'),
     });
   }
 });
@@ -3442,7 +3766,6 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
   try {
     const user = req.user!;
     const { reference } = req.params;
-    const transactionId = req.query.transaction_id ? String(req.query.transaction_id).trim() : '';
 
     if (!reference) {
       return res.status(400).json({ status: false, message: 'Reference is required.' });
@@ -3458,20 +3781,35 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
       return res.status(403).json({ status: false, message: 'Forbidden: you cannot verify another buyer’s order.' });
     }
 
+    const orderItems: any[] = Array.isArray(order.items) ? order.items : [];
+    const resolvedOrderSellerId = order.seller_id || orderItems[0]?.sellerId || undefined;
+    const paidProductIds = orderItems.map((it: any) => String(it?.productId || '')).filter(Boolean);
+
     if (['paid', 'confirmed', 'packed', 'shipped', 'delivered', 'completed'].includes(order.status)) {
       const amountInKobo = parseInt(String(order.grand_total_kobo || '0'), 10);
-      const payMetaRes = await dbQuery('SELECT channel FROM shopit_payments WHERE reference = $1 LIMIT 1', [reference]);
+      const sellerShareKobo = parseInt(String(order.seller_share_kobo || order.subtotal_kobo || '0'), 10);
+      const payMetaRes = await dbQuery('SELECT channel, platform_fee_kobo, seller_share_kobo FROM shopit_payments WHERE reference = $1 LIMIT 1', [
+        reference,
+      ]);
       const recordedChannel =
         payMetaRes.rows[0]?.channel ||
         (order.payment_method && order.payment_method !== 'online'
           ? String(order.payment_method).replace(/^paystack_/, '')
           : undefined);
+      const effectiveSellerShareKobo = parseInt(String(payMetaRes.rows[0]?.seller_share_kobo || sellerShareKobo), 10);
+      const effectivePlatformFeeKobo = parseInt(String(payMetaRes.rows[0]?.platform_fee_kobo || order.service_fee_kobo || '0'), 10);
+
       return res.json({
         status: true,
         isPaid: true,
         orderStatus: order.status,
+        paymentStatus: order.payment_status || 'paid',
         reference,
         orderId: order.id,
+        sellerId: resolvedOrderSellerId,
+        sellerShareNaira: koboToNaira(effectiveSellerShareKobo),
+        platformFeeNaira: koboToNaira(effectivePlatformFeeKobo),
+        paidProductIds,
         amountInKobo,
         amountNaira: koboToNaira(amountInKobo),
         currency: 'NGN',
@@ -3509,23 +3847,41 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
           isPaid: false,
           expired: true,
           orderStatus: 'cancelled',
+          paymentStatus: order.payment_status || 'failed',
           message: 'Checkout order expired or was cancelled before payment.',
         });
       }
       const gatewayStatus = String(verifyData?.data?.status || 'pending').toLowerCase();
       const isTerminalFailure = ['failed', 'abandoned', 'reversed', 'cancelled'].includes(gatewayStatus);
+      const safeReason = sanitizeGatewayErrorMessage(
+        verifyData?.data?.gateway_response ||
+          (gatewayStatus === 'abandoned'
+            ? 'Payment was cancelled before completion.'
+            : 'Payment was not completed on Paystack.')
+      );
+
+      if (isTerminalFailure) {
+        await recordFailedOrderPayment({
+          reference,
+          reason: safeReason,
+          channel: String(verifyData?.data?.channel || 'online').toLowerCase(),
+          webhookReceived: false,
+        }).catch(() => {});
+      }
+
       return res.json({
         status: true,
         isPaid: false,
         orderStatus: order.status,
+        paymentStatus: isTerminalFailure ? 'failed' : (order.payment_status || 'pending'),
         orderId: order.id,
+        sellerId: resolvedOrderSellerId,
         amountNaira: koboToNaira(order.grand_total_kobo || 0),
         gatewayStatus,
         message: isTerminalFailure
-          ? verifyData?.data?.gateway_response ||
-            (gatewayStatus === 'abandoned'
-              ? 'Payment was cancelled before completion. You were not charged.'
-              : 'Payment was not completed on Paystack. Please try again.')
+          ? gatewayStatus === 'abandoned'
+            ? 'Payment was cancelled before completion. You were not charged.'
+            : safeReason || 'Payment was not completed on Paystack. Please try again.'
           : 'Your payment is pending confirmation from Paystack. Bank transfers and USSD payments can take a moment.',
       });
     }
@@ -3544,12 +3900,8 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
       channel,
       webhookReceived: false,
       customerEmail: verifyData.data.customer?.email || user.email,
-      gatewayData: {
-        paystackTransactionId: verifyData.data.id,
-        gatewayResponse: verifyData.data.gateway_response,
-        channel,
-        fees: verifyData.data.fees,
-      },
+      metadata: verifyData.data.metadata && typeof verifyData.data.metadata === 'object' ? verifyData.data.metadata : undefined,
+      gatewayData: sanitizePaystackDataForStorage(verifyData.data, { channel }),
       source: 'verify_endpoint',
     });
 
@@ -3572,26 +3924,39 @@ router.get('/payments/verify/:reference', requirePaymentsEnabled, requireAuth, a
         action: 'ORDER_PAYMENT_VERIFIED',
         actor: { id: user.userId, email: user.email, role: user.role },
         target: { type: 'order', id: order.id },
-        details: { reference, amountNaira: koboToNaira(confirmedAmountKobo), channel },
+        details: {
+          reference,
+          amountNaira: koboToNaira(confirmedAmountKobo),
+          channel,
+          sellerId: resolvedOrderSellerId,
+        },
         ip: req.ip,
         userAgent: req.get('user-agent'),
       });
     }
 
+    const sellerShareKobo = parseInt(String(order.seller_share_kobo || order.subtotal_kobo || '0'), 10);
+    const platformFeeKobo = Math.max(0, confirmedAmountKobo - sellerShareKobo);
+
     return res.json({
       status: true,
       isPaid: Boolean(settlement.committed || settlement.alreadyPaid),
       orderStatus: 'paid',
+      paymentStatus: 'paid',
       reference,
       orderId: order.id,
+      sellerId: resolvedOrderSellerId,
+      sellerShareNaira: koboToNaira(sellerShareKobo),
+      platformFeeNaira: koboToNaira(platformFeeKobo),
+      paidProductIds,
       amountInKobo: confirmedAmountKobo,
       amountNaira: koboToNaira(confirmedAmountKobo),
       currency: 'NGN',
       channel,
-      message: 'Payment verified with Paystack and held for order delivery.',
+      message: 'Payment verified with Paystack and seller payout split scheduled automatically.',
     });
   } catch (err: any) {
-    console.error('[Payment Verify Error]:', err.message);
+    console.error('[Payment Verify Error]:', sanitizeGatewayErrorMessage(err));
     return res.status(502).json({ status: false, message: 'Could not verify payment with Paystack.' });
   }
 });
@@ -3686,50 +4051,52 @@ router.post('/payments/refund', requirePaymentsEnabled, requireAdmin, async (req
             ]
           );
 
-          const items = Array.isArray(order.items) ? order.items : [];
-          const sellerTotalsKobo: Record<string, number> = {};
-          for (const item of items) {
-            if (item.sellerId) {
-              const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-              const sellerUnitKobo = Number(item.sellerPriceKobo) || nairaToKobo(item.sellerPrice);
-              sellerTotalsKobo[item.sellerId] = (sellerTotalsKobo[item.sellerId] || 0) + sellerUnitKobo * qty;
+          if (!order.paystack_subaccount_code) {
+            const items = Array.isArray(order.items) ? order.items : [];
+            const sellerTotalsKobo: Record<string, number> = {};
+            for (const item of items) {
+              if (item.sellerId) {
+                const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+                const sellerUnitKobo = Number(item.sellerPriceKobo) || nairaToKobo(item.sellerPrice);
+                sellerTotalsKobo[item.sellerId] = (sellerTotalsKobo[item.sellerId] || 0) + sellerUnitKobo * qty;
+              }
             }
-          }
 
-          for (const [sId, sellerRefundKobo] of Object.entries(sellerTotalsKobo)) {
-            const wRes = await client.query(
-              'SELECT pending_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
-              [sId]
-            );
-            if (wRes.rows.length > 0) {
-              const currentPending = parseInt(wRes.rows[0].pending_balance_kobo || '0', 10);
-              const newPending = Math.max(0, currentPending - sellerRefundKobo);
-              const idempotencyKey = `refund:${order.id}:${sId}`;
-
-              const ledgerIns = await client.query(
-                `INSERT INTO shopit_ledger_entries (
-                  id, wallet_id, order_id, type, balance_type, status,
-                  amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
-                ) VALUES ($1, $2, $3, 'refund', 'pending', 'completed', $4, 0, $5, $6, $7, $8, NOW())
-                ON CONFLICT (idempotency_key) DO NOTHING
-                RETURNING id`,
-                [
-                  `LEDGER-REF-${order.id}-${sId.slice(-6)}`,
-                  sId,
-                  order.id,
-                  sellerRefundKobo,
-                  newPending,
-                  `Refund deducted from pending escrow for Order #${order.id}`,
-                  effectiveRef || order.id,
-                  idempotencyKey,
-                ]
+            for (const [sId, sellerRefundKobo] of Object.entries(sellerTotalsKobo)) {
+              const wRes = await client.query(
+                'SELECT pending_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
+                [sId]
               );
+              if (wRes.rows.length > 0) {
+                const currentPending = parseInt(wRes.rows[0].pending_balance_kobo || '0', 10);
+                const newPending = Math.max(0, currentPending - sellerRefundKobo);
+                const idempotencyKey = `refund:${order.id}:${sId}`;
 
-              if (ledgerIns.rows.length > 0) {
-                await client.query(
-                  'UPDATE shopit_wallets SET pending_balance_kobo = $1, updated_at = NOW() WHERE seller_id = $2',
-                  [newPending, sId]
+                const ledgerIns = await client.query(
+                  `INSERT INTO shopit_ledger_entries (
+                    id, wallet_id, order_id, type, balance_type, status,
+                    amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
+                  ) VALUES ($1, $2, $3, 'refund', 'pending', 'completed', $4, 0, $5, $6, $7, $8, NOW())
+                  ON CONFLICT (idempotency_key) DO NOTHING
+                  RETURNING id`,
+                  [
+                    `LEDGER-REF-${order.id}-${sId.slice(-6)}`,
+                    sId,
+                    order.id,
+                    sellerRefundKobo,
+                    newPending,
+                    `Refund deducted from pending escrow for Order #${order.id}`,
+                    effectiveRef || order.id,
+                    idempotencyKey,
+                  ]
                 );
+
+                if (ledgerIns.rows.length > 0) {
+                  await client.query(
+                    'UPDATE shopit_wallets SET pending_balance_kobo = $1, updated_at = NOW() WHERE seller_id = $2',
+                    [newPending, sId]
+                  );
+                }
               }
             }
           }
@@ -3787,10 +4154,104 @@ router.post('/payments/refund', requirePaymentsEnabled, requireAdmin, async (req
 
 router.get('/payments/payments', requirePaymentsEnabled, requireFinance, async (_req: AuthenticatedRequest, res) => {
   try {
-    const payRes = await dbQuery('SELECT * FROM shopit_payments ORDER BY created_at DESC LIMIT 200');
-    return res.json({ status: true, payments: payRes.rows });
+    const payRes = await dbQuery(
+      `SELECT p.*,
+              o.status AS order_status,
+              o.payment_status AS order_payment_status,
+              o.service_fee_kobo AS order_service_fee_kobo,
+              o.subtotal_kobo AS order_subtotal_kobo,
+              o.seller_share_kobo AS order_seller_share_kobo,
+              o.paystack_subaccount_code AS order_subaccount_code,
+              COALESCE(p.seller_id, o.seller_id) AS resolved_seller_id,
+              s.shop_name AS seller_shop_name
+       FROM shopit_payments p
+       LEFT JOIN shopit_orders o ON o.id = p.order_id
+       LEFT JOIN shopit_sellers s ON (s.id = COALESCE(p.seller_id, o.seller_id) OR s.user_id = COALESCE(p.seller_id, o.seller_id))
+       ORDER BY p.created_at DESC
+       LIMIT 200`
+    );
+
+    let totalCollectedKobo = 0;
+    let totalPlatformFeesKobo = 0;
+    let totalSellerSharesKobo = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    let failedCount = 0;
+
+    const payments = payRes.rows.map((row: any) => {
+      const amountKobo = Math.max(0, parseInt(String(row.amount_kobo || '0'), 10));
+      const sellerShareKobo = Math.max(
+        0,
+        parseInt(String(row.seller_share_kobo || row.order_seller_share_kobo || row.order_subtotal_kobo || '0'), 10)
+      );
+      const platformFeeKobo = Math.max(
+        0,
+        parseInt(
+          String(
+            row.platform_fee_kobo !== undefined && row.platform_fee_kobo !== null
+              ? row.platform_fee_kobo
+              : Math.max(0, amountKobo - sellerShareKobo)
+          ),
+          10
+        )
+      );
+
+      const rawStatus = String(row.status || 'pending_payment').toLowerCase();
+      if (rawStatus === 'paid') {
+        totalCollectedKobo += amountKobo;
+        totalPlatformFeesKobo += platformFeeKobo;
+        totalSellerSharesKobo += sellerShareKobo;
+        paidCount++;
+      } else if (['failed', 'reversed', 'abandoned'].includes(rawStatus)) {
+        failedCount++;
+      } else if (['pending', 'pending_payment'].includes(rawStatus)) {
+        pendingCount++;
+      }
+
+      const safeData = sanitizePaystackDataForStorage(row.data);
+
+      return {
+        reference: row.reference,
+        orderId: row.order_id,
+        sellerId: row.resolved_seller_id || undefined,
+        sellerShopName: row.seller_shop_name || 'Shop It Seller',
+        amountKobo,
+        amountNaira: koboToNaira(amountKobo),
+        platformFeeKobo,
+        platformFeeNaira: koboToNaira(platformFeeKobo),
+        sellerShareKobo,
+        sellerShareNaira: koboToNaira(sellerShareKobo),
+        subaccountCode: row.subaccount_code || row.order_subaccount_code || undefined,
+        currency: row.currency || 'NGN',
+        channel: row.channel || 'online',
+        status: rawStatus,
+        orderStatus: row.order_status || undefined,
+        orderPaymentStatus: row.order_payment_status || undefined,
+        webhookReceived: Boolean(row.webhook_received),
+        customerEmail: row.customer_email || undefined,
+        failureReason: row.failure_reason || undefined,
+        verifiedAt: row.verified_at || undefined,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        data: safeData,
+      };
+    });
+
+    return res.json({
+      status: true,
+      payments,
+      summary: {
+        totalCollectedNaira: koboToNaira(totalCollectedKobo),
+        totalPlatformFeesNaira: koboToNaira(totalPlatformFeesKobo),
+        totalSellerSharesNaira: koboToNaira(totalSellerSharesKobo),
+        paidCount,
+        pendingCount,
+        failedCount,
+        totalCount: payments.length,
+      },
+    });
   } catch (err: any) {
-    console.error('[List Payments Error]:', err?.message || err);
+    console.error('[List Payments Error]:', sanitizeGatewayErrorMessage(err));
     return res.status(500).json({ status: false, message: 'Unable to fetch payments.' });
   }
 });
@@ -4128,7 +4589,7 @@ router.post('/payments/transfer', requirePayoutsEnabled, requireAuth, async (req
         await client.query("UPDATE shopit_payouts SET status = 'failed', updated_at = NOW() WHERE id = $1", [transferCode]);
       });
 
-      console.error('[Paystack Payout Gateway Error]:', gatewayErr?.message || gatewayErr);
+      console.error('[Paystack Payout Gateway Error]:', sanitizeGatewayErrorMessage(gatewayErr));
       return res.status(502).json({ status: false, message: 'Payout could not be completed by payment provider. Your balance has been restored.' });
     }
 
@@ -4144,23 +4605,24 @@ router.post('/payments/transfer', requirePayoutsEnabled, requireAuth, async (req
       action: 'SELLER_WITHDRAWAL_DISPATCHED',
       actor: { id: user.userId, email: user.email, role: user.role },
       target: { type: 'wallet', id: debitState.seller.id },
-      details: { amount: amountNum, fee, transferCode, bankName: debitState.account.bankName },
+      details: { amount: amountNum, fee, transferCode, bankName: debitState.account.bankName, last4: String(debitState.account.accountNumber).slice(-4) },
       ip: req.ip,
       userAgent: req.get('user-agent'),
     });
 
+    const last4 = String(debitState.account.accountNumber || '').slice(-4);
     return res.json({
       status: true,
       transferCode,
       amount: amountNum,
       fee,
       bankName: debitState.account.bankName,
-      accountNumber: debitState.account.accountNumber,
+      accountNumberMasked: last4 ? `****${last4}` : '****',
       message: `Transfer of ₦${amountNum.toLocaleString()} initiated to ${debitState.account.bankName}. Ref: ${transferCode}`,
     });
   } catch (err: any) {
     const code = err?.statusCode || 500;
-    if (code >= 500) console.error('[Withdrawal Error]:', err.message);
+    if (code >= 500) console.error('[Withdrawal Error]:', sanitizeGatewayErrorMessage(err));
     return res.status(code).json({
       status: false,
       message: code >= 500 ? 'Withdrawal failed. Please try again later.' : (err.message || 'Withdrawal failed.'),

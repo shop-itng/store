@@ -297,6 +297,16 @@ export const AdminPanel: React.FC = () => {
 
   // Live Payments & Webhook Events audit state
   const [paymentsList, setPaymentsList] = useState<any[]>([]);
+  const [paymentsSummary, setPaymentsSummary] = useState<{
+    totalCollectedNaira: number;
+    totalPlatformFeesNaira: number;
+    totalSellerSharesNaira: number;
+    paidCount: number;
+    pendingCount: number;
+    failedCount: number;
+    totalCount: number;
+  } | null>(null);
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | 'paid' | 'pending' | 'failed'>('all');
   const [webhookEvents, setWebhookEvents] = useState<any[]>([]);
   const [loadingPayments, setLoadingPayments] = useState(false);
   const [recheckingRef, setRecheckingRef] = useState<string | null>(null);
@@ -486,6 +496,9 @@ export const AdminPanel: React.FC = () => {
       const data = await payRes.json();
       if (data.status && Array.isArray(data.payments)) {
         setPaymentsList(data.payments);
+        if (data.summary) {
+          setPaymentsSummary(data.summary);
+        }
       }
       if (Array.isArray(events)) {
         setWebhookEvents(events);
@@ -4619,191 +4632,266 @@ export const AdminPanel: React.FC = () => {
       )}
 
       {/* ========================================================= */}
-      {/* 6. PAYMENTS & FLUTTERWAVE AUDIT TAB */}
-      {activeTab === 'payments' && (
-        <div className="space-y-6">
-          {/* Top Metrics Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">Total Transactions</span>
-              <p className="text-2xl font-black font-mono-numbers text-stone-900 mt-1">
-                {paymentsList.length}
-              </p>
-              <span className="text-[11px] text-stone-400 mt-0.5 block">Card, Transfer, USSD &amp; OPay</span>
+      {/* 6. PAYMENTS & PAYSTACK SPLIT AUDIT TAB */}
+      {activeTab === 'payments' && (() => {
+        const paidRows = paymentsList.filter(p => p.status === 'paid');
+        const pendingRows = paymentsList.filter(p => p.status === 'pending_payment');
+        const failedRows = paymentsList.filter(p => p.status === 'failed');
+        const totalCollected =
+          paymentsSummary?.totalCollectedNaira ??
+          paidRows.reduce((sum, p) => sum + Number(p.amountNaira || 0), 0);
+        const totalPlatformFees =
+          paymentsSummary?.totalPlatformFeesNaira ??
+          paidRows.reduce((sum, p) => sum + Number(p.platformFeeNaira || 0), 0);
+        const totalSellerShares =
+          paymentsSummary?.totalSellerSharesNaira ??
+          paidRows.reduce((sum, p) => sum + Number(p.sellerShareNaira || 0), 0);
+        const paidCount = paymentsSummary?.paidCount ?? paidRows.length;
+        const pendingCount = paymentsSummary?.pendingCount ?? pendingRows.length;
+        const failedCount = paymentsSummary?.failedCount ?? failedRows.length;
+
+        const visiblePayments = paymentsList.filter(p => {
+          if (paymentStatusFilter === 'paid') return p.status === 'paid';
+          if (paymentStatusFilter === 'pending') return p.status === 'pending_payment';
+          if (paymentStatusFilter === 'failed') return p.status === 'failed';
+          return true;
+        });
+
+        return (
+          <div className="space-y-6">
+            {/* Top Metrics Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
+                <span className="text-xs text-stone-500 font-medium">Total Collected</span>
+                <p className="text-xl sm:text-2xl font-black font-mono-numbers text-stone-900 mt-1">
+                  {formatNaira(totalCollected)}
+                </p>
+                <span className="text-[11px] text-emerald-700 font-semibold mt-0.5 block">
+                  {paidCount} paid transaction(s)
+                </span>
+              </div>
+
+              <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
+                <span className="text-xs text-stone-500 font-medium">Platform Fees Collected</span>
+                <p className="text-xl sm:text-2xl font-black font-mono-numbers text-[#FF6B00] mt-1">
+                  {formatNaira(totalPlatformFees)}
+                </p>
+                <span className="text-[11px] text-stone-400 mt-0.5 block">
+                  Retained in Shop It main account
+                </span>
+              </div>
+
+              <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
+                <span className="text-xs text-stone-500 font-medium">Seller Shares Settled</span>
+                <p className="text-xl sm:text-2xl font-black font-mono-numbers text-emerald-600 mt-1">
+                  {formatNaira(totalSellerShares)}
+                </p>
+                <span className="text-[11px] text-stone-400 mt-0.5 block">
+                  Auto-routed via Paystack subaccounts
+                </span>
+              </div>
+
+              <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
+                <span className="text-xs text-stone-500 font-medium">Pending &amp; Failed</span>
+                <p className="text-2xl font-black font-mono-numbers text-amber-600 mt-1">
+                  {pendingCount + failedCount}
+                </p>
+                <span className="text-[11px] text-stone-500 mt-0.5 block">
+                  {pendingCount} pending · {failedCount} failed
+                </span>
+              </div>
             </div>
 
-            <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">Confirmed Paid</span>
-              <p className="text-2xl font-black font-mono-numbers text-emerald-600 mt-1">
-                {paymentsList.filter(p => p.status === 'paid').length}
-              </p>
-              <span className="text-[11px] text-emerald-700 font-semibold mt-0.5 block">Payment Confirmed</span>
-            </div>
+            {/* Table Container */}
+            <div className="bg-white rounded-2xl border border-stone-200 shadow-xs overflow-hidden">
+              <div className="p-5 border-b border-stone-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                    <CreditCard className="w-5 h-5 text-[#FF6B00]" />
+                    <span>Paystack Payments &amp; Split Ledger</span>
+                  </h3>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Server-verified Paystack payments, platform fees retained, seller split payouts, and pending or failed attempts.
+                  </p>
+                </div>
 
-            <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">Total Settled Inflow</span>
-              <p className="text-xl sm:text-2xl font-black font-mono-numbers text-stone-900 mt-1">
-                {formatNaira(
-                  paymentsList
-                    .filter(p => p.status === 'paid')
-                    .reduce((sum, p) => sum + (p.amountNaira || 0), 0)
-                )}
-              </p>
-              <span className="text-[11px] text-stone-400 mt-0.5 block">Processed through Paystack</span>
-            </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'all', label: `All (${paymentsList.length})` },
+                      { id: 'paid', label: `Paid (${paidCount})` },
+                      { id: 'pending', label: `Pending (${pendingCount})` },
+                      { id: 'failed', label: `Failed (${failedCount})` },
+                    ] as const
+                  ).map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setPaymentStatusFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                        paymentStatusFilter === f.id
+                          ? 'bg-stone-900 text-[#9FE870]'
+                          : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={fetchPayments}
+                    disabled={loadingPayments}
+                    className="px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-xs font-bold text-stone-700 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingPayments ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
 
-            <div className="p-4 bg-white rounded-2xl border border-stone-200 shadow-xs">
-              <span className="text-xs text-stone-500 font-medium">Webhooks Verified</span>
-              <p className="text-2xl font-black font-mono-numbers text-[#FF6B00] mt-1">
-                {paymentsList.filter(p => p.webhookReceived).length}
-              </p>
-              <span className="text-[11px] text-stone-400 mt-0.5 block">Paystack signature confirmed</span>
+              {loadingPayments && paymentsList.length === 0 ? (
+                <div className="p-12 text-center text-xs text-stone-500">
+                  <RefreshCw className="w-6 h-6 animate-spin text-[#FF6B00] mx-auto mb-2" />
+                  Loading live payment records...
+                </div>
+              ) : visiblePayments.length === 0 ? (
+                <div className="p-12 text-center text-xs text-stone-500">
+                  <CreditCard className="w-8 h-8 text-stone-300 mx-auto mb-2" />
+                  <p className="font-bold text-stone-700">No matching payment records</p>
+                  <p className="text-stone-400 mt-1">
+                    Payments initialized by buyers at checkout will automatically appear here.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-stone-50 text-stone-600 font-bold border-b border-stone-200">
+                      <tr>
+                        <th className="py-3 px-4">Order &amp; Seller</th>
+                        <th className="py-3 px-4">Reference</th>
+                        <th className="py-3 px-4">Channel</th>
+                        <th className="py-3 px-4">Total Paid</th>
+                        <th className="py-3 px-4">Platform Fee</th>
+                        <th className="py-3 px-4">Seller Share</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4">Webhook</th>
+                        <th className="py-3 px-4">Time</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {visiblePayments.map(payment => {
+                        const isPaid = payment.status === 'paid';
+                        const isPending = payment.status === 'pending_payment';
+                        const isFailed = payment.status === 'failed';
+                        const isRefunded = payment.status === 'refunded';
+                        const isRechecking = recheckingRef === payment.reference;
+
+                        return (
+                          <tr key={payment.reference} className="hover:bg-stone-50/70 transition-colors">
+                            <td className="py-3.5 px-4 font-medium">
+                              <span className="font-bold text-stone-900 block font-mono text-[11px]">
+                                #{payment.orderId || 'N/A'}
+                              </span>
+                              <span className="text-[11px] text-stone-700 font-semibold block">
+                                {payment.sellerShopName || 'Shop It Seller'}
+                              </span>
+                              <span className="text-[10px] text-stone-500">
+                                {payment.customerEmail || 'Buyer'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-[11px] text-stone-700">
+                              <span className="bg-stone-100 px-2 py-1 rounded text-[11px] select-all">
+                                {payment.reference}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span className="px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 text-[10px] font-bold uppercase tracking-wider">
+                                {payment.channel || 'card/transfer/ussd'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 font-bold text-stone-900 font-mono-numbers">
+                              {formatNaira(payment.amountNaira || (payment.amountKobo ? payment.amountKobo / 100 : 0))}
+                            </td>
+                            <td className="py-3.5 px-4 font-bold text-[#FF6B00] font-mono-numbers">
+                              {formatNaira(payment.platformFeeNaira || 0)}
+                            </td>
+                            <td className="py-3.5 px-4 font-bold text-emerald-700 font-mono-numbers">
+                              {formatNaira(payment.sellerShareNaira || 0)}
+                              {payment.subaccountCode && (
+                                <span className="block text-[10px] font-normal text-stone-500">
+                                  Split active
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-black inline-flex items-center gap-1 ${
+                                  isPaid
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isFailed
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : isRefunded
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : isPending
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-stone-100 text-stone-800'
+                                }`}
+                              >
+                                {isPaid && <CheckCircle2 className="w-3 h-3" />}
+                                {isFailed && <AlertTriangle className="w-3 h-3" />}
+                                {isRefunded && <RefreshCw className="w-3 h-3" />}
+                                {isPending && <Clock className="w-3 h-3" />}
+                                <span className="capitalize">{String(payment.status || '').replace('_', ' ')}</span>
+                              </span>
+                              {payment.failureReason && (
+                                <span className="block text-[10px] text-rose-600 mt-1 max-w-[180px] truncate" title={payment.failureReason}>
+                                  {payment.failureReason}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              {payment.webhookReceived ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
+                                  <Check className="w-3 h-3" /> Yes
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-500 text-[10px] font-medium">
+                                  Pending
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-[11px] text-stone-500">
+                              {new Date(payment.createdAt).toLocaleString('en-NG', {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => recheckPaymentWithGateway(payment.reference)}
+                                disabled={isRechecking}
+                                className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-[#9FE870] text-[11px] font-black transition-all inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                title="Query Paystack Verify Transaction API directly"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${isRechecking ? 'animate-spin' : ''}`} />
+                                <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
-
-          {/* Table Container */}
-          <div className="bg-white rounded-2xl border border-stone-200 shadow-xs overflow-hidden">
-            <div className="p-5 border-b border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
-                  <CreditCard className="w-5 h-5 text-[#FF6B00]" />
-                  <span>Paystack Real-Time Payments Ledger</span>
-                </h3>
-                <p className="text-xs text-stone-500 mt-0.5">
-                  Every transaction started on server in kobo with unique reference, channels, and Paystack verification status.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={fetchPayments}
-                  disabled={loadingPayments}
-                  className="px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-xs font-bold text-stone-700 flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingPayments ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
-                </button>
-              </div>
-            </div>
-
-            {loadingPayments && paymentsList.length === 0 ? (
-              <div className="p-12 text-center text-xs text-stone-500">
-                <RefreshCw className="w-6 h-6 animate-spin text-[#FF6B00] mx-auto mb-2" />
-                Loading live payment records...
-              </div>
-            ) : paymentsList.length === 0 ? (
-              <div className="p-12 text-center text-xs text-stone-500">
-                <CreditCard className="w-8 h-8 text-stone-300 mx-auto mb-2" />
-                <p className="font-bold text-stone-700">No payment records logged yet</p>
-                <p className="text-stone-400 mt-1">
-                  Payments initialized by buyers at checkout will automatically appear here.
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-stone-50 text-stone-600 font-bold border-b border-stone-200">
-                    <tr>
-                      <th className="py-3 px-4">Order & Customer</th>
-                      <th className="py-3 px-4">Reference</th>
-                      <th className="py-3 px-4">Channel</th>
-                      <th className="py-3 px-4">Amount</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4">Webhook</th>
-                      <th className="py-3 px-4">Time</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100">
-                    {paymentsList.map(payment => {
-                      const isPaid = payment.status === 'paid';
-                      const isPending = payment.status === 'pending_payment';
-                      const isRefunded = payment.status === 'refunded';
-                      const isRechecking = recheckingRef === payment.reference;
-
-                      return (
-                        <tr key={payment.reference} className="hover:bg-stone-50/70 transition-colors">
-                          <td className="py-3.5 px-4 font-medium">
-                            <span className="font-bold text-stone-900 block font-mono text-[11px]">
-                              #{payment.orderId || 'N/A'}
-                            </span>
-                            <span className="text-[11px] text-stone-500">
-                              {payment.customerEmail || 'Buyer'}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-[11px] text-stone-700">
-                            <span className="bg-stone-100 px-2 py-1 rounded text-[11px] select-all">
-                              {payment.reference}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span className="px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 text-[10px] font-bold uppercase tracking-wider">
-                              {payment.channel || 'multi'}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 font-bold text-stone-900 font-mono-numbers">
-                            {formatNaira(payment.amountNaira || (payment.amountKobo ? payment.amountKobo / 100 : 0))}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span
-                              className={`px-2.5 py-1 rounded-full text-[10px] font-black inline-flex items-center gap-1 ${
-                                isPaid
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : isRefunded
-                                  ? 'bg-purple-100 text-purple-800'
-                                  : isPending
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-stone-100 text-stone-800'
-                              }`}
-                            >
-                              {isPaid && <CheckCircle2 className="w-3 h-3" />}
-                              {isRefunded && <RefreshCw className="w-3 h-3" />}
-                              {isPending && <Clock className="w-3 h-3" />}
-                              <span className="capitalize">{payment.status.replace('_', ' ')}</span>
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            {payment.webhookReceived ? (
-                              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
-                                <Check className="w-3 h-3" /> Yes
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-500 text-[10px] font-medium">
-                                Pending
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4 text-[11px] text-stone-500">
-                            {new Date(payment.createdAt).toLocaleString('en-NG', {
-                              month: 'short',
-                              day: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </td>
-                          <td className="py-3.5 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => recheckPaymentWithGateway(payment.reference)}
-                              disabled={isRechecking}
-                              className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-[#9FE870] text-[11px] font-black transition-all inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                              title="Query Paystack Verify Transaction API directly"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${isRechecking ? 'animate-spin' : ''}`} />
-                              <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================= */}
       {/* 7. REPORTS QUEUE TAB (Part 2 Item 4)                     */}

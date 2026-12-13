@@ -23,6 +23,8 @@ import {
   runLazyPendingOrderExpiry,
   restoreOrderStockInTx,
   sendBrevoDirect,
+  isPaymentsActive,
+  sanitizeGatewayErrorMessage,
 } from '../lib/payments.js';
 import {
   containsForbiddenContactInfo,
@@ -481,7 +483,7 @@ router.get('/products', async (req, res) => {
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
               u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
               s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
-              s.verification_tier as s_verif_tier
+              s.verification_tier as s_verif_tier, s.paystack_subaccount_code as s_paystack_subaccount_code
        ${fromJoin} ${whereClause} ${orderClause} LIMIT $${pIdx++} OFFSET $${pIdx++}`,
       [...params, limit, offset]
     );
@@ -551,6 +553,7 @@ router.get('/products', async (req, res) => {
         isDraft: Boolean(row.is_draft),
         isPinned: Boolean(row.is_pinned),
         pinnedAt: row.pinned_at || undefined,
+        hasPayoutAccount: Boolean(row.s_paystack_subaccount_code),
         createdAt: row.created_at,
       };
     });
@@ -578,7 +581,7 @@ router.get('/products/mine', requireAuth, async (req: AuthenticatedRequest, res:
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
               u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
               s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
-              s.verification_tier as s_verif_tier
+              s.verification_tier as s_verif_tier, s.paystack_subaccount_code as s_paystack_subaccount_code
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
@@ -644,6 +647,7 @@ router.get('/products/mine', requireAuth, async (req: AuthenticatedRequest, res:
         isDraft: Boolean(row.is_draft),
         isPinned: Boolean(row.is_pinned),
         pinnedAt: row.pinned_at || undefined,
+        hasPayoutAccount: Boolean(row.s_paystack_subaccount_code),
         createdAt: row.created_at,
       };
     });
@@ -661,7 +665,8 @@ router.get('/products/:id', async (req, res) => {
       `SELECT p.*, u.display_name as u_display_name, u.name as u_name, u.avatar_url as u_avatar_url,
               u.profile_slug as u_profile_slug, s.logo_url as s_logo_url,
               s.is_verified_seller as s_is_verified, s.verification_status as s_verif_status,
-              s.verification_tier as s_verif_tier, s.is_suspended as s_is_suspended
+              s.verification_tier as s_verif_tier, s.is_suspended as s_is_suspended,
+              s.paystack_subaccount_code as s_paystack_subaccount_code
        FROM shopit_products p
        LEFT JOIN shopit_sellers s ON (p.seller_id = s.id OR p.seller_id = s.user_id)
        LEFT JOIN shopit_users u ON (u.id = COALESCE(s.user_id, p.seller_id))
@@ -738,6 +743,7 @@ router.get('/products/:id', async (req, res) => {
         isDraft: Boolean(row.is_draft),
         isPinned: Boolean(row.is_pinned),
         pinnedAt: row.pinned_at || undefined,
+        hasPayoutAccount: Boolean(row.s_paystack_subaccount_code),
         createdAt: row.created_at,
       },
     });
@@ -1414,6 +1420,7 @@ router.get('/sellers', async (_req, res) => {
         salesCount: parseInt(row.sales_count, 10) || 0,
         viewsCount: parseInt(row.views_count, 10) || 0,
         vacationMode: Boolean(row.vacation_mode),
+        hasPayoutAccount: Boolean(row.paystack_subaccount_code),
         joinedDate: row.created_at ? new Date(row.created_at).toISOString().split('T')[0] : '2026-01-01',
       };
     });
@@ -1486,6 +1493,7 @@ router.get('/sellers/:id', async (req, res) => {
         salesCount: parseInt(row.sales_count, 10) || 0,
         viewsCount: parseInt(row.views_count, 10) || 0,
         vacationMode: Boolean(row.vacation_mode),
+        hasPayoutAccount: Boolean(row.paystack_subaccount_code),
         joinedDate: row.created_at ? new Date(row.created_at).toISOString().split('T')[0] : '2026-01-01',
       },
     });
@@ -1933,6 +1941,20 @@ async function mapOrdersWithTracking(
     const sellerMeta = primarySellerId ? userMap.get(primarySellerId) : undefined;
     const resolvedBuyerDisplay = buyerMeta?.displayName || extractFirstName(row.buyer_name || 'Shopper');
 
+    const sellerShareKobo =
+      Number(row.seller_share_kobo || 0) > 0
+        ? Number(row.seller_share_kobo)
+        : Number(row.subtotal_kobo || 0);
+    const derivedPaymentStatus =
+      row.payment_status ||
+      (['paid', 'confirmed', 'packed', 'shipped', 'delivered', 'completed'].includes(String(row.status || '').toLowerCase())
+        ? 'paid'
+        : row.status === 'refunded'
+          ? 'refunded'
+          : row.status === 'cancelled'
+            ? 'failed'
+            : 'pending');
+
     return {
       id: row.id,
       buyerId: row.buyer_id,
@@ -1941,6 +1963,7 @@ async function mapOrdersWithTracking(
       buyerProfileSlug: buyerMeta?.profileSlug,
       buyerName: viewer.role === 'admin' ? row.buyer_name : undefined,
       buyerEmail: viewer.role === 'admin' ? row.buyer_email : undefined,
+      sellerId: row.seller_id || primarySellerId || undefined,
       sellerDisplayName: sellerMeta?.displayName || itemsList[0]?.sellerShopName || 'Artisan',
       sellerAvatarUrl: sellerMeta?.avatarUrl,
       sellerProfileSlug: sellerMeta?.profileSlug,
@@ -1954,7 +1977,10 @@ async function mapOrdersWithTracking(
       deliveryTotal: koboToNaira(row.delivery_fee_kobo || 0),
       discountTotal: koboToNaira(row.discount_total_kobo || 0),
       grandTotal: koboToNaira(row.grand_total_kobo || 0),
+      sellerShare: koboToNaira(sellerShareKobo),
       status: row.status,
+      paymentStatus: derivedPaymentStatus,
+      isSplitSettled: Boolean(row.paystack_subaccount_code),
       paymentMethod: row.payment_method || 'online',
       paymentReference: row.payment_reference,
       // Security: Never expose handshakeOtp to seller
@@ -2369,7 +2395,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
         ]
       );
 
-      if (isReleasingEscrow) {
+      if (isReleasingEscrow && !order.paystack_subaccount_code) {
         const sellerTotals: Record<string, number> = {};
         for (const item of items) {
           if (item.sellerId) {
@@ -2434,7 +2460,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
           [id]
         );
 
-        if (prevStatus === 'paid') {
+        if (prevStatus === 'paid' && !order.paystack_subaccount_code) {
           const sellerTotalsKobo: Record<string, number> = {};
           for (const item of items) {
             if (item.sellerId) {
@@ -2505,7 +2531,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
       const ord = (result as any).cancelledPaidOrder;
       const items: any[] = Array.isArray(ord.items) ? ord.items : [];
       const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
-      if (process.env.PAYMENTS_ENABLED === 'true' && paystackSecret && ord.payment_reference) {
+      if (isPaymentsActive() && paystackSecret && ord.payment_reference) {
         try {
           const refundRes = await fetch('https://api.paystack.co/refund', {
             method: 'POST',
@@ -2526,7 +2552,7 @@ router.patch('/orders/:id/status', requireAuth, async (req: AuthenticatedRequest
             ]);
           }
         } catch (refundErr: any) {
-          console.warn('[Order Cancel Paystack Refund Warning]:', refundErr?.message || refundErr);
+          console.warn('[Order Cancel Paystack Refund Warning]:', sanitizeGatewayErrorMessage(refundErr));
         }
       }
       for (const sId of Array.from(new Set(items.map(i => i.sellerId).filter(Boolean)))) {
@@ -3032,49 +3058,51 @@ export async function processEscrowAutoRelease(batchLimit = 50): Promise<{ relea
           }
         }
 
-        for (const [sId, amountKobo] of Object.entries(sellerTotals)) {
-          const wRes = await client.query(
-            'SELECT pending_balance_kobo, available_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
-            [sId]
-          );
-          if (wRes.rows.length > 0) {
-            const currentPending = parseInt(wRes.rows[0].pending_balance_kobo || '0', 10);
-            const currentAvailable = parseInt(wRes.rows[0].available_balance_kobo || '0', 10);
-            const newPending = Math.max(0, currentPending - amountKobo);
-            const newAvailable = currentAvailable + amountKobo;
-
-            const idempotencyKey = `escrow_release:${order.id}:${sId}`;
-            const ledgerIns = await client.query(
-              `INSERT INTO shopit_ledger_entries (
-                id, wallet_id, order_id, type, balance_type, status,
-                amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
-              ) VALUES (
-                $1, $2, $3, 'escrow_release', 'available', 'completed',
-                $4, 0, $5, $6, $7, $8, NOW()
-              )
-              ON CONFLICT (idempotency_key) DO NOTHING
-              RETURNING id`,
-              [
-                `ESCROW-AUTO-${order.id}-${sId.slice(-6)}`,
-                sId,
-                order.id,
-                amountKobo,
-                newAvailable,
-                `5-Day Escrow auto-released for Order #${order.id}`,
-                order.payment_reference || order.id,
-                idempotencyKey,
-              ]
+        if (!order.paystack_subaccount_code) {
+          for (const [sId, amountKobo] of Object.entries(sellerTotals)) {
+            const wRes = await client.query(
+              'SELECT pending_balance_kobo, available_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
+              [sId]
             );
+            if (wRes.rows.length > 0) {
+              const currentPending = parseInt(wRes.rows[0].pending_balance_kobo || '0', 10);
+              const currentAvailable = parseInt(wRes.rows[0].available_balance_kobo || '0', 10);
+              const newPending = Math.max(0, currentPending - amountKobo);
+              const newAvailable = currentAvailable + amountKobo;
 
-            if (ledgerIns.rows.length > 0) {
-              await client.query(
-                `UPDATE shopit_wallets
-                 SET pending_balance_kobo = $1,
-                     available_balance_kobo = $2,
-                     updated_at = NOW()
-                 WHERE seller_id = $3`,
-                [newPending, newAvailable, sId]
+              const idempotencyKey = `escrow_release:${order.id}:${sId}`;
+              const ledgerIns = await client.query(
+                `INSERT INTO shopit_ledger_entries (
+                  id, wallet_id, order_id, type, balance_type, status,
+                  amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
+                ) VALUES (
+                  $1, $2, $3, 'escrow_release', 'available', 'completed',
+                  $4, 0, $5, $6, $7, $8, NOW()
+                )
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING id`,
+                [
+                  `ESCROW-AUTO-${order.id}-${sId.slice(-6)}`,
+                  sId,
+                  order.id,
+                  amountKobo,
+                  newAvailable,
+                  `5-Day Escrow auto-released for Order #${order.id}`,
+                  order.payment_reference || order.id,
+                  idempotencyKey,
+                ]
               );
+
+              if (ledgerIns.rows.length > 0) {
+                await client.query(
+                  `UPDATE shopit_wallets
+                   SET pending_balance_kobo = $1,
+                       available_balance_kobo = $2,
+                       updated_at = NOW()
+                   WHERE seller_id = $3`,
+                  [newPending, newAvailable, sId]
+                );
+              }
             }
           }
         }
@@ -4888,9 +4916,13 @@ router.patch('/disputes/:id/resolve', requireModerator, async (req: Authenticate
         [nextDisputeStatus, cleanNotes, id]
       );
 
+      let orderSubaccountCode: string | null = null;
       if (disp.order_id) {
-        const ordRes = await client.query('SELECT status FROM shopit_orders WHERE id = $1 FOR UPDATE', [disp.order_id]);
+        const ordRes = await client.query('SELECT status, paystack_subaccount_code FROM shopit_orders WHERE id = $1 FOR UPDATE', [
+          disp.order_id,
+        ]);
         if (ordRes.rows.length > 0) {
+          orderSubaccountCode = ordRes.rows[0].paystack_subaccount_code || null;
           const prevStatus = ordRes.rows[0].status;
           await client.query(
             `UPDATE shopit_orders
@@ -4915,7 +4947,7 @@ router.patch('/disputes/:id/resolve', requireModerator, async (req: Authenticate
         }
       }
 
-      if (disp.seller_id) {
+      if (disp.seller_id && !orderSubaccountCode) {
         const wRes = await client.query(
           'SELECT pending_balance_kobo, available_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
           [disp.seller_id]

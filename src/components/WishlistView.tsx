@@ -10,7 +10,7 @@ export const WishlistView: React.FC = () => {
   const savedProducts = products.filter(p => wishlist.includes(p.id));
 
   const handleQuickAdd = (product: Product) => {
-    if (product.isSoldOut || product.stock <= 0) return;
+    if (product.isSoldOut || product.stock <= 0 || product.hasPayoutAccount === false) return;
     const isOwnProduct = Boolean(
       currentUser && (currentUser.id === product.sellerId || currentUser.sellerProfile?.id === product.sellerId)
     );
@@ -55,6 +55,8 @@ export const WishlistView: React.FC = () => {
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
           {savedProducts.map((p, idx) => {
             const soldOut = p.isSoldOut || p.stock <= 0;
+            const missingPayout = p.hasPayoutAccount === false;
+            const disabled = soldOut || missingPayout;
             return (
               <div key={p.id} className="flex flex-col gap-2 min-w-0">
                 <div className="flex-1 min-w-0">
@@ -62,16 +64,24 @@ export const WishlistView: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  disabled={soldOut}
+                  disabled={disabled}
                   onClick={() => handleQuickAdd(p)}
                   className={`w-full h-10 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                    soldOut
+                    disabled
                       ? 'bg-[#F4F4F5] dark:bg-[#1E2028] text-[#A1A1AA] cursor-not-allowed'
                       : 'bg-[#111111] dark:bg-white text-[#9FE870] dark:text-[#111111] hover:opacity-90 active:scale-[0.99]'
                   }`}
                 >
                   <ShoppingBag className="w-3.5 h-3.5" />
-                  <span>{soldOut ? 'Sold out' : p.customization?.allowsCustomName ? 'Customize & Add' : 'Add to Bag'}</span>
+                  <span>
+                    {soldOut
+                      ? 'Sold out'
+                      : missingPayout
+                      ? 'Seller payout pending'
+                      : p.customization?.allowsCustomName
+                      ? 'Customize & Add'
+                      : 'Add to Bag'}
+                  </span>
                 </button>
               </div>
             );

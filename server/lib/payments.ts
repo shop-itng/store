@@ -13,18 +13,242 @@ export function koboToNaira(kobo: number | string): number {
   return (Number.isFinite(num) ? num : 0) / 100;
 }
 
+export function getPaystackSecretKey(): string {
+  return (process.env.PAYSTACK_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
+}
+
+export function sanitizeGatewayErrorMessage(err: any): string {
+  const raw = typeof err === 'string' ? err : err?.message || err?.gateway_response || 'Payment provider error';
+  return String(raw)
+    .replace(/sk_(?:live|test)_[a-zA-Z0-9]+/gi, '[REDACTED_KEY]')
+    .replace(/pk_(?:live|test)_[a-zA-Z0-9]+/gi, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[a-zA-Z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b\d{10,19}\b/g, '[REDACTED_ACCOUNT]')
+    .slice(0, 300);
+}
+
+export function sanitizePaystackDataForStorage(raw: any, extras?: Record<string, any>): Record<string, any> {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const clean: Record<string, any> = {};
+  const allowedKeys = [
+    'paystackTransactionId',
+    'gatewayResponse',
+    'channel',
+    'fees',
+    'subaccountCode',
+    'platformFeeKobo',
+    'sellerShareKobo',
+    'domain',
+    'paidAt',
+  ];
+  for (const k of allowedKeys) {
+    if (src[k] !== undefined && src[k] !== null) {
+      clean[k] = src[k];
+    }
+  }
+  if (extras) {
+    for (const k of allowedKeys) {
+      if (extras[k] !== undefined && extras[k] !== null) {
+        clean[k] = extras[k];
+      }
+    }
+  }
+  return clean;
+}
+
 export function isPaymentsActive(): boolean {
   const envVal = String(process.env.PAYMENTS_ENABLED || '').toLowerCase();
   if (envVal === 'false') return false;
   if (envVal === 'true') return true;
-  return Boolean(process.env.PAYSTACK_SECRET_KEY && process.env.PAYSTACK_SECRET_KEY.trim().length > 0);
+  return Boolean(getPaystackSecretKey());
 }
 
 export function isPayoutsActive(): boolean {
   const envVal = String(process.env.PAYOUTS_ENABLED || '').toLowerCase();
   if (envVal === 'false') return false;
   if (envVal === 'true') return true;
-  return Boolean(process.env.PAYSTACK_SECRET_KEY && process.env.PAYSTACK_SECRET_KEY.trim().length > 0);
+  return Boolean(getPaystackSecretKey());
+}
+
+export async function listPaystackBanks(): Promise<Array<{ name: string; code: string; slug: string; active: boolean }>> {
+  const paystackSecret = getPaystackSecretKey();
+  if (!paystackSecret) {
+    throw new Error('Paystack secret key is not configured on the server.');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch('https://api.paystack.co/bank?country=nigeria&perPage=100', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
+      },
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.status || !Array.isArray(data?.data)) {
+      throw new Error(sanitizeGatewayErrorMessage(data?.message || 'Unable to fetch bank list from Paystack.'));
+    }
+    return data.data
+      .filter((b: any) => b && b.code && b.name && b.active !== false)
+      .map((b: any) => ({
+        name: String(b.name).trim(),
+        code: String(b.code).trim(),
+        slug: String(b.slug || '').trim(),
+        active: b.active !== false,
+      }));
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function resolvePaystackBankAccount(params: {
+  bankCode: string;
+  accountNumber: string;
+}): Promise<{ accountName: string; bankCode: string; last4: string }> {
+  const paystackSecret = getPaystackSecretKey();
+  if (!paystackSecret) {
+    throw new Error('Paystack secret key is not configured on the server.');
+  }
+  const bankCode = String(params.bankCode || '').trim();
+  const accountNumber = String(params.accountNumber || '').replace(/\D/g, '');
+  if (!bankCode || accountNumber.length !== 10) {
+    throw new Error('Enter a valid bank and 10-digit NUBAN account number.');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(
+      `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${paystackSecret}`,
+          'Content-Type': 'application/json',
+        },
+        signal: controller.signal,
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.status || !data?.data?.account_name) {
+      throw new Error(sanitizeGatewayErrorMessage(data?.message || 'Could not resolve bank account details.'));
+    }
+    return {
+      accountName: String(data.data.account_name).trim(),
+      bankCode,
+      last4: accountNumber.slice(-4),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function createPaystackSubaccount(params: {
+  businessName: string;
+  bankCode?: string;
+  settlementBank?: string;
+  accountNumber: string;
+  primaryContactEmail?: string;
+  primaryContactName?: string;
+}): Promise<{ subaccountCode: string; settlementBank: string; accountName: string }> {
+  const paystackSecret = getPaystackSecretKey();
+  if (!paystackSecret) {
+    throw new Error('Paystack secret key is not configured on the server.');
+  }
+  const accountNumber = String(params.accountNumber || '').replace(/\D/g, '');
+  const bankCode = String(params.settlementBank || params.bankCode || '').trim();
+  const businessName = String(params.businessName || 'Shop It Seller').trim().slice(0, 120);
+  if (!bankCode || accountNumber.length !== 10) {
+    throw new Error('Valid bank code and 10-digit account number are required.');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch('https://api.paystack.co/subaccount', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        business_name: businessName,
+        settlement_bank: bankCode,
+        account_number: accountNumber,
+        percentage_charge: 0,
+        ...(params.primaryContactEmail ? { primary_contact_email: params.primaryContactEmail } : {}),
+        ...(params.primaryContactName ? { primary_contact_name: params.primaryContactName } : {}),
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.status || !data?.data?.subaccount_code) {
+      throw new Error(sanitizeGatewayErrorMessage(data?.message || 'Failed to create Paystack subaccount.'));
+    }
+    return {
+      subaccountCode: String(data.data.subaccount_code).trim(),
+      settlementBank: String(data.data.settlement_bank || '').trim(),
+      accountName: String(data.data.account_name || '').trim(),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function updatePaystackSubaccount(
+  subaccountCode: string,
+  params: {
+    businessName: string;
+    bankCode?: string;
+    settlementBank?: string;
+    accountNumber: string;
+    primaryContactEmail?: string;
+    primaryContactName?: string;
+  }
+): Promise<{ subaccountCode: string; settlementBank: string; accountName: string }> {
+  const paystackSecret = getPaystackSecretKey();
+  if (!paystackSecret) {
+    throw new Error('Paystack secret key is not configured on the server.');
+  }
+  const cleanCode = String(subaccountCode || '').trim();
+  const accountNumber = String(params.accountNumber || '').replace(/\D/g, '');
+  const bankCode = String(params.settlementBank || params.bankCode || '').trim();
+  const businessName = String(params.businessName || 'Shop It Seller').trim().slice(0, 120);
+  if (!cleanCode || !bankCode || accountNumber.length !== 10) {
+    throw new Error('Valid subaccount code, bank code, and 10-digit account number are required.');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`https://api.paystack.co/subaccount/${encodeURIComponent(cleanCode)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        business_name: businessName,
+        settlement_bank: bankCode,
+        account_number: accountNumber,
+        percentage_charge: 0,
+        active: true,
+        ...(params.primaryContactEmail ? { primary_contact_email: params.primaryContactEmail } : {}),
+        ...(params.primaryContactName ? { primary_contact_name: params.primaryContactName } : {}),
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.status) {
+      throw new Error(sanitizeGatewayErrorMessage(data?.message || 'Failed to update Paystack subaccount.'));
+    }
+    return {
+      subaccountCode: String(data.data?.subaccount_code || cleanCode).trim(),
+      settlementBank: String(data.data?.settlement_bank || '').trim(),
+      accountName: String(data.data?.account_name || '').trim(),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /**
@@ -369,6 +593,7 @@ export async function commitPaidOrderTransaction(params: {
   webhookReceived: boolean;
   customerEmail?: string;
   gatewayData?: any;
+  metadata?: any;
   source: string;
 }): Promise<SettleOrderResult> {
   const cleanCurrency = String(params.currency || '').trim().toUpperCase();
@@ -376,15 +601,31 @@ export async function commitPaidOrderTransaction(params: {
     return { found: true, committed: false, alreadyPaid: false, currencyMismatch: true };
   }
 
-  const lateAlertHolder: { alert: { orderId: string; amountNaira: number; txRef: string; flwId: any } | null } = {
+  const sanitizedGateway = sanitizePaystackDataForStorage(params.gatewayData);
+  const lateAlertHolder: { alert: { orderId: string; amountNaira: number; txRef: string; gatewayId: any } | null } = {
     alert: null,
   };
 
   const txResult = await withTransaction(async client => {
-    const orderRes = await client.query(
+    const metaOrderId = String(params.metadata?.orderId || '').trim();
+    let orderRes = await client.query(
       'SELECT * FROM shopit_orders WHERE payment_reference = $1 FOR UPDATE',
       [params.reference]
     );
+
+    if (orderRes.rows.length === 0 && metaOrderId) {
+      orderRes = await client.query(
+        'SELECT * FROM shopit_orders WHERE id = $1 FOR UPDATE',
+        [metaOrderId]
+      );
+      if (orderRes.rows.length > 0 && !orderRes.rows[0].payment_reference) {
+        await client.query('UPDATE shopit_orders SET payment_reference = $1 WHERE id = $2', [
+          params.reference,
+          metaOrderId,
+        ]);
+        orderRes.rows[0].payment_reference = params.reference;
+      }
+    }
 
     if (orderRes.rows.length === 0) {
       return { found: false, committed: false, alreadyPaid: false } as SettleOrderResult;
@@ -393,8 +634,8 @@ export async function commitPaidOrderTransaction(params: {
     const order = orderRes.rows[0];
     const paidStatuses = ['paid', 'confirmed', 'packed', 'shipped', 'delivered', 'completed'];
 
-    if (paidStatuses.includes(order.status)) {
-      if (params.webhookReceived || params.gatewayData?.flwTransactionId) {
+    if (paidStatuses.includes(order.status) || order.payment_status === 'paid') {
+      if (params.webhookReceived || sanitizedGateway.paystackTransactionId) {
         const payRowRes = await client.query('SELECT data FROM shopit_payments WHERE reference = $1', [params.reference]);
         const rawExisting = payRowRes.rows[0]?.data;
         let existingObj: Record<string, any> = {};
@@ -412,10 +653,11 @@ export async function commitPaidOrderTransaction(params: {
                 ? rawExisting
                 : {};
         }
-        const mergedData = { ...existingObj, ...(params.gatewayData || {}) };
+        const mergedData = sanitizePaystackDataForStorage({ ...existingObj, ...sanitizedGateway });
         await client.query(
           `UPDATE shopit_payments
            SET webhook_received = COALESCE(webhook_received, false) OR $1,
+               verified_at = COALESCE(verified_at, NOW()),
                data = $2,
                updated_at = NOW()
            WHERE reference = $3`,
@@ -450,6 +692,7 @@ export async function commitPaidOrderTransaction(params: {
         await client.query(
           `UPDATE shopit_orders
            SET status = 'cancelled',
+               payment_status = 'late_after_expiry',
                stock_reserved = false,
                notes = COALESCE(notes || ' | ', '') || 'Late payment received after expiry',
                updated_at = NOW()
@@ -465,21 +708,27 @@ export async function commitPaidOrderTransaction(params: {
 
       await client.query(
         `INSERT INTO shopit_payments (
-          reference, order_id, amount_kobo, currency, channel, status, webhook_received, customer_email, data, updated_at
-        ) VALUES ($1, $2, $3, 'NGN', $4, 'late_after_expiry', $5, $6, $7, NOW())
+          reference, order_id, seller_id, amount_kobo, platform_fee_kobo, seller_share_kobo, subaccount_code,
+          currency, channel, status, webhook_received, verified_at, customer_email, data, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'NGN', $8, 'late_after_expiry', $9, NOW(), $10, $11, NOW())
         ON CONFLICT (reference) DO UPDATE SET
           status = 'late_after_expiry',
-          webhook_received = COALESCE(shopit_payments.webhook_received, false) OR $5,
-          data = $7,
+          webhook_received = COALESCE(shopit_payments.webhook_received, false) OR $9,
+          verified_at = COALESCE(shopit_payments.verified_at, NOW()),
+          data = $11,
           updated_at = NOW()`,
         [
           params.reference,
           order.id,
+          order.seller_id || params.metadata?.sellerId || null,
           params.confirmedAmountKobo,
+          Math.max(0, Number(order.service_fee_kobo || 0) - Number(order.discount_total_kobo || 0)),
+          Number(order.seller_share_kobo || 0),
+          order.paystack_subaccount_code || params.metadata?.subaccountCode || null,
           params.channel || 'online',
           params.webhookReceived,
           params.customerEmail || order.buyer_email || '',
-          JSON.stringify(params.gatewayData || {}),
+          JSON.stringify(sanitizedGateway),
         ]
       );
 
@@ -487,7 +736,7 @@ export async function commitPaidOrderTransaction(params: {
         orderId: order.id,
         amountNaira: koboToNaira(params.confirmedAmountKobo),
         txRef: params.reference,
-        flwId: params.gatewayData?.flwTransactionId || params.gatewayData?.gatewayId || 'N/A',
+        gatewayId: sanitizedGateway.paystackTransactionId || 'N/A',
       };
 
       return {
@@ -517,33 +766,6 @@ export async function commitPaidOrderTransaction(params: {
       .slice(0, 32);
     const confirmedPaymentMethod = cleanChannel ? `paystack_${cleanChannel}` : 'online';
 
-    // 1. Update order strictly from pending_payment -> paid
-    await client.query(
-      `UPDATE shopit_orders
-       SET status = 'paid',
-           payment_method = $2,
-           stock_reserved = true,
-           paid_at = COALESCE(paid_at, NOW()),
-           auto_release_at = NOW() + INTERVAL '5 days',
-           updated_at = NOW()
-       WHERE id = $1 AND status = 'pending_payment'`,
-      [order.id, confirmedPaymentMethod]
-    );
-
-    // 2. Append order status history
-    await client.query(
-      `INSERT INTO shopit_order_status_history (
-        id, order_id, previous_status, new_status, changed_by, notes, created_at
-      ) VALUES ($1, $2, 'pending_payment', 'paid', $3, $4, NOW())`,
-      [
-        `osh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        order.id,
-        params.source,
-        `Payment verified via Paystack (${cleanChannel || 'online'}) into 5-day escrow`,
-      ]
-    );
-
-    // 3. Decrement product stock atomically ONLY if not already reserved at init; mark coupon usage
     const items: any[] = Array.isArray(order.items)
       ? order.items
       : typeof order.items === 'string'
@@ -575,6 +797,52 @@ export async function commitPaidOrderTransaction(params: {
       }
     }
 
+    const primarySellerId = order.seller_id || Object.keys(sellerTotalsKobo)[0] || params.metadata?.sellerId || null;
+    const subaccountCode = order.paystack_subaccount_code || params.metadata?.subaccountCode || null;
+    const computedSellerSumKobo = Object.values(sellerTotalsKobo).reduce((a, b) => a + b, 0);
+    const sellerShareKobo =
+      Number(order.seller_share_kobo || 0) > 0
+        ? Number(order.seller_share_kobo)
+        : Number(params.metadata?.sellerShareKobo || 0) || computedSellerSumKobo;
+    const platformFeeKobo = Math.max(0, expectedKobo - sellerShareKobo);
+
+    // 1. Update order strictly from pending_payment -> paid
+    await client.query(
+      `UPDATE shopit_orders
+       SET status = 'paid',
+           payment_status = 'paid',
+           seller_id = COALESCE(seller_id, $3),
+           seller_share_kobo = CASE WHEN COALESCE(seller_share_kobo, 0) > 0 THEN seller_share_kobo ELSE $4 END,
+           paystack_subaccount_code = COALESCE(paystack_subaccount_code, $5),
+           payment_method = $2,
+           stock_reserved = true,
+           paid_at = COALESCE(paid_at, NOW()),
+           auto_release_at = NOW() + INTERVAL '5 days',
+           updated_at = NOW()
+       WHERE id = $1 AND status = 'pending_payment'`,
+      [order.id, confirmedPaymentMethod, primarySellerId, sellerShareKobo, subaccountCode]
+    );
+
+    order.seller_id = order.seller_id || primarySellerId;
+    order.seller_share_kobo = sellerShareKobo;
+    order.payment_status = 'paid';
+    order.paystack_subaccount_code = subaccountCode;
+
+    // 2. Append order status history
+    await client.query(
+      `INSERT INTO shopit_order_status_history (
+        id, order_id, previous_status, new_status, changed_by, notes, created_at
+      ) VALUES ($1, $2, 'pending_payment', 'paid', $3, $4, NOW())`,
+      [
+        `osh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        order.id,
+        params.source,
+        subaccountCode
+          ? `Payment verified via Paystack (${cleanChannel || 'online'}). Automatic subaccount payout to seller bank.`
+          : `Payment verified via Paystack (${cleanChannel || 'online'}) into escrow.`,
+      ]
+    );
+
     if (order.coupon_code) {
       await client.query(
         'UPDATE shopit_coupons SET current_uses = current_uses + 1 WHERE code = $1',
@@ -582,30 +850,56 @@ export async function commitPaidOrderTransaction(params: {
       );
     }
 
-    // 4. Persist/update shopit_payments inside the same transaction
+    const enrichedGatewayData = sanitizePaystackDataForStorage(sanitizedGateway, {
+      subaccountCode,
+      platformFeeKobo,
+      sellerShareKobo,
+    });
+
+    // 3. Persist/update shopit_payments inside the same transaction
     await client.query(
       `INSERT INTO shopit_payments (
-        reference, order_id, amount_kobo, currency, channel, status, webhook_received, customer_email, data, updated_at
-      ) VALUES ($1, $2, $3, 'NGN', $4, 'paid', $5, $6, $7, NOW())
+        reference, order_id, seller_id, amount_kobo, platform_fee_kobo, seller_share_kobo, subaccount_code,
+        currency, channel, status, failure_reason, webhook_received, verified_at, customer_email, data, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'NGN', $8, 'paid', NULL, $9, NOW(), $10, $11, NOW())
       ON CONFLICT (reference) DO UPDATE SET
+        seller_id = COALESCE(shopit_payments.seller_id, $3),
+        platform_fee_kobo = $5,
+        seller_share_kobo = $6,
+        subaccount_code = COALESCE(shopit_payments.subaccount_code, $7),
         status = 'paid',
-        webhook_received = COALESCE(shopit_payments.webhook_received, false) OR $5,
-        channel = COALESCE($4, shopit_payments.channel),
-        data = $7,
+        failure_reason = NULL,
+        webhook_received = COALESCE(shopit_payments.webhook_received, false) OR $9,
+        verified_at = COALESCE(shopit_payments.verified_at, NOW()),
+        channel = COALESCE($8, shopit_payments.channel),
+        data = $11,
         updated_at = NOW()`,
       [
         params.reference,
         order.id,
+        primarySellerId,
         expectedKobo,
+        platformFeeKobo,
+        sellerShareKobo,
+        subaccountCode,
         params.channel || 'online',
         params.webhookReceived,
         params.customerEmail || order.buyer_email || '',
-        JSON.stringify(params.gatewayData || {}),
+        JSON.stringify(enrichedGatewayData),
       ]
     );
 
-    // 5. Credit each seller wallet pending balance idempotently inside transaction
-    for (const [sId, sellerEarningsKobo] of Object.entries(sellerTotalsKobo)) {
+    // 4. Record seller ledger entry idempotently:
+    // If order uses Paystack subaccount split, Paystack automatically settles seller_share directly to their bank
+    // so we record an audit ledger entry ('split_payout', balance_type 'direct') WITHOUT double-crediting escrow wallet.
+    const sellerEntries =
+      Object.keys(sellerTotalsKobo).length > 0
+        ? Object.entries(sellerTotalsKobo)
+        : primarySellerId
+          ? [[primarySellerId, sellerShareKobo] as [string, number]]
+          : [];
+
+    for (const [sId, sellerEarningsKobo] of sellerEntries) {
       await client.query(
         `INSERT INTO shopit_wallets (
           seller_id, is_frozen,
@@ -616,49 +910,104 @@ export async function commitPaidOrderTransaction(params: {
       );
 
       const wRes = await client.query(
-        'SELECT pending_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
+        'SELECT pending_balance_kobo, available_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
         [sId]
       );
       const currentPendingKobo = parseInt(wRes.rows[0]?.pending_balance_kobo || '0', 10);
-      const newPendingKobo = currentPendingKobo + sellerEarningsKobo;
+      const currentAvailKobo = parseInt(wRes.rows[0]?.available_balance_kobo || '0', 10);
 
-      const idempotencyKey = `sale_pending:${order.id}:${sId}`;
-      const ledgerIns = await client.query(
-        `INSERT INTO shopit_ledger_entries (
-          id, wallet_id, order_id, type, balance_type, status,
-          amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
-        ) VALUES (
-          $1, $2, $3, 'sale_pending', 'pending', 'held',
-          $4, 0, $5, $6, $7, $8, NOW()
-        )
-        ON CONFLICT (idempotency_key) DO NOTHING
-        RETURNING id`,
-        [
-          `LEDGER-PEND-${order.id}-${sId.slice(-6)}`,
-          sId,
-          order.id,
-          sellerEarningsKobo,
-          newPendingKobo,
-          `Escrow holding for Order #${order.id}`,
-          params.reference,
-          idempotencyKey,
-        ]
-      );
-
-      if (ledgerIns.rows.length > 0) {
+      if (subaccountCode) {
+        const directShare = Object.keys(sellerTotalsKobo).length === 1 ? sellerShareKobo : sellerEarningsKobo;
+        const idempotencyKey = `split_payout:${order.id}:${sId}`;
         await client.query(
-          `UPDATE shopit_wallets
-           SET pending_balance_kobo = $1,
-               updated_at = NOW()
-           WHERE seller_id = $2`,
-          [newPendingKobo, sId]
+          `INSERT INTO shopit_ledger_entries (
+            id, wallet_id, order_id, type, balance_type, status,
+            amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
+          ) VALUES (
+            $1, $2, $3, 'split_payout', 'direct', 'settled_via_paystack',
+            $4, $5, $6, $7, $8, $9, NOW()
+          )
+          ON CONFLICT (idempotency_key) DO NOTHING`,
+          [
+            `LEDGER-SPLIT-${order.id}-${sId.slice(-6)}`,
+            sId,
+            order.id,
+            directShare,
+            platformFeeKobo,
+            currentAvailKobo,
+            `Automatic Paystack subaccount payout for Order #${order.id}`,
+            params.reference,
+            idempotencyKey,
+          ]
         );
+      } else {
+        const newPendingKobo = currentPendingKobo + sellerEarningsKobo;
+        const idempotencyKey = `sale_pending:${order.id}:${sId}`;
+        const ledgerIns = await client.query(
+          `INSERT INTO shopit_ledger_entries (
+            id, wallet_id, order_id, type, balance_type, status,
+            amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
+          ) VALUES (
+            $1, $2, $3, 'sale_pending', 'pending', 'held',
+            $4, 0, $5, $6, $7, $8, NOW()
+          )
+          ON CONFLICT (idempotency_key) DO NOTHING
+          RETURNING id`,
+          [
+            `LEDGER-PEND-${order.id}-${sId.slice(-6)}`,
+            sId,
+            order.id,
+            sellerEarningsKobo,
+            newPendingKobo,
+            `Escrow holding for Order #${order.id}`,
+            params.reference,
+            idempotencyKey,
+          ]
+        );
+
+        if (ledgerIns.rows.length > 0) {
+          await client.query(
+            `UPDATE shopit_wallets
+             SET pending_balance_kobo = $1,
+                 updated_at = NOW()
+             WHERE seller_id = $2`,
+            [newPendingKobo, sId]
+          );
+        }
       }
     }
 
-    // Clear buyer cart if logged in
+    // 5. Selectively remove only paid order items from buyer's persistent cart (preserves other sellers' items in multi-seller carts)
     if (order.buyer_id) {
-      await client.query('DELETE FROM shopit_carts WHERE user_id = $1', [order.buyer_id]);
+      const cartRes = await client.query('SELECT items FROM shopit_carts WHERE user_id = $1 FOR UPDATE', [order.buyer_id]);
+      if (cartRes.rows.length > 0) {
+        let cartItems: any[] = [];
+        try {
+          cartItems = Array.isArray(cartRes.rows[0].items)
+            ? cartRes.rows[0].items
+            : JSON.parse(String(cartRes.rows[0].items || '[]'));
+        } catch {
+          cartItems = [];
+        }
+        const paidProductIds = new Set(items.map((it: any) => String(it.productId || '')).filter(Boolean));
+        const remaining = Array.isArray(cartItems)
+          ? cartItems.filter((ci: any) => {
+              const pId = String(ci?.product?.id || ci?.productId || '');
+              const sId = String(ci?.product?.sellerId || ci?.sellerId || '');
+              if (primarySellerId && sId && sId === String(primarySellerId)) return false;
+              if (pId && paidProductIds.has(pId)) return false;
+              return true;
+            })
+          : [];
+        if (remaining.length === 0) {
+          await client.query('DELETE FROM shopit_carts WHERE user_id = $1', [order.buyer_id]);
+        } else {
+          await client.query('UPDATE shopit_carts SET items = $1, updated_at = NOW() WHERE user_id = $2', [
+            JSON.stringify(remaining),
+            order.buyer_id,
+          ]);
+        }
+      }
     }
 
     return { found: true, committed: true, alreadyPaid: false, order } as SettleOrderResult;
@@ -669,10 +1018,10 @@ export async function commitPaidOrderTransaction(params: {
     await sendAdminAlert(
       `late_payment_${alertInfo.txRef}`,
       `Late Payment Received for Expired Order #${alertInfo.orderId}`,
-      `Flutterwave confirmed a payment after the checkout order expired/cancelled.<br/>
+      `Paystack confirmed a payment after the checkout order expired/cancelled.<br/>
        Order ID: <strong>#${escapeHtmlSafe(alertInfo.orderId)}</strong><br/>
-       tx_ref: <code>${escapeHtmlSafe(alertInfo.txRef)}</code><br/>
-       Flutterwave TX ID: <code>${escapeHtmlSafe(alertInfo.flwId)}</code><br/>
+       Reference: <code>${escapeHtmlSafe(alertInfo.txRef)}</code><br/>
+       Paystack TX ID: <code>${escapeHtmlSafe(alertInfo.gatewayId)}</code><br/>
        Amount: <strong>₦${alertInfo.amountNaira.toLocaleString()}</strong><br/>
        Action Required: Issue refund to buyer via Admin Panel.`
     ).catch(() => {});
@@ -785,6 +1134,44 @@ export async function commitPaidOrderTransaction(params: {
   }
 
   return txResult;
+}
+
+export async function recordFailedOrderPayment(params: {
+  reference: string;
+  reason?: string;
+  channel?: string;
+  webhookReceived?: boolean;
+}): Promise<void> {
+  const safeReason = sanitizeGatewayErrorMessage(params.reason || 'Payment failed or was abandoned');
+  await withTransaction(async client => {
+    const ordRes = await client.query(
+      'SELECT id, payment_status, status FROM shopit_orders WHERE payment_reference = $1 FOR UPDATE',
+      [params.reference]
+    );
+    const order = ordRes.rows[0];
+    if (order && order.payment_status !== 'paid' && order.status === 'pending_payment') {
+      await client.query(
+        `UPDATE shopit_orders
+         SET payment_status = 'failed',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [order.id]
+      );
+    }
+
+    await client.query(
+      `UPDATE shopit_payments
+       SET status = CASE WHEN status = 'paid' THEN status ELSE 'failed' END,
+           failure_reason = CASE WHEN status = 'paid' THEN failure_reason ELSE $2 END,
+           channel = COALESCE($3, channel),
+           webhook_received = COALESCE(webhook_received, false) OR $4,
+           updated_at = NOW()
+       WHERE reference = $1`,
+      [params.reference, safeReason, params.channel || null, Boolean(params.webhookReceived)]
+    );
+  }).catch((err: any) => {
+    console.warn('[recordFailedOrderPayment Warning]:', sanitizeGatewayErrorMessage(err));
+  });
 }
 
 // ============================================================================
@@ -972,40 +1359,42 @@ export async function processUnshippedOrders(batchLimit = 50): Promise<{
           }
         }
 
-        for (const [sId, sellerEarningsKobo] of Object.entries(sellerTotalsKobo)) {
-          const wRes = await client.query(
-            'SELECT pending_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
-            [sId]
-          );
-          if (wRes.rows.length > 0) {
-            const curPending = parseInt(String(wRes.rows[0].pending_balance_kobo || '0'), 10);
-            const newPending = Math.max(0, curPending - sellerEarningsKobo);
-            const idempKey = `unshipped_refund:${ord.id}:${sId}`;
-            const ins = await client.query(
-              `INSERT INTO shopit_ledger_entries (
-                id, wallet_id, order_id, type, balance_type, status,
-                amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
-              ) VALUES ($1, $2, $3, 'refund', 'pending', 'completed', $4, 0, $5, $6, $7, $8, NOW())
-              ON CONFLICT (idempotency_key) DO NOTHING
-              RETURNING id`,
-              [
-                `LEDGER-UNSHP-${ord.id}-${sId.slice(-6)}`,
-                sId,
-                ord.id,
-                sellerEarningsKobo,
-                newPending,
-                `Auto-refund for never-shipped Order #${ord.id} (Day 5)`,
-                ord.payment_reference || ord.id,
-                idempKey,
-              ]
+        if (!ord.paystack_subaccount_code) {
+          for (const [sId, sellerEarningsKobo] of Object.entries(sellerTotalsKobo)) {
+            const wRes = await client.query(
+              'SELECT pending_balance_kobo FROM shopit_wallets WHERE seller_id = $1 FOR UPDATE',
+              [sId]
             );
-            if (ins.rows.length > 0) {
-              await client.query(
-                `UPDATE shopit_wallets
-                 SET pending_balance_kobo = $1, updated_at = NOW()
-                 WHERE seller_id = $2`,
-                [newPending, sId]
+            if (wRes.rows.length > 0) {
+              const curPending = parseInt(String(wRes.rows[0].pending_balance_kobo || '0'), 10);
+              const newPending = Math.max(0, curPending - sellerEarningsKobo);
+              const idempKey = `unshipped_refund:${ord.id}:${sId}`;
+              const ins = await client.query(
+                `INSERT INTO shopit_ledger_entries (
+                  id, wallet_id, order_id, type, balance_type, status,
+                  amount_kobo, fee_kobo, balance_after_kobo, description, reference, idempotency_key, created_at
+                ) VALUES ($1, $2, $3, 'refund', 'pending', 'completed', $4, 0, $5, $6, $7, $8, NOW())
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING id`,
+                [
+                  `LEDGER-UNSHP-${ord.id}-${sId.slice(-6)}`,
+                  sId,
+                  ord.id,
+                  sellerEarningsKobo,
+                  newPending,
+                  `Auto-refund for never-shipped Order #${ord.id} (Day 5)`,
+                  ord.payment_reference || ord.id,
+                  idempKey,
+                ]
               );
+              if (ins.rows.length > 0) {
+                await client.query(
+                  `UPDATE shopit_wallets
+                   SET pending_balance_kobo = $1, updated_at = NOW()
+                   WHERE seller_id = $2`,
+                  [newPending, sId]
+                );
+              }
             }
           }
         }
@@ -1114,6 +1503,9 @@ export async function runDailyReconciliationCheck(): Promise<{
       let derivedPending = 0;
       let derivedAvailable = 0;
       for (const l of ledRes.rows) {
+        if (l.type === 'split_payout' || l.balance_type === 'direct') {
+          continue;
+        }
         const amt = Number(l.amount_kobo || 0);
         const fee = Number(l.fee_kobo || 0);
         if (l.type === 'sale_pending') {

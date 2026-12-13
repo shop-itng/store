@@ -32,6 +32,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
     product.sellerVerificationTier && product.sellerVerificationTier !== 'none'
       ? product.sellerVerificationTier
       : seller?.verificationTier;
+  const sellerMissingPayout =
+    product.hasPayoutAccount === false || seller?.hasPayoutAccount === false;
 
   const mainImage = product.images[0] || '';
   const hasDiscount =
@@ -86,6 +88,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
               {product.isSoldOut ? (
                 <span className="pointer-events-auto bg-[#111111]/90 text-white text-[10px] font-bold px-2.5 py-1 rounded-full backdrop-blur-xs">
                   Sold out
+                </span>
+              ) : sellerMissingPayout ? (
+                <span className="pointer-events-auto bg-amber-950/90 text-amber-100 text-[10px] font-bold px-2.5 py-1 rounded-full backdrop-blur-xs">
+                  Payout pending
                 </span>
               ) : discountPct > 0 ? (
                 <span className="pointer-events-auto bg-[#FF6B00] text-white text-[10px] font-bold px-2.5 py-1 rounded-full shadow-xs tabular-nums">

@@ -63,6 +63,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
   const trustCopy = getTrustCopy(paymentsEnabled);
 
   const seller = getSellerById(product.sellerId);
+  const sellerMissingPayout =
+    product.hasPayoutAccount === false || seller?.hasPayoutAccount === false;
   const isWishlisted = wishlist.includes(product.id);
   const isOwnProduct = Boolean(
     currentUser && (currentUser.id === product.sellerId || currentUser.sellerProfile?.id === product.sellerId)
@@ -210,6 +212,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
 
   const handleAddToCart = () => {
     if (product.isSoldOut) return;
+    if (sellerMissingPayout) {
+      notify(
+        'This item cannot be purchased yet because the seller has not set up their payout account.',
+        'error'
+      );
+      return;
+    }
     addToCart({
       id: `cart_${Date.now()}`,
       product,
@@ -224,8 +233,26 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
 
   const handleBuyNow = () => {
     if (product.isSoldOut) return;
-    handleAddToCart();
-    setActiveView('cart');
+    if (sellerMissingPayout) {
+      notify(
+        'This item cannot be purchased yet because the seller has not set up their payout account.',
+        'error'
+      );
+      return;
+    }
+    const added = addToCart({
+      id: `cart_${Date.now()}`,
+      product,
+      quantity,
+      selectedColor: selectedColor || undefined,
+      selectedSize: selectedSize || undefined,
+      selectedLength: selectedLength || undefined,
+      customNameText: customNameInput.trim() || undefined,
+      deliveryMethod: 'buyer_arranged',
+    });
+    if (added) {
+      setActiveView('cart');
+    }
   };
 
   const handleRestockSubscribe = async () => {
@@ -790,27 +817,52 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({ product, o
 
           {/* Sticky Add to Bag & Buy Now Bar */}
           {!product.isSoldOut ? (
-            <div className="fixed bottom-0 left-0 right-0 md:static z-30 bg-white/95 dark:bg-[#15161C]/95 backdrop-blur-xl md:bg-transparent md:backdrop-blur-none border-t border-neutral-200/80 dark:border-[#27272A] md:border-t-0 px-4 py-3 md:p-0">
-              <div className="max-w-7xl mx-auto grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleAddToCart}
-                  className="h-12 rounded-full bg-[#F4F4F5] dark:bg-[#1E2028] hover:bg-neutral-200 dark:hover:bg-[#27272A] text-[#111111] dark:text-white font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 active:scale-[0.98]"
-                >
-                  <ShoppingBag className="w-4 h-4 text-[#FF6B00]" />
-                  <span>Add to Bag</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBuyNow}
-                  className="h-12 btn-brand-primary text-xs sm:text-sm flex items-center justify-center gap-1.5 px-3"
-                >
-                  <span className="truncate">
-                    {paymentsEnabled ? `Buy Now · ${formatNaira(grandTotal)}` : 'Buy Now'}
-                  </span>
-                </button>
+            sellerMissingPayout ? (
+              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 space-y-2 text-xs text-amber-950 dark:text-amber-100">
+                <p className="font-bold">Unavailable for purchase right now</p>
+                <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                  This seller has not connected their payout bank account yet. Checkout unlocks automatically once they save their payout account.
+                </p>
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled
+                    className="h-11 rounded-full bg-neutral-200 dark:bg-[#1E2028] text-neutral-500 font-bold text-xs cursor-not-allowed"
+                  >
+                    Add to Bag
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    className="h-11 rounded-full bg-neutral-200 dark:bg-[#1E2028] text-neutral-500 font-bold text-xs cursor-not-allowed"
+                  >
+                    Payout Pending
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="fixed bottom-0 left-0 right-0 md:static z-30 bg-white/95 dark:bg-[#15161C]/95 backdrop-blur-xl md:bg-transparent md:backdrop-blur-none border-t border-neutral-200/80 dark:border-[#27272A] md:border-t-0 px-4 py-3 md:p-0">
+                <div className="max-w-7xl mx-auto grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleAddToCart}
+                    className="h-12 rounded-full bg-[#F4F4F5] dark:bg-[#1E2028] hover:bg-neutral-200 dark:hover:bg-[#27272A] text-[#111111] dark:text-white font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 active:scale-[0.98]"
+                  >
+                    <ShoppingBag className="w-4 h-4 text-[#FF6B00]" />
+                    <span>Add to Bag</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBuyNow}
+                    className="h-12 btn-brand-primary text-xs sm:text-sm flex items-center justify-center gap-1.5 px-3"
+                  >
+                    <span className="truncate">
+                      {paymentsEnabled ? `Buy Now · ${formatNaira(grandTotal)}` : 'Buy Now'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )
           ) : (
             <div className="space-y-2">
               <button
